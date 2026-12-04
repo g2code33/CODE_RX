@@ -6521,7 +6521,9 @@ if (printModule) {
   const [footerLeft, footerRight] = printModule.footerLines(electionDoc, 2, 3);
   check('50.7 — the footer names the organizer AND PHANTOM, with the date and the page',
     /Prepared by PHANTOM/.test(footerLeft) && /Code Rx Society oversight|PHANTOM oversight/.test(footerLeft)
-    && /Nov/.test(footerLeft)
+    // The footer shows today's date: assert the shape, not a month name, or the
+    // suite fails on the first of every month for no reason.
+    && /\b\d{1,2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4}/.test(footerLeft)
     && /Page 2 of 3/.test(footerRight) && /CRX-CLS-0002/.test(footerRight),
     `${footerLeft} || ${footerRight}`);
   const pdf = Buffer.from(printModule.buildPrintPdf(electionDoc, null)).toString('latin1');
