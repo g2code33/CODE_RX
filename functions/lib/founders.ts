@@ -204,18 +204,22 @@ export const toPublicFounder = (row: FounderRow, viewer: { isPhantom: boolean; p
 /**
  * Create the six seats if they are missing. Uses INSERT OR IGNORE on the
  * unique seat code, so running this on every boot never overwrites a profile a
- * founder has already written. PHANTOM, NEXUS and GHOST start published with
- * their remit filled in; the rest start unpublished so nothing invented about a
- * real person ever goes live before they fill it in themselves.
+ * founder has already written.
+ *
+ * All six start published, with nothing on the page but the seat and its remit.
+ * A seat that exists but cannot be reached is indistinguishable to a visitor
+ * from a seat that does not exist, and the roster is meant to show six. What is
+ * *not* invented is anything about a person: no name, no biography, no contact
+ * detail — a founder fills those in, and each detail stays hidden until they
+ * mark it public. A founder can also take their own page down at any time.
  */
 export const ensureFounderRows = async (db: D1Database): Promise<void> => {
   for (const [index, seat] of FOUNDER_SEATS.entries()) {
-    const startsPublished = ['phantom', 'nexus', 'ghost'].includes(seat.code);
     await db.prepare(
       `INSERT OR IGNORE INTO founder_profiles
          (seat, headline, focus_json, achievements_json, published, display_order)
-       VALUES (?, ?, '[]', '[]', ?, ?)`
-    ).bind(seat.code, seat.remit, startsPublished ? 1 : 0, index).run();
+       VALUES (?, ?, '[]', '[]', 1, ?)`
+    ).bind(seat.code, seat.remit, index).run();
   }
 };
 

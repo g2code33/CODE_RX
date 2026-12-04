@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Archive, ArrowLeft, BookOpen, Code2, Compass, FolderKanban, Home, LayoutDashboard, LogOut, Menu, MessageSquare, Settings, Trophy, UserRound, Users, X, Zap } from 'lucide-react';
+import { Archive, ArrowLeft, BookOpen, Code2, Compass, FolderKanban, Home, LayoutDashboard, LogOut, Menu, MessageSquare, Settings, ShieldCheck as ShieldIcon, Trophy, UserRound, Users, X, Zap } from 'lucide-react';
 import { db, type AuthUser } from '../lib/cloudflare';
 import { SiteEmoji } from './SiteEmoji';
 import { NotificationCenter } from './NotificationCenter';
 import { PortalSearch } from './PortalSearch';
 import { RecentItems } from './RecentItems';
+import { FounderWorkspace } from './FounderWorkspace';
+import { foundersApi } from '../lib/founders';
 
-type View = 'overview' | 'courses' | 'projects' | 'challenges' | 'community' | 'profile';
+type View = 'overview' | 'courses' | 'projects' | 'challenges' | 'community' | 'profile' | 'founding-page';
 
 const browsePublic = (target: string) => { window.location.hash = target; };
 
@@ -48,10 +50,25 @@ export const Dashboard = ({
   };
 
   useEffect(() => { void loadPortal(); }, []);
+
+  // A founding leader needs to find their own page from the place they already
+  // go when they sign in, so the portal asks which seat this account holds.
+  // A member without a seat simply never sees the entry.
+  const [foundingSeat, setFoundingSeat] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    foundersApi.mine()
+      .then((result) => { if (alive) setFoundingSeat(result?.seat || null); })
+      .catch(() => { if (alive) setFoundingSeat(null); });
+    return () => { alive = false; };
+  }, []);
   const navigation = [
+    ...(foundingSeat ? [{ icon: ShieldIcon, label: 'My founding page', id: 'founding-page' as View }] : []),
     { icon: LayoutDashboard, label: 'Overview', id: 'overview' as View }, { icon: BookOpen, label: 'My Courses', id: 'courses' as View }, { icon: Code2, label: 'My Projects', id: 'projects' as View }, { icon: Trophy, label: 'Challenges', id: 'challenges' as View }, { icon: MessageSquare, label: 'Community', id: 'community' as View }, { icon: Archive, label: 'Code Rx Vault', id: 'vault' as const }, { icon: Settings, label: 'Profile', id: 'profile' as View },
   ];
-  const content = view === 'profile' ? <Profile member={member} error={memberError} onOpenVault={onOpenVault} /> : view === 'courses' ? <CoursesView /> : view === 'projects' ? <ProjectsView projects={projects} onOpenVault={onOpenVault} /> : view === 'challenges' ? <ChallengesView /> : view === 'community' ? <CommunityView notifications={notifications.items || []} /> : <Overview firstName={firstName} member={member} leaderboard={leaderboard} vaultHome={vaultHome} notifications={notifications} memberError={memberError} loading={loading} onOpenVault={onOpenVault} setView={setView} />;
+  const content = view === 'founding-page'
+    ? <FounderWorkspace seat={foundingSeat} onOpenPublicPage={(seat) => { window.location.hash = `founders/${seat}`; }} />
+    : view === 'profile' ? <Profile member={member} error={memberError} onOpenVault={onOpenVault} /> : view === 'courses' ? <CoursesView /> : view === 'projects' ? <ProjectsView projects={projects} onOpenVault={onOpenVault} /> : view === 'challenges' ? <ChallengesView /> : view === 'community' ? <CommunityView notifications={notifications.items || []} /> : <Overview firstName={firstName} member={member} leaderboard={leaderboard} vaultHome={vaultHome} notifications={notifications} memberError={memberError} loading={loading} onOpenVault={onOpenVault} setView={setView} />;
   const sidebar = <aside className="h-fit w-full rounded-2xl border border-emerald-100 bg-white p-3 shadow-sm lg:w-64"><div className="mb-4 flex items-center justify-between border-b border-slate-100 px-2 pb-4"><div className="flex min-w-0 items-center gap-3"><div className="grid h-11 w-11 place-items-center rounded-full bg-[#fff1ae] text-lg font-black text-slate-800">{initial}</div><div className="min-w-0"><h4 className="truncate font-bold text-slate-800">{user?.name || 'Member'}</h4><p className="truncate text-[10px] font-bold uppercase tracking-widest text-slate-500">{member?.memberCode || user?.email || 'Code Rx Member'}</p>{member?.codename && <p className="mt-1 text-[10px] font-black uppercase tracking-wider text-emerald-600">{member.codename}</p>}</div></div><button type="button" aria-label="Close the navigation menu" onClick={() => setNavigationOpen(false)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 lg:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"><X className="h-4 w-4" /></button></div><nav className="space-y-1">{navigation.map((item) => <button key={item.label} onClick={() => { if (item.id === 'vault') onOpenVault(); else if (item.id === 'community') onOpenCommunity(); else setView(item.id); setNavigationOpen(false); }} className={`flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left transition-all ${view === item.id ? 'bg-[#fff1ae] font-bold text-slate-800 shadow-md shadow-amber-200/50' : 'text-slate-500 hover:bg-emerald-50 hover:text-slate-800'}`}><item.icon className="h-5 w-5" />{item.label}</button>)}</nav></aside>;
 
   return <div className="min-h-screen bg-[#f7faf8]">

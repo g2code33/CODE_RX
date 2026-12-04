@@ -42,6 +42,43 @@ export const registerFounderRoutes = (app: Hono<{ Bindings: Env }>) => {
     });
   });
 
+  // --- a signed-in founder: which seat is mine? ----------------------------
+  /**
+   * The member portal has to know whether the person signed in holds a founding
+   * seat, and which one, or it cannot offer them their own page to edit.
+   *
+   * This is deliberately not part of the public roster: it answers only for the
+   * caller's own session, and only with the seat code, whether the page is
+   * published, and whether the caller can edit it. PHANTOM holds a seat like
+   * anyone else, so PHANTOM gets the same answer here.
+   */
+  app.get('/api/founders/me', requireAuth, async (c: any) => {
+    await ensure(c.env.DB);
+    const actor = await actorFromContext(c);
+    if (!actor) return c.json({ success: false, error: 'Account not found' }, 404);
+
+    // PHANTOM is a founding seat holder in their own right (the PHANTOM seat),
+    // so resolve the same way an ordinary founder does, then fall back.
+    const rows = await c.env.DB.prepare(
+      `SELECT seat, published, member_profile_id FROM founder_profiles`
+    ).all<any>();
+    const mine = (rows.results || []).find((row: any) =>
+      row.member_profile_id !== null && Number(row.member_profile_id) === Number(actor.profileId));
+    const seat = mine?.seat || (actor.isPhantom ? 'phantom' : null);
+    if (!seat) return c.json({ success: true, data: { seat: null, published: false, canEdit: false } });
+
+    const row = await getFounderRow(c.env.DB, seat);
+    return c.json({
+      success: true,
+      data: {
+        seat,
+        published: Number(row?.published) === 1,
+        canEdit: true,
+        isPhantom: Boolean(actor.isPhantom),
+      },
+    });
+  });
+
   // --- public: one founder's page ------------------------------------------
   app.get('/api/founders/:seat', async (c: any) => {
     await ensure(c.env.DB);
