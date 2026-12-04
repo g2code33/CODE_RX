@@ -43,7 +43,13 @@ check('the front and back faces are real files on disk',
 check('the card page points at those files', /src="\/connect-card-front\.jpg"/.test(card) && /src="\/connect-card-back\.jpg"/.test(card));
 check('no base64 image is embedded anywhere in the card page',
   !/data:image\//.test(card) && !/['"`]data:/.test(card) && !/base64,/.test(card));
-check('the retired embed page is not referenced', !/coderx-embed/.test(card) && !existsSync(path.join(ROOT, 'public/coderx-embed.html')));
+check('the card page keeps its own static faces and the animation reuses them',
+  /connect-card-front\.jpg/.test(src('public/coderx-embed.html'))
+  && /connect-card-back\.jpg/.test(src('public/coderx-embed.html'))
+  && !/data:image/.test(src('public/coderx-embed.html')));
+check('the animation ships without the 200 KB of base64 it arrived with',
+  statSync(path.join(ROOT, 'public/coderx-embed.html')).size < 20_000,
+  `${statSync(path.join(ROOT, 'public/coderx-embed.html')).size} bytes`);
 check('the faces are declared with their real dimensions, so the card cannot jump',
   /width=\{600\}\s*\n?\s*height=\{380\}/.test(card));
 
@@ -54,12 +60,28 @@ check('the QR is never drawn from the card JPEG', !/background[^;]*coderx-qr/.te
 check('the QR image carries a description for assistive tech', /alt="QR code[^"]*"/.test(card));
 check('the QR has a quiet white surround', /h-\[132px\] w-\[132px\] shrink-0 rounded-xl bg-white/.test(card));
 
-section('3. The card never takes the page over');
-check('no timed takeover exists in the hero', !/setTimeout/.test(hero) && !/coderx-start/.test(hero));
-check('the hero logo is always rendered', /EditableImage elementKey="hero\.logo"/.test(hero) && !/phase === 'logo'/.test(hero));
-check('the card opens only from a deliberate action',
-  /onClick=\{openConnectCard\}/.test(hero) && /openConnectCard/.test(footer));
-check('the card loads no iframe', !/<iframe/.test(card));
+section('3. Both show, in order: emblem, then animation');
+check('the emblem is rendered unconditionally, never swapped out for the animation',
+  /<EditableImage[\s\S]{0,220}elementKey="hero\.logo"/.test(hero) && !/phase === 'logo'/.test(hero)
+  && !/animationStarted && \([\s\S]{0,80}EditableImage/.test(hero));
+check('the emblem holds the stage for five seconds first',
+  /const LOGO_HOLD_MS = 5000;/.test(hero) && /setTimeout\(\(\) => setAnimationStarted\(true\), LOGO_HOLD_MS\)/.test(hero));
+check('the animation is mounted only after that hold, so it never competes with the emblem on first paint',
+  /\{animationStarted && \(/.test(hero));
+check('the animation plays once and settles, instead of looping over the brand',
+  /coderx-embed\.html\?mode=once&embed/.test(hero) && /animationFinished/.test(hero));
+check('the hero listens for the animation finishing',
+  /coderx-animation-finished/.test(hero) && /event\.source !== frameRef\.current\.contentWindow/.test(hero));
+check('a phone that asked for less motion gets the finished card',
+  /prefers-reduced-motion: reduce/.test(hero) && /coderx-finish/.test(hero));
+check('tapping the animation opens the whole Connect page',
+  /onClick=\{openConnectCard\}/.test(hero) && /Open the Code Rx Society Connect Card/.test(hero));
+check('the card also opens from the footer', /openConnectCard/.test(footer));
+check('the card page plays the animation full time, below the flip card',
+  /<iframe[\s\S]{0,160}src="\/coderx-embed\.html"/.test(card)
+  && card.indexOf('connect-card-back.jpg') < card.indexOf('coderx-embed.html'));
+check('the card page animation is the looping one, not the once-through',
+  /src="\/coderx-embed\.html"/.test(card) && !/mode=once/.test(card));
 check('the card flips only when tapped', /onClick=\{\(\) => setFlipped/.test(card) && !/setInterval/.test(card));
 
 section('4. Every contact detail comes from the editable links, once');

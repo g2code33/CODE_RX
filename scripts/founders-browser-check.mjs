@@ -164,6 +164,32 @@ const boot = async (address, { memberToken = null, memberUser = null } = {}) => 
 }
 
 // ---------------------------------------------------------------------------
+// 1b. The hero shows the emblem, then the animation — both, in that order.
+// ---------------------------------------------------------------------------
+{
+  const page = await boot('#home', {});
+  const { document } = page.window;
+  const emblems = () => [...document.querySelectorAll('img[src*="CODE%20RX11"]')];
+  const heroFrame = () => [...document.querySelectorAll('iframe')]
+    .find((frame) => String(frame.getAttribute('src')).includes('coderx-embed'));
+
+  check('the emblem is alone on the first screen', emblems().length > 0 && !heroFrame());
+  // Wait past the five-second hold.
+  await page.wait(6200);
+  const frame = heroFrame();
+  check('after five seconds the animation appears', Boolean(frame));
+  check('the emblem is still on screen — both show, neither replaces the other', emblems().length > 0);
+  check('the animation plays once from the start', Boolean(frame) && /mode=once/.test(String(frame.getAttribute('src'))));
+  const opener = frame && frame.closest('button');
+  check('the animation can be tapped to open the whole Connect page',
+    Boolean(opener) && /Open the Code Rx Society Connect Card/.test(opener.getAttribute('aria-label') || ''));
+  if (opener) {
+    opener.click();
+    check('tapping the animation opens the Connect Card page', await page.waitFor(/Scan to connect/));
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 2. A seat's page opens as its own destination, inside the public shell.
 // ---------------------------------------------------------------------------
 {
@@ -200,6 +226,17 @@ const boot = async (address, { memberToken = null, memberUser = null } = {}) => 
     /053 734 5524/.test(page.body()) && /050 773 0598/.test(page.body())
     && /coderxsociety@gmail\.com/.test(page.body()) && /g2code33@gmail\.com/.test(page.body())
     && /coderxsociety\.pages\.dev/.test(page.body()));
+  // The animation belongs on this page, full time, directly BELOW the card.
+  const animFrame = [...document.querySelectorAll('iframe')]
+    .find((frame) => String(frame.getAttribute('src')).includes('coderx-embed'));
+  check('the animation plays on the card page', Boolean(animFrame));
+  check('the card page animation loops rather than stopping on one frame',
+    Boolean(animFrame) && !/mode=once/.test(String(animFrame.getAttribute('src'))));
+  check('the animation sits below the card that flips',
+    Boolean(animFrame) && Boolean(document.querySelector('img[src="/connect-card-back.jpg"]'))
+    && Boolean(document.querySelector('img[src="/connect-card-back.jpg"]')
+      .compareDocumentPosition(animFrame) & page.window.Node.DOCUMENT_POSITION_FOLLOWING));
+
   const flip = await page.waitForElement(() => document.querySelector('button[aria-pressed]'));
   check('the card can be turned over by hand', Boolean(flip));
   if (flip) {

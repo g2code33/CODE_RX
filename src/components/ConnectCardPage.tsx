@@ -153,6 +153,21 @@ export const ConnectCardPage = ({ links }: { links?: Record<string, string> }) =
             <p className="mt-3 text-center text-[0.62rem] font-black uppercase tracking-[0.16em] text-[#64748b]">
               {flipped ? 'Back — contact & QR' : 'Front — tap to turn the card'}
             </p>
+
+            {/* The uploaded animation, running full time and directly BELOW the
+                card that flips. It loops here on purpose: this is the page where
+                the motion belongs, not the hero. */}
+            <div className="mt-6 overflow-hidden rounded-2xl border border-[#16a34a]/25 bg-[#040704] shadow-[0_10px_30px_rgba(21,128,61,0.15)]">
+              <iframe
+                src="/coderx-embed.html"
+                title="Code Rx Society Connect Card animation"
+                loading="lazy"
+                className="block aspect-[3/4] w-full"
+              />
+            </div>
+            <p className="mt-2 text-center text-[0.6rem] font-black uppercase tracking-[0.16em] text-[#64748b]">
+              Neon · Stack · Flip · Hero — the card in motion
+            </p>
           </div>
 
           {/* --- every detail, and the code to scan ----------------------- */}
