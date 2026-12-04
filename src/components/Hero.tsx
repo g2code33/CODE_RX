@@ -81,9 +81,9 @@ export const Hero = ({
 
           <motion.div initial={{ opacity: 0, scale: 0.88, y: 18 }} animate={{ opacity: 1, scale: 1, y: 0 }} transition={{ duration: 0.9, delay: 0.12, ease: 'easeOut' }} className="relative mx-auto w-full max-w-[560px] lg:justify-self-end">
             <EditableRegion elementKey="hero.brand-card" label="Hero brand panels" className="relative">
-              <div className="grid grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] items-stretch gap-2.5 sm:gap-4">
+              <div className="grid grid-cols-1 items-stretch gap-3 sm:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] sm:gap-4">
                 {/* --- the emblem: the brand, always on screen ------------ */}
-                <div className="brand-card relative flex aspect-[3/4] flex-col overflow-hidden rounded-[1.6rem] sm:rounded-[2rem] border-[#16a34a]/20 bg-[#06100a]/80 p-3 shadow-[0_0_100px_rgba(91,255,32,0.09)] sm:p-4">
+                <div className="brand-card relative mx-auto flex aspect-square w-full max-w-[260px] flex-col overflow-hidden rounded-[1.6rem] border-[#16a34a]/20 bg-[#06100a]/80 p-3 shadow-[0_0_100px_rgba(91,255,32,0.09)] sm:mx-0 sm:aspect-[3/4] sm:max-w-none sm:rounded-[2rem] sm:p-4">
                   <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_38%,rgba(184,255,61,0.22),transparent_38%)]" />
                   <div className="brand-grid-fine pointer-events-none absolute inset-0 opacity-30" />
                   <div className="pointer-events-none absolute inset-3 rounded-[1.35rem] border border-[#16a34a]/20" />
