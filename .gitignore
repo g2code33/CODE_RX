@@ -44,3 +44,6 @@ build
 
 # Local Cloudflare dev state (wrangler pages dev)
 .wrangler
+
+# esbuild bundles produced by the test suites
+.cgm-cache

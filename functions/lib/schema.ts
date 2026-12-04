@@ -117,6 +117,38 @@ CREATE TABLE IF NOT EXISTS member_profiles (
   FOREIGN KEY(primary_role_id) REFERENCES roles(id)
 );
 
+-- The six founding leaders' public pages. One row per seat (PHANTOM + the five
+-- founding codenames). A row is the source of truth for a founder's public
+-- profile, so a founder can edit their own page without a deploy. Public and
+-- private fields sit side by side with explicit visibility flags, and the
+-- server only ever serialises the public ones (see functions/lib/founders.ts).
+CREATE TABLE IF NOT EXISTS founder_profiles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  seat TEXT NOT NULL UNIQUE,
+  member_profile_id INTEGER UNIQUE,
+  headline TEXT,
+  bio TEXT,
+  focus_json TEXT NOT NULL DEFAULT '[]',
+  achievements_json TEXT NOT NULL DEFAULT '[]',
+  photo_url TEXT,
+  email TEXT,
+  email_public INTEGER NOT NULL DEFAULT 0,
+  phone TEXT,
+  phone_public INTEGER NOT NULL DEFAULT 0,
+  whatsapp TEXT,
+  whatsapp_public INTEGER NOT NULL DEFAULT 0,
+  links_json TEXT NOT NULL DEFAULT '[]',
+  private_note TEXT,
+  published INTEGER NOT NULL DEFAULT 0,
+  display_order INTEGER NOT NULL DEFAULT 0,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_by_label TEXT,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(member_profile_id) REFERENCES member_profiles(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_founder_profiles_order ON founder_profiles(display_order, seat);
+
 CREATE TABLE IF NOT EXISTS member_activations (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   member_profile_id INTEGER NOT NULL,
@@ -1755,6 +1787,33 @@ const ensurePhantom = async (env: Env) => {
  * Runs once per isolate. All changes are additive: no existing website table,
  * account, membership record, or site-content row is dropped or replaced.
  */
+/**
+ * The six founding seats. They are seeded here, in the same boot path that
+ * creates their table, so a fresh database opens the leadership page with six
+ * real seats instead of an empty section.
+ */
+async function seedFounderSeats(db: D1Database): Promise<void> {
+  const seats: Array<[string, string, number]> = [
+    ['phantom', 'Founder administration — the platform authority of CODE Rx Society.', 0],
+    ['nexus', 'Coordination & Operations.', 1],
+    ['ghost', 'Research & Intelligence.', 2],
+    ['falcon', 'Community & Partnerships.', 3],
+    ['quantum', 'Technology & Innovation.', 4],
+    ['matrix', 'Systems & Knowledge.', 5],
+  ];
+  for (const [seat, remit, order] of seats) {
+    // INSERT OR IGNORE: a profile a founder has already written is never
+    // overwritten by a later boot. Only the three officer seats start
+    // published; nothing invented about a real person goes live before they
+    // fill it in themselves.
+    const startsPublished = ['phantom', 'nexus', 'ghost'].includes(seat) ? 1 : 0;
+    await db.prepare(
+      `INSERT OR IGNORE INTO founder_profiles (seat, headline, focus_json, achievements_json, published, display_order)
+       VALUES (?, ?, '[]', '[]', ?, ?)`
+    ).bind(seat, remit, startsPublished, order).run();
+  }
+}
+
 export async function ensureSchema(env: Env): Promise<void> {
   if (g.__codeRxSchemaReady) return;
   const inFlight = g.__codeRxSchemaReadyPromise as Promise<void> | undefined;
@@ -1811,6 +1870,16 @@ export async function ensureSchema(env: Env): Promise<void> {
          VALUES ('vault_schema_version', ?, CURRENT_TIMESTAMP)
          ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = CURRENT_TIMESTAMP`
       ).bind(VAULT_SCHEMA_VERSION).run();
+    }
+    // The six founding seats sit outside the version gate: a seat that is
+    // added later must appear on the next boot without forcing a full
+    // re-migration, and INSERT OR IGNORE means a published profile is never
+    // touched. A missing row here must not stop the worker from booting, so a
+    // failure is reported and the leadership page simply seeds on first read.
+    try {
+      await seedFounderSeats(db);
+    } catch (error) {
+      console.error('[code-rx] founding seat seed skipped:', error);
     }
     g.__codeRxSchemaReady = true;
   })();

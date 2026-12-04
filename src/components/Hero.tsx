@@ -1,9 +1,10 @@
 import { motion } from 'framer-motion';
-import { Activity, ArrowDown, ArrowRight, Code2, ShieldCheck, Sparkles, UserPlus, Zap } from 'lucide-react';
+import { Activity, ArrowDown, ArrowRight, Code2, QrCode, ShieldCheck, Sparkles, UserPlus, Zap } from 'lucide-react';
 import { SiteContent } from '../data/siteState';
 import { getCopy, getMedia, MediaAsset } from '../data/editorSchema';
 import { PharmacyBackground } from './PharmacyBackground';
 import { EditableImage, EditableRegion, EditableText } from './VisualEditorContext';
+import { openConnectCard } from '../lib/connectCard';
 
 export const Hero = ({
   content,
@@ -44,6 +45,9 @@ export const Hero = ({
             <div className="mt-9 flex flex-wrap gap-3">
               <motion.button type="button" whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.97 }} onClick={onJoin} className="brand-button"><UserPlus className="h-4 w-4" /><EditableText elementKey="hero.primary-cta" copyKey="hero.primaryCta" label="Hero primary button">{getCopy(copy, 'hero.primaryCta', 'Join the Society')}</EditableText><ArrowRight className="h-4 w-4" /></motion.button>
               <motion.button type="button" whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.97 }} onClick={explore} className="brand-button brand-button--ghost"><EditableText elementKey="hero.secondary-cta" copyKey="hero.secondaryCta" label="Hero secondary button">{getCopy(copy, 'hero.secondaryCta', 'Explore the network')}</EditableText><ArrowDown className="h-4 w-4" /></motion.button>
+              {/* The Connect Card is offered, not imposed: the logo never moves
+                  aside for it, and the card's images load only when it opens. */}
+              <motion.button type="button" whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.97 }} onClick={openConnectCard} className="brand-button brand-button--ghost"><QrCode className="h-4 w-4" /><EditableText elementKey="hero.connect-card" copyKey="hero.connectCard" label="Hero Connect Card button">{getCopy(copy, 'hero.connectCard', 'Connect card')}</EditableText></motion.button>
             </div>
 
             <EditableRegion elementKey="hero.stats" label="Hero statistics" className="mt-12 grid max-w-xl grid-cols-3 divide-x divide-[#15803d]/20 border-y border-[#16a34a]/20 py-5">

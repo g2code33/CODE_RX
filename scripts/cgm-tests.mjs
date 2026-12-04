@@ -1708,10 +1708,26 @@ for (const member of [...groupOneMembers, ...leaderMembers.filter((m) => Number(
   seatCandidates.push({ studentId, session, groupId: Number(member.group_id) });
 }
 const inGroupOne = seatCandidates.filter((entry) => entry.groupId === leaderGroupId);
+// 20b.6 proves that an ORDINARY member has no seats, so the peer must be a
+// member who is not already a leader of something else. Elections earlier in
+// this suite appoint leaders, and a candidate's appointment is decided by a
+// tie-break that can go either way between runs, so the peer is chosen by
+// their live identity rather than by their position in the group list.
+const leadershipSeatsFor = async (session) => {
+  const response = await studentCall('GET', '/api/cgm/student/leadership', undefined, session);
+  return (response.json?.data?.seats || []).map((seat) => Number(seat.groupId));
+};
+const seatsHeldBy = new Map();
+for (const candidate of inGroupOne) {
+  seatsHeldBy.set(candidate.studentId, await leadershipSeatsFor(candidate.session));
+}
+const ordinaryPeer = inGroupOne.find((entry) => entry.studentId !== inGroupOne[0]?.studentId
+  && (seatsHeldBy.get(entry.studentId) || []).length === 0);
+const peerEntry = ordinaryPeer || inGroupOne[1];
 const leaderStudentId = inGroupOne[0]?.studentId;
 const leaderSession = inGroupOne[0]?.session;
-const peerStudentId = inGroupOne[1]?.studentId;
-const peerSession = inGroupOne[1]?.session;
+const peerStudentId = peerEntry?.studentId;
+const peerSession = peerEntry?.session;
 const outsiderStudentId = seatCandidates.find((entry) => entry.groupId !== leaderGroupId)?.studentId;
 const outsiderSessionLC = (await loginForStudent(outsiderStudentId)).json?.data?.session?.token;
 check('20b.2 — the leader fixtures signed in', Boolean(leaderSession && peerSession && outsiderSessionLC));
@@ -1734,6 +1750,9 @@ check('20b.5 — the leader sees their own seat (role, group, capability count)'
 const peerSeats = await studentCall('GET', '/api/cgm/student/leadership', undefined, peerSession);
 check('20b.6 — an ordinary member has no leadership seats',
   peerSeats.status === 200 && (peerSeats.json?.data?.seats || []).length === 0, peerSeats.text?.slice(0, 120));
+check('20b.6b — the peer fixture never held a seat before the appointment',
+  (seatsHeldBy.get(peerStudentId) || []).length === 0,
+  `seats ${JSON.stringify(seatsHeldBy.get(peerStudentId))}`);
 
 const leaderDossier = await studentCall('GET', `/api/cgm/student/leader/groups/${leaderGroupId}`, undefined, leaderSession);
 check('20b.7 — the leader opens a leaderDossier for their own group',

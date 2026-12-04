@@ -266,12 +266,27 @@ export const DEFAULT_SITE_COPY: Record<string, string> = {
   'footer.conductIntro': 'Code Rx is a respectful, inclusive, and professional community focused on advancing pharmacy through technology.',
 };
 
+/**
+ * Every published contact detail on the site, in one place. PHANTOM edits these
+ * under `links` like any other copy, and the footer, the Connect Card and the
+ * "Save contact" vCard all read them from here — so the card can never disagree
+ * with the footer again.
+ */
 export const DEFAULT_SITE_LINKS: Record<string, string> = {
   'footer.telegram': 'https://t.me/+EdRpfR1GTGNjM2Q0',
   'footer.email': 'coderxsociety@gmail.com',
   'footer.phoneOne': '053 734 5524',
   'footer.phoneTwo': '050 773 0598',
   'footer.country': 'Ghana',
+  // The direct address and the WhatsApp channel, plus the site itself: all
+  // three appear on the printed Connect Card.
+  'footer.emailDirect': 'g2code33@gmail.com',
+  'footer.whatsapp': 'https://wa.me/message/WQPB7MBQSGKAO1?src=qr',
+  'footer.site': 'https://coderxsociety.pages.dev',
+  'footer.address': 'Ghana',
+  // The Connect Card's own words, so the page is editable like the rest.
+  'connectCard.title': "Let's build a smarter, more innovative future together.",
+  'connectCard.tagline': 'Connect · Collaborate · Grow. Coding the Future of Pharmacy.',
 };
 
 export const DEFAULT_MEDIA: Record<string, MediaAsset> = {

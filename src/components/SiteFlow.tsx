@@ -9,6 +9,7 @@ import { Academy } from './Academy';
 import { Projects } from './Projects';
 import { Competitions } from './Competitions';
 import { Leadership } from './Leadership';
+import { Founders } from './Founders';
 import { Extras } from './Extras';
 import { Terms } from './Terms';
 import { Footer } from './Footer';
@@ -64,7 +65,9 @@ export const SiteFlow = ({
               />
             )}</div></section></EditableRegion></>;
       case 'about':
-        return <><About content={content.about} copy={copy} media={content.media} /><WhatWeDo tracks={content.about.tracks} copy={copy} /><Leadership team={content.about.team} copy={copy} media={content.media} /><Extras content={content.extras} copy={copy} /></>;
+        return <><About content={content.about} copy={copy} media={content.media} /><WhatWeDo tracks={content.about.tracks} copy={copy} />{/* The six founding seats read live from their own records; the editable
+            team grid below it still carries anyone else the Society wants to
+            list, so neither replaces the other. */}<Founders copy={copy} /><Leadership team={content.about.team} copy={copy} media={content.media} /><Extras content={content.extras} copy={copy} /></>;
       case 'learn':
         return <Academy content={content.learn} copy={copy} />;
       case 'projects':

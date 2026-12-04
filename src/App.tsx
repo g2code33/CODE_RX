@@ -19,6 +19,9 @@ import { PhantomClassGroups } from './components/ClassGroups/PhantomClasses';
 import { ResetPassword } from './components/ResetPassword';
 import { ActivateAccount } from './components/ActivateAccount';
 import { SiteFlow } from './components/SiteFlow';
+import { FounderPage } from './components/FounderPage';
+import { ConnectCardPage } from './components/ConnectCardPage';
+import { Footer } from './components/Footer';
 import { CommunityHub } from './components/CommunityHub';
 import { VisualEditorProvider } from './components/VisualEditorContext';
 import { SiteEmojiProvider } from './components/SiteEmoji';
@@ -57,6 +60,12 @@ function App() {
   const [authMode, setAuthMode] = useState<'join' | 'login'>('join');
   const [isResetView, setIsResetView] = useState(() => window.location.hash.startsWith('#reset'));
   const [isActivationView, setIsActivationView] = useState(() => window.location.hash.startsWith('#activate'));
+  // A founding leader's own page: `#founders/<seat>`. Its own route, not a
+  // section of the About tab, because it is a real destination people link to.
+  const [founderSeat, setFounderSeat] = useState<string | null>(() => {
+    const match = window.location.hash.match(/^#\/?founders\/([a-z]+)/i);
+    return match ? match[1].toLowerCase() : null;
+  });
   const [isSharedVaultView, setIsSharedVaultView] = useState(() => window.location.hash.startsWith('#vault-share'));
   // The client portal is its own workspace, like the shared Vault document: it
   // is reachable by hash and never renders inside the member shell.
@@ -157,13 +166,30 @@ function App() {
       // older open-ballot view cached. Never send GHOST/NEXUS/etc. assignees
       // back into a comparison ballot.
       const directlyAssigned = member?.codenamePath === 'direct_founding' || session?.assignmentSource === 'phantom_direct' || Boolean(member?.codename);
-      const required = !directlyAssigned
+      let required = !directlyAssigned
         && session?.status === 'open'
         && (session?.assignmentSource || 'ballot') === 'ballot';
+      // An open ballot with nothing left to reveal cannot be completed, and
+      // holding the member on it would trap them in the app with no way out.
+      // The ballot only wins the screen when it has a choice to offer.
+      if (required) {
+        try {
+          const ballot = await db.codenames.ballot();
+          const exhausted = Boolean(ballot?.exhausted)
+            || (Number(ballot?.reviewTarget ?? 0) === 0 && !(ballot?.revealedChoices || []).length);
+          if (exhausted) required = false;
+        } catch {
+          // The ballot screen retries on its own; a failed probe must not be
+          // read as "nothing left".
+        }
+      }
       setBallotRequired(required);
       if (required) {
         setIsCodenameBallotView(true);
         if (!window.location.hash.startsWith('#codename-ballot')) window.location.hash = 'codename-ballot';
+      } else {
+        setIsCodenameBallotView(false);
+        if (window.location.hash.startsWith('#codename-ballot')) window.location.hash = '';
       }
     } catch {
       // The Dashboard will retry after its own real member-profile load.
@@ -197,6 +223,22 @@ function App() {
   useEffect(() => {
     const idFromHash = () => window.location.hash.replace(/^#\/?/, '').trim() || 'home';
     const applyHash = () => {
+      // A founder page is a standalone destination: resolve it first so every
+      // other branch below sees it as cleared.
+      const founderMatch = window.location.hash.match(/^#\/?founders\/([a-z]+)/i);
+      setFounderSeat(founderMatch ? founderMatch[1].toLowerCase() : null);
+      if (founderMatch) {
+        setIsCommunityWorkspace(false);
+        setIsCodenameBallotView(false);
+        setIsSharedVaultView(false);
+        setIsClientPortalView(false);
+        setIsActivationView(false);
+        setIsResetView(false);
+        setIsMemberVault(false);
+        setClassGroupsView(null);
+        setActiveTab('about');
+        return;
+      }
       // One place decides where Sampling is: every hash change re-resolves it,
       // so leaving the workspace clears it and a reload restores it.
       setSamplingRoute(parseSamplingHash(window.location.hash));
@@ -580,6 +622,23 @@ function App() {
     );
   }
 
+  // A founding seat's page renders inside the public site shell (same navbar,
+  // same footer), so it feels like part of the website rather than an app.
+  if (founderSeat) {
+    return (
+      <div className="brand-app min-h-screen">
+        <Navbar onDashboardToggle={isAdmin ? signOut : toggleDashboard} isDashboard={isDashboard} isAdmin={isAdmin} activeTab={activeTab} setActiveTab={handleTabChange} copy={siteContent.copy} media={siteContent.media} />
+        <main>
+          <ErrorBoundary label="This founder page" onReset={() => { window.location.hash = 'leadership'; }}>
+            <FounderPage seat={founderSeat} />
+          </ErrorBoundary>
+        </main>
+        <Footer links={siteContent.links} copy={siteContent.copy} media={siteContent.media} />
+        <AppDialogHost />
+      </div>
+    );
+  }
+
   // The client portal is a standalone workspace: no public navbar, no member
   // session, no dashboard chrome. A client is not a member of Code Rx Society.
   if (isClientPortalView) {
@@ -648,6 +707,9 @@ function App() {
       />
       {!isDashboard && !isAdmin && <button onClick={handleOpenJoin} className="fixed bottom-6 right-5 z-50 grid h-14 w-14 place-items-center rounded-full border border-[#b8ff3d] bg-[#b8ff3d] text-[0.66rem] font-black uppercase tracking-wide text-[#020604] shadow-[0_0_24px_rgba(184,255,61,0.35)] transition-all hover:scale-110 active:scale-95 md:hidden"><span className="text-xl font-black leading-none uppercase">Join</span></button>}
       <main>{mainContent}</main>
+      {/* The Connect Card is one page for the whole public site: the footer link
+          and any other control open the same instance. */}
+      <ConnectCardPage links={siteContent.links} />
       {/* One dialog surface for the whole app: the real replacement for the
           browser's alert/confirm/prompt boxes. */}
       <AppDialogHost />

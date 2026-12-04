@@ -1555,6 +1555,10 @@ const main = async () => {
   check('the bright lime now survives only on the surfaces that are genuinely dark',
     JSON.stringify(limeUsers.sort()) === JSON.stringify(['ClientPortalEntry.tsx', 'ContactForm.tsx', 'Footer.tsx', 'Hero.tsx', 'Leadership.tsx']),
     limeUsers.join(', '));
+  // The Connect Card sits on the light page surface, so it carries none of the
+  // lime that only reads on a dark card — the photo assets bring their own.
+  check('the Connect Card page uses no bright lime on its light surface',
+    !/#b8ff3d/i.test(src('src/components/ConnectCardPage.tsx')));
   check('where lime is text, it always sits on a deep green or dark chip',
     (src('src/components/ClientPortalEntry.tsx').match(/text-\[#b8ff3d\]/g) || []).length === 1
     && /bg-\[#15803d\] text-\[#b8ff3d\]/.test(src('src/components/ClientPortalEntry.tsx'))
@@ -2487,7 +2491,11 @@ const main = async () => {
 
   group('31. ONE logo everywhere — the official mark (Phase 20)');
   const p20PublicImages = fs.readdirSync(path.join(ROOT, 'public')).filter((name) => /\.png$/i.test(name));
-  check('the site ships exactly one logo file', p20PublicImages.length === 1 && p20PublicImages[0] === 'CODE RX11.png',
+  // One BRAND MARK. The only other PNG is the Connect Card's scannable QR,
+  // which is a code to be scanned, not a picture of the society's logo.
+  check('the site ships exactly one logo file',
+    p20PublicImages.length === 2 && p20PublicImages.includes('CODE RX11.png') && p20PublicImages.includes('coderx-qr.png')
+    && p20PublicImages.every((name) => name === 'CODE RX11.png' || name === 'coderx-qr.png'),
     p20PublicImages.join(', '));
   const p20Retired = /\/logo\.png|\/logo-small\.png|\/icon-192\.png|\/icon-512(-maskable)?\.png|\/apple-touch-icon\.png/;
   check('the client screens use the official mark',
