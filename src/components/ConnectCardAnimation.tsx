@@ -133,7 +133,7 @@ export const ConnectCardAnimation = ({
 
         <div className="crx-scene" data-scene="3">
           <div className="crx-hero">
-            <div className="crx-h1">Code Rx<br />Society</div>
+            <div className="crx-h1">CodeRx<br />Society</div>
             <div className="crx-w">
               {['Collaborate', 'Innovate', 'Transform'].map((word, n) => (
                 <span key={word} style={{ ['--n' as string]: n }}>{word}</span>
