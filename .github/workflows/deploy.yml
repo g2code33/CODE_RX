@@ -36,6 +36,12 @@ jobs:
       - name: CGM UI checks
         run: node scripts/ci-run.mjs "npm run test:cgm-ui"
 
+      - name: Founding leaders tests (real worker + SQLite)
+        run: node scripts/ci-run.mjs "npm run test:founders"
+
+      - name: Founding leaders UI checks
+        run: node scripts/ci-run.mjs "npm run test:founders-ui"
+
       - name: Client Portal tests
         run: node scripts/ci-run.mjs "npm run test:client-portal"
 

@@ -33,6 +33,7 @@ import {
 } from './lib/phantom-inbox';
 import { registerClientRoutes } from './client-routes';
 import { registerClassGroupRoutes } from './class-group-routes';
+import { registerFounderRoutes } from './founder-routes';
 import { moveToRecycleBin } from './lib/recycle';
 import { CLIENT_ARTIFACT_PREFIX } from './lib/client-document-delivery';
 import {
@@ -1167,6 +1168,7 @@ app.use('/api/*', async (c, next) => {
 registerClientRoutes(app);
 // Class & Group Management module (additive).
 registerClassGroupRoutes(app);
+registerFounderRoutes(app);
 
 // ---------- Health ----------
 app.get('/api/health', (c) => {

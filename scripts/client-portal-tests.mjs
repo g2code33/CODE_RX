@@ -788,9 +788,11 @@ const main = async () => {
   // leader raises with the organizer (54th and 55th CGM tables).
   // 2026-10-31 adds the Sampling game tables (games, teams, draws, events): the
   // multi-team number-drawing game, additive and prefixed `sampling_`.
+  // 2026-11-17 adds `founder_profiles`: the six founding seats' public pages,
+  // one row per seat, private and public fields side by side.
   check('the 63 pre-existing tables are untouched and the later modules were added',
-    allTables.length === 63 + 11 + 3 + 55 + 4,
-    `${allTables.length} user tables (63 base + 11 client + 3 inbox + 55 CGM + 4 sampling)`);
+    allTables.length === 63 + 11 + 3 + 55 + 4 + 1,
+    `${allTables.length} user tables (63 base + 11 client + 3 inbox + 55 CGM + 4 sampling + 1 founders)`);
   check('the signature table hangs off the document, the client and the project',
     db.query('PRAGMA foreign_key_list(client_document_signatures)').length === 3);
   check('the message table hangs off the client, the project and (optionally) the document',
@@ -806,8 +808,10 @@ const main = async () => {
   const preExistingIndexes = db.query(
     `SELECT COUNT(*) AS c FROM sqlite_master WHERE type='index' AND name NOT LIKE 'idx_client%' AND name NOT LIKE 'idx_cgm%' AND name NOT LIKE 'idx_sampling%' AND name NOT LIKE 'sqlite_%'`,
   )[0].c;
+  // The founders' order index (`idx_founder_profiles_order`) is the newest
+  // addition: it makes the leadership roster one ordered read.
   check('the 38 pre-existing indexes are preserved beside the new audit index',
-    Number(preExistingIndexes) === 39 + 4, `${preExistingIndexes} non-portal indexes`);
+    Number(preExistingIndexes) === 39 + 4 + 1, `${preExistingIndexes} non-portal indexes`);
   // Sampling brings its own nine: the per-game uniqueness that makes a repeat
   // draw impossible, and the lookup paths the board uses.
   const samplingIndexes = db.query(
@@ -4754,8 +4758,13 @@ const main = async () => {
   const officialMarkBytes = fs.readFileSync(path.join(ROOT, 'public/CODE RX11.png'));
   const officialMark = readMarkPng(officialMarkBytes);
   check('the society ships exactly one logo file', (() => {
+    // Every PNG that is not the official mark has to be something the site
+    // genuinely needs and clearly not a second logo: the Connect Card's
+    // scannable QR image. A new PNG therefore has to be named here on purpose.
+    const allowedImages = new Set(['CODE RX11.png', 'coderx-qr.png']);
     const images = fs.readdirSync(path.join(ROOT, 'public')).filter((name) => /\.png$/i.test(name));
-    return images.length === 1 && images[0] === 'CODE RX11.png';
+    return images.length === allowedImages.size && images.every((name) => allowedImages.has(name))
+      && images.includes('CODE RX11.png');
   })(), fs.readdirSync(path.join(ROOT, 'public')).join(', '));
   check('the official mark is a square 512×512 file', officialMark.width === 512 && officialMark.height === 512);
 
