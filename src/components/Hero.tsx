@@ -6,6 +6,7 @@ import { getCopy, getMedia, MediaAsset } from '../data/editorSchema';
 import { PharmacyBackground } from './PharmacyBackground';
 import { EditableImage, EditableRegion, EditableText } from './VisualEditorContext';
 import { openConnectCard } from '../lib/connectCard';
+import { ConnectCardAnimation } from './ConnectCardAnimation';
 
 export const Hero = ({
   content,
@@ -122,25 +123,20 @@ export const Hero = ({
                 </div>
 
                 {/* --- the animation: the delivered file, whole ---------- */}
-                {/* It is 3:4, so it gets a 3:4 panel. In a wide strip only a
-                    middle band of the card was ever visible — this is the fix.
-                    It runs exactly as designed (four scenes, 5.5 s each, on a
-                    loop) and tapping it opens the whole Connect Card page. */}
-                <div className="brand-card relative aspect-[3/4] overflow-hidden rounded-[1.6rem] sm:rounded-[2rem] border-[#16a34a]/20 bg-[#040704] shadow-[0_0_100px_rgba(91,255,32,0.09)]">
+                {/* 3:4, because that is the shape it was drawn for. It runs
+                    exactly as designed — four scenes, 5.5 s each, looping —
+                    and tapping it opens the whole Connect Card page. */}
+                <div className="brand-card relative mx-auto w-full overflow-hidden rounded-[1.6rem] border-[#16a34a]/20 bg-[#040704] shadow-[0_0_100px_rgba(91,255,32,0.09)] sm:rounded-[2rem]">
                   <button
                     type="button"
                     onClick={openConnectCard}
                     aria-label="Open the Code Rx Society Connect Card"
-                    className="group absolute inset-0 block h-full w-full cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-[#b8ff3d]"
+                    className="group relative block w-full cursor-pointer border-0 bg-transparent p-0 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-[#b8ff3d]"
                   >
                     {animationStarted ? (
-                      <iframe
-                        src="/coderx-embed.html?embed"
-                        title="Code Rx Society Connect Card animation"
-                        className="pointer-events-none absolute inset-0 h-full w-full border-0"
-                      />
+                      <ConnectCardAnimation className="pointer-events-none" />
                     ) : (
-                      <span className="absolute inset-0 grid place-items-center px-4 text-center">
+                      <span className="grid aspect-[3/4] w-full place-items-center px-4 text-center">
                         <span className="block text-[0.55rem] font-black uppercase tracking-[0.22em] text-[#4d7c5f]">
                           <EditableText elementKey="hero.animation-standby" copyKey="hero.animationStandby" label="Hero animation standby text">{getCopy(copy, 'hero.animationStandby', 'Connect card — in motion')}</EditableText>
                         </span>

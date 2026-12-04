@@ -34,6 +34,8 @@ const footer = src('src/components/Footer.tsx');
 const app = src('src/App.tsx');
 const siteFlow = src('src/components/SiteFlow.tsx');
 const editorSchema = src('src/data/editorSchema.ts');
+const anim = src('src/components/ConnectCardAnimation.tsx');
+const animCss = src('src/components/connectCardAnimation.css');
 
 // ===========================================================================
 section('1. The card is separate image files, not inline base64');
@@ -43,13 +45,12 @@ check('the front and back faces are real files on disk',
 check('the card page points at those files', /src="\/connect-card-front\.jpg"/.test(card) && /src="\/connect-card-back\.jpg"/.test(card));
 check('no base64 image is embedded anywhere in the card page',
   !/data:image\//.test(card) && !/['"`]data:/.test(card) && !/base64,/.test(card));
-check('the card page keeps its own static faces and the animation reuses them',
-  /connect-card-front\.jpg/.test(src('public/coderx-embed.html'))
-  && /connect-card-back\.jpg/.test(src('public/coderx-embed.html'))
-  && !/data:image/.test(src('public/coderx-embed.html')));
-check('the animation ships without the 200 KB of base64 it arrived with',
-  statSync(path.join(ROOT, 'public/coderx-embed.html')).size < 20_000,
-  `${statSync(path.join(ROOT, 'public/coderx-embed.html')).size} bytes`);
+check('the animation reuses the same two files, not its own copies',
+  ['connect-card-front\.jpg', 'connect-card-back\.jpg'].every((face) => animCss.includes(face))
+  && !/data:image/.test(animCss) && !/base64,/.test(animCss + anim));
+check('the animation is inlined, so it is not a second document in a frame',
+  !/coderx-embed/.test(hero) && !/iframe/.test(hero) && !/iframe/.test(card)
+  && !existsSync(path.join(ROOT, 'public/coderx-embed.html')));
 check('the faces are declared with their real dimensions, so the card cannot jump',
   /width=\{600\}\s*\n?\s*height=\{380\}/.test(card));
 
@@ -67,29 +68,25 @@ check('the emblem is rendered unconditionally, never swapped out for the animati
 check('the emblem holds the stage for five seconds first',
   /const LOGO_HOLD_MS = 5000;/.test(hero) && /setTimeout\(\(\) => setAnimationStarted\(true\), LOGO_HOLD_MS\)/.test(hero));
 check('the animation is mounted only after that hold, so it never competes with the emblem on first paint',
-  /animationStarted \? \([\s\S]{0,120}<iframe/.test(hero));
-check('the hero plays the animation exactly as delivered, on its own loop',
-  /src="\/coderx-embed\.html\?embed"/.test(hero) && !/mode=once/.test(hero)
-  && !/animationFinished/.test(hero));
-check('the animation is given a 3:4 panel, so its portrait stage is never cropped',
-  hero.indexOf('aspect-[3/4]') > -1 && hero.indexOf('aspect-[3/4]') < hero.indexOf('/coderx-embed.html?embed')
-  && !/flex-\[2\]/.test(hero));
-check('the delivered animation file is untouched where it matters',
-  ['5500', 'scene', 'Neon', 'Stack', 'Flip', 'Hero'].every((token) => src('public/coderx-embed.html').includes(token))
-  && !/cdn-cgi/.test(src('public/coderx-embed.html'))
-  && !/text\/javascript/.test(src('public/coderx-embed.html')));
-check('the animation page still loops on its own, with no injected stop',
-  /function loop\(\)/.test(src('public/coderx-embed.html'))
-  && !/mode=once/.test(src('public/coderx-embed.html'))
-  && !/coderx-animation-finished/.test(src('public/coderx-embed.html')));
+  /\{animationStarted \? \(/.test(hero) && /<ConnectCardAnimation/.test(hero));
+check('the hero renders the animation itself, on its own loop',
+  /<ConnectCardAnimation/.test(hero) && !/mode=once/.test(hero) && !/animationFinished/.test(hero));
+check('it is not squeezed into a wide strip, which is what cropped it',
+  !/flex-\[2\]/.test(hero) && /aspect-\[3\/4\]/.test(hero));
+check('the delivered four scenes and their beat are carried over',
+  ['Neon', 'Stack', 'Flip', 'Hero'].every((token) => anim.includes(token))
+  && /SCENE_MS = 5500/.test(anim) && animCss.includes('crx-fly') && animCss.includes('crx-spin'));
+check('the animation loops, exactly as the delivered file does',
+  /setTimeout/.test(anim) && /\(index \+ 1\) % scenes\.length/.test(anim)
+  && !/clearTimeout\(timer\);\s*auto = false/.test(anim));
 check('tapping the animation opens the whole Connect page',
   /onClick=\{openConnectCard\}/.test(hero) && /Open the Code Rx Society Connect Card/.test(hero));
 check('the card also opens from the footer', /openConnectCard/.test(footer));
 check('the card page plays the animation full time, below the flip card',
-  /<iframe[\s\S]{0,160}src="\/coderx-embed\.html"/.test(card)
-  && card.indexOf('connect-card-back.jpg') < card.indexOf('coderx-embed.html'));
-check('the card page animation is the looping one, not the once-through',
-  /src="\/coderx-embed\.html"/.test(card) && !/mode=once/.test(card));
+  /<ConnectCardAnimation/.test(card)
+  && card.indexOf('connect-card-back.jpg') < card.indexOf('<ConnectCardAnimation'));
+check('the same animation component is used on both pages, so they cannot drift',
+  /<ConnectCardAnimation/.test(hero) && /<ConnectCardAnimation/.test(card));
 check('the card flips only when tapped', /onClick=\{\(\) => setFlipped/.test(card) && !/setInterval/.test(card));
 
 section('4. Every contact detail comes from the editable links, once');

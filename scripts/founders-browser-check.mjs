@@ -170,8 +170,7 @@ const boot = async (address, { memberToken = null, memberUser = null } = {}) => 
   const page = await boot('#home', {});
   const { document } = page.window;
   const emblems = () => [...document.querySelectorAll('img[src*="CODE%20RX11"]')];
-  const heroFrame = () => [...document.querySelectorAll('iframe')]
-    .find((frame) => String(frame.getAttribute('src')).includes('coderx-embed'));
+  const heroFrame = () => document.querySelector('#home .crx-stage');
 
   check('the emblem is alone on the first screen', emblems().length > 0 && !heroFrame());
   // Wait past the five-second hold.
@@ -179,18 +178,16 @@ const boot = async (address, { memberToken = null, memberUser = null } = {}) => 
   const frame = heroFrame();
   check('after five seconds the animation appears', Boolean(frame));
   check('the emblem is still on screen — both show, neither replaces the other', emblems().length > 0);
-  check('the animation plays the delivered file on its own loop',
-    Boolean(frame) && !/mode=once/.test(String(frame.getAttribute('src'))));
-
-  // The crop that made it look wrong was a wide strip around a 3:4 stage.
+  check('the animation is rendered in the page itself, not fenced off in a frame',
+    Boolean(frame) && !document.querySelector('#home iframe'));
+  check('it is not asked to stop on a frame', !/animationFinished/.test(page.body()));
+  // The strip that made it look wrong is gone: the stage keeps its own 3:4.
   {
-    const panel = frame && frame.parentElement && frame.parentElement.parentElement;
-    const cls = (panel && panel.getAttribute('class')) || '';
-    check('the animation is given a 3:4 panel rather than a wide strip', /aspect-\[3\/4\]/.test(cls), cls.slice(0, 80));
-    const ring = frame && frame.closest('.brand-card');
-    check('the emblem keeps its own panel beside it', Boolean(ring) && /grid-cols-/.test(ring.parentElement.className));
+    const stages = [...document.querySelectorAll('#home .crx-stage')];
+    check('the stage is the animation\'s own, not a stretched box', stages.length === 1);
+    const hero = document.querySelector('#home');
+    check('the emblem keeps its own panel beside it', Boolean(hero.querySelector('.brand-card')));
   }
-  check('the animation is not asked to stop on a frame', !/animationFinished/.test(page.body()));
   const opener = frame && frame.closest('button');
   check('the animation can be tapped to open the whole Connect page',
     Boolean(opener) && /Open the Code Rx Society Connect Card/.test(opener.getAttribute('aria-label') || ''));
@@ -238,11 +235,10 @@ const boot = async (address, { memberToken = null, memberUser = null } = {}) => 
     && /coderxsociety@gmail\.com/.test(page.body()) && /g2code33@gmail\.com/.test(page.body())
     && /coderxsociety\.pages\.dev/.test(page.body()));
   // The animation belongs on this page, full time, directly BELOW the card.
-  const animFrame = [...document.querySelectorAll('iframe')]
-    .find((frame) => String(frame.getAttribute('src')).includes('coderx-embed'));
+  const animFrame = [...document.querySelectorAll('.crx-stage')].pop();
   check('the animation plays on the card page', Boolean(animFrame));
   check('the card page animation loops rather than stopping on one frame',
-    Boolean(animFrame) && !/mode=once/.test(String(animFrame.getAttribute('src'))));
+    Boolean(animFrame) && ![...document.querySelectorAll('.crx-scene')].some((s) => /done/.test(s.className)));
   check('the animation sits below the card that flips',
     Boolean(animFrame) && Boolean(document.querySelector('img[src="/connect-card-back.jpg"]'))
     && Boolean(document.querySelector('img[src="/connect-card-back.jpg"]')
