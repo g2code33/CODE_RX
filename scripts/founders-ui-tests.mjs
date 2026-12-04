@@ -35,6 +35,7 @@ const app = src('src/App.tsx');
 const siteFlow = src('src/components/SiteFlow.tsx');
 const editorSchema = src('src/data/editorSchema.ts');
 const anim = src('src/components/ConnectCardAnimation.tsx');
+const founderServerLib = src('functions/lib/founders.ts');
 const animCss = src('src/components/connectCardAnimation.css');
 
 // ===========================================================================
@@ -89,6 +90,27 @@ check('the same animation component is used on both pages, so they cannot drift'
   /<ConnectCardAnimation/.test(hero) && /<ConnectCardAnimation/.test(card));
 check('the card flips only when tapped', /onClick=\{\(\) => setFlipped/.test(card) && !/setInterval/.test(card));
 
+section('3b. Each seat has a link and a scannable QR, for visitors too');
+const share = src('src/components/FounderShare.tsx');
+check('the share block is built from the seat, not hardcoded per founder',
+  /FounderShare seat=\{founder\.seat\}/.test(src('src/components/Founders.tsx'))
+  && /FounderShare seat=\{visible\.seat\}/.test(founderPage));
+check('it points at the seat\'s own page',
+  share.includes('`/#founders/${encodeURIComponent(seat)}`')
+  && share.includes('/#founders/{seat}'));
+check('the QR is a real matrix from the in-house encoder, not a picture',
+  /import \{ encodeQr \} from '\.\.\/lib\/qr'/.test(share) && /encodeQr\(url\)/.test(share));
+check('the QR is drawn as crisp cells, so a camera can resolve it',
+  /shapeRendering="crispEdges"/.test(share) && /qr\.dark\.flatMap/.test(share));
+check('the link is also shown as text a phone can long-press',
+  /<a href=\{url\}[\s\S]{0,160}\{url\}<\/a>/.test(share));
+check('visitors get it too — it is not hidden behind the editor',
+  share.indexOf('data-founder-share') > -1 && !/\{editing && \(\s*<FounderShare/.test(founderPage));
+check('a founder can download the same code as an image',
+  /toBlob/.test(share) && /code-rx-\$\{seat\}-qr\.png/.test(share));
+check('the QR payload is the page the site actually routes',
+  /window\.location\.origin/.test(share) && share.includes('`/#founders/${encodeURIComponent(seat)}`'));
+
 section('4. Every contact detail comes from the editable links, once');
 check('the card reads its rows from one builder', /connectCardChannels\(links\)/.test(card) && /export const connectCardChannels/.test(cardLib));
 check('the vCard is built from the same links', /export const contactVCard/.test(cardLib) && /getLink\(links, 'footer\.phoneOne'/.test(cardLib));
@@ -123,14 +145,22 @@ section('7. A founder edits their own page, and only their own');
 check('the editor posts to the self-edit route', /foundersApi\.saveOwn\(seat,/.test(founderPage));
 check('the editor never posts PHANTOM-only fields',
   !/privateNote: draft\.privateNote/.test(founderPage)
-  && !/published: draft\.published/.test(founderPage)
-  && !/memberProfileId: draft\.memberProfileId/.test(founderPage));
+  && !/memberProfileId: draft\.memberProfileId/.test(founderPage)
+  && !/displayOrder: draft\.displayOrder/.test(founderPage));
 check('each contact detail has its own public toggle',
   ['emailPublic', 'phonePublic', 'whatsappPublic'].every((flag) => founderPage.includes(`${flag}:`)));
 check('an unpublished contact value is explained, not silently hidden',
   /Unchecked means only you and PHANTOM ever see it/.test(founderPage));
 check('the editor is only offered to the owner or PHANTOM', /canEdit && \(/.test(founderPage));
-check('the page tells its owner that PHANTOM publishes it', /PHANTOM publishes founding-seat pages/.test(founderPage));
+check('a founder decides whether their own page is shown to visitors',
+  /Show my page to visitors/.test(founderPage)
+  && /published: Boolean\(draft\.published\)/.test(founderPage)
+  && /patch\('published'/.test(founderPage));
+check('self-publication is honoured by the server, not just the form',
+  /if \(has\('published'\)\) push\('published', body\.published \? 1 : 0\);/.test(founderServerLib));
+check('publishing never bypasses the per-detail privacy flags',
+  /Number\(row\.email_public\) === 1/.test(founderServerLib)
+  && /Number\(row\.phone_public\) === 1/.test(founderServerLib));
 check('the client only ever forwards the contact rows the server published',
   /contact: FounderContact\[\]/.test(founderLib) && /contact: Array<\{ kind:/.test(src('functions/lib/founders.ts')));
 

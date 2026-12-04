@@ -156,11 +156,25 @@ const boot = async (address, { memberToken = null, memberUser = null } = {}) => 
 {
   const page = await boot('#leadership', {});
   check('the About page publishes the founding seats', await page.waitFor(/FOUNDING SEAT|founding seat/i));
+  // The roster arrives from the API a moment after the section paints, so wait
+  // for the cards themselves rather than the heading.
+  await page.waitForElement(() => page.window.document.querySelector('a[href^="#founders/"]'));
   const seatLinks = [...page.window.document.querySelectorAll('a[href^="#founders/"]')];
   check('every seat link points at its own page', seatLinks.length >= 3, `${seatLinks.length} links`);
   check('a seat card names the seat, not a placeholder', /PHANTOM/.test(page.body()) && /NEXUS/.test(page.body()));
   check('the roster reports the real contact channels it carries',
     /contact channel|View profile/i.test(page.body()));
+
+  // A visitor must be able to reach a seat by scanning, not only by clicking.
+  const { document } = page.window;
+  const rosterQrs = [...document.querySelectorAll('svg[aria-label*="QR code that opens"]')];
+  check('every seat card carries its own QR', rosterQrs.length >= 3, `${rosterQrs.length} codes`);
+  const firstQr = rosterQrs[0];
+  check('the QR has real dark cells, not an empty frame',
+    Boolean(firstQr) && firstQr.querySelectorAll('rect[fill="#000000"]').length > 50,
+    firstQr ? String(firstQr.querySelectorAll('rect[fill="#000000"]').length) : 'none');
+  check('the QR is labelled for assistive tech',
+    Boolean(firstQr) && /QR code that opens .+ founding page/.test(firstQr.getAttribute('aria-label') || ''));
 }
 
 // ---------------------------------------------------------------------------
@@ -213,6 +227,22 @@ const boot = async (address, { memberToken = null, memberUser = null } = {}) => 
   const unpublished = /This profile isn’t public yet\./.test(page.body());
   check('an unpublished seat explains itself instead of showing a blank page', unpublished || /QUANTUM/.test(page.body()));
   check('no private field reaches the visitor', !/privateNote|memberProfileId|private_note/.test(page.body()));
+  // The share block belongs to the page, so it is asserted on a published
+  // seat, read from that seat's own document.
+  const sharePage = await boot('#founders/phantom', {});
+  const shareBlock = await sharePage.waitForElement(() => sharePage.window.document.querySelector('[data-founder-share]'));
+  check('a visitor gets the link and QR for that seat', Boolean(shareBlock));
+  if (shareBlock) {
+    const link = shareBlock.querySelector('a');
+    const href = link ? String(link.getAttribute('href') || '') : '';
+    const suffix = 'founders/phantom';
+    check('the share block links to that seat\'s own page',
+      Boolean(link) && href.endsWith(suffix), href);
+    check('the share block shows the link as copyable text',
+      Boolean(link) && String(link.textContent || '').endsWith(suffix));
+    check('the share block carries a scannable code',
+      shareBlock.querySelectorAll('rect[fill="#000000"]').length > 50);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -348,6 +378,30 @@ const founderPassword = 'FounderPass123';
       check('saving reports the new headline back on the page', await page.waitFor(edited));
     }
     check('the unpublished phone is not shown to the founder either', !/024 000 0000/.test(page.body()));
+
+    // The founder's own switch: take the page down, then put it back.
+    const editAgain = page.byText('button', 'Edit my page');
+    if (editAgain) editAgain.click();
+    const publishBox = await page.waitForElement(() => [...page.window.document.querySelectorAll('input[type="checkbox"]')]
+      .find((box) => /Show my page to visitors/.test(box.closest('label')?.textContent || '')));
+    check('the founder is offered the choice of whether visitors see the page', Boolean(publishBox));
+    if (publishBox) {
+      check('it shows the page as currently published', publishBox.checked === true);
+      publishBox.click();
+      page.byText('button', 'Save my page').click();
+      await page.wait(1200);
+      const visitorGone = await api('GET', `/api/founders/${SEAT}`);
+      check('unpublishing hides the page from visitors straight away', visitorGone.status === 404,
+        `status ${visitorGone.status}`);
+      const editBack = page.byText('button', 'Edit my page');
+      if (editBack) editBack.click();
+      const box2 = await page.waitForElement(() => [...page.window.document.querySelectorAll('input[type="checkbox"]')]
+        .find((box) => /Show my page to visitors/.test(box.closest('label')?.textContent || '')));
+      if (box2) { box2.click(); page.byText('button', 'Save my page').click(); await page.wait(1200); }
+      const visitorBack = await api('GET', `/api/founders/${SEAT}`);
+      check('publishing again brings it back without PHANTOM', visitorBack.status === 200,
+        `status ${visitorBack.status}`);
+    }
   }
 
   // A different visitor, no session at all.

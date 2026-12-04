@@ -13,10 +13,12 @@
  *             email/phone they are willing to publish, and whether each of
  *             those is visible at all.
  *
- *   PRIVATE — only PHANTOM writes these. The real contact number, the internal
- *             reachability note, the display order and whether the page is
- *             published. A founder can never publish a private number by
- *             accident, and PHANTOM can always reach every founder.
+ *   PRIVATE — only PHANTOM writes these. The internal reachability note and
+ *             the display order. A founder can never publish a private number
+ *             by accident, and PHANTOM can always reach every founder.
+ *
+ * Publication sits between the two: the seat's own founder decides whether
+ * their page is in front of visitors, and PHANTOM can always override it.
  *
  * The public read only ever returns public fields, and only for published
  * rows — a hidden founder page is indistinguishable from one that does not
@@ -243,7 +245,13 @@ export const getFounderRow = async (db: D1Database, seat: string): Promise<Found
 
 /**
  * Apply a founder's own edit. Only public fields, and the visibility flags for
- * their own contact details — never the private note, the order or published.
+ * their own contact details — never the private note or the display order.
+ *
+ * Publication is the one control beyond the profile itself that the seat's own
+ * founder holds: choosing to put their page in front of visitors is their
+ * decision, not something they have to ask PHANTOM for. Nothing else about the
+ * page becomes visible that was not already public — the privacy flags still
+ * decide, field by field, what a visitor ever receives.
  */
 export const applyFounderSelfEdit = async (
   db: D1Database,
@@ -280,6 +288,7 @@ export const applyFounderSelfEdit = async (
     if (whatsapp && !safePhone(whatsapp)) return { ok: false, error: 'That does not look like a WhatsApp number.' };
     push('whatsapp', whatsapp || null);
   }
+  if (has('published')) push('published', body.published ? 1 : 0);
   for (const flag of ['emailPublic', 'phonePublic', 'whatsappPublic'] as const) {
     if (!has(flag)) continue;
     push(flag.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`), body[flag] ? 1 : 0);
@@ -322,7 +331,6 @@ export const applyPhantomFounderEdit = async (
   const sets: string[] = [];
   const values: any[] = [];
   if (has('privateNote')) { sets.push('private_note = ?'); values.push(str(body.privateNote, 600) || null); }
-  if (has('published')) { sets.push('published = ?'); values.push(body.published ? 1 : 0); }
   if (has('displayOrder')) {
     const order = Math.max(0, Math.min(99, Math.floor(Number(body.displayOrder))));
     if (Number.isFinite(order)) { sets.push('display_order = ?'); values.push(order); }

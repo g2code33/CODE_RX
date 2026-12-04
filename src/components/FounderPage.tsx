@@ -4,6 +4,7 @@ import {
   MessageCircle, Phone, Save, ShieldCheck, Upload,
 } from 'lucide-react';
 import { FounderDetail, FounderDraft, foundersApi } from '../lib/founders';
+import { FounderShare } from './FounderShare';
 
 /**
  * One founding leader's page.
@@ -29,11 +30,12 @@ const LINK_LABELS: Record<string, string> = { website: 'Website', linkedin: 'Lin
 
 const initials = (label: string) => label.replace(/[^A-Za-z]/g, '').slice(0, 2).toUpperCase() || 'CR';
 
-const emptyDraft: FounderDraft = {
+const emptyDraft: FounderDraft & { published?: boolean } = {
   headline: '', bio: '', focusAreas: [], achievements: [], photoUrl: '',
   email: '', phone: '', whatsapp: '',
   emailPublic: false, phonePublic: false, whatsappPublic: false,
   links: [],
+  published: false,
 };
 
 
@@ -46,7 +48,7 @@ export const FounderPage = ({ seat }: { seat: string }) => {
   // The editor works on a local draft so a half-typed profile is never published
   // by accident, and Cancel really does discard.
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState<FounderDraft>(emptyDraft);
+  const [draft, setDraft] = useState<FounderDraft & { published?: boolean }>(emptyDraft);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [saveError, setSaveError] = useState('');
@@ -59,7 +61,13 @@ export const FounderPage = ({ seat }: { seat: string }) => {
     try {
       const data = await foundersApi.get(seat);
       setFounder(data);
-      setDraft({ ...emptyDraft, ...(data.draft || {}), headline: data.draft?.headline ?? data.headline, bio: data.draft?.bio ?? data.bio });
+      setDraft({
+        ...emptyDraft,
+        ...(data.draft || {}),
+        headline: data.draft?.headline ?? data.headline,
+        bio: data.draft?.bio ?? data.bio,
+        published: Boolean(data.published),
+      });
     } catch (failure: any) {
       if (failure?.status === 404) setNotFound(true);
       else setError(failure?.message || 'Could not load this page.');
@@ -74,19 +82,25 @@ export const FounderPage = ({ seat }: { seat: string }) => {
   const visible = founder;
   const isDirty = useMemo(() => {
     if (!founder?.draft) return false;
-    return JSON.stringify({ ...draft, privateNote: undefined, memberProfileId: undefined, displayOrder: undefined })
-      !== JSON.stringify({ ...founder.draft, privateNote: undefined, memberProfileId: undefined, displayOrder: undefined });
+    const strip = (value: any) => JSON.stringify({
+      ...value, privateNote: undefined, memberProfileId: undefined, displayOrder: undefined,
+    });
+    // Publication is part of what the editor is holding, so flipping it and
+    // walking away must still count as an unsaved change.
+    return strip(draft) !== strip({ ...founder.draft, published: Boolean(founder.published) });
   }, [draft, founder]);
 
-  const patch = (key: keyof FounderDraft, value: unknown) => setDraft((current) => ({ ...current, [key]: value }));
+  const patch = (key: keyof FounderDraft | 'published', value: unknown) =>
+    setDraft((current) => ({ ...current, [key]: value }));
 
   const save = async () => {
     setSaving(true);
     setSaveError('');
     try {
-      // Send exactly what the editor owns. `privateNote`, `published`,
-      // `displayOrder` and `memberProfileId` are PHANTOM's and are saved from
-      // PHANTOM's own panel, so a founder can never post them from here.
+      // Send exactly what the editor owns. `privateNote`, `displayOrder` and
+      // `memberProfileId` are PHANTOM's and are saved from PHANTOM's own panel,
+      // so a founder can never post them from here. `published` is the one
+      // switch that is theirs: it puts their own page in front of visitors.
       await foundersApi.saveOwn(seat, {
         headline: draft.headline,
         bio: draft.bio,
@@ -100,6 +114,7 @@ export const FounderPage = ({ seat }: { seat: string }) => {
         phonePublic: draft.phonePublic,
         whatsappPublic: draft.whatsappPublic,
         links: draft.links,
+        published: Boolean(draft.published),
       });
       setSavedAt(Date.now());
       setEditing(false);
@@ -310,6 +325,30 @@ export const FounderPage = ({ seat }: { seat: string }) => {
 
           {/* --- contact, exactly as the founder chose to publish ------------- */}
           <aside>
+            {/* Their own switch, in their own words: a founder decides when
+                their page goes in front of visitors. Nothing about it exposes
+                a detail they have not already marked public. */}
+            {editing && (
+              <div className="brand-card mb-4 border-[#16a34a]/40 p-6 sm:p-7">
+                <span className="text-[0.65rem] font-black uppercase tracking-[0.18em] text-[#15803d]">Who can see this page</span>
+                <label className="mt-4 flex cursor-pointer items-start gap-3">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draft.published)}
+                    onChange={(event) => patch('published', event.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 accent-[#15803d]"
+                  />
+                  <span>
+                    <span className="block text-sm font-black text-[#0f172a]">Show my page to visitors</span>
+                    <span className="mt-1 block text-[0.62rem] font-semibold leading-5 text-[#64748b]">
+                      On, this page and its link and QR work for everyone. Off, only you and PHANTOM can open it.
+                      Your contact details still follow their own Public switches below.
+                    </span>
+                  </span>
+                </label>
+              </div>
+            )}
+
             <div className="brand-card p-6 sm:p-7">
               <span className="text-[0.65rem] font-black uppercase tracking-[0.18em] text-[#15803d]">Contact</span>
               {editing ? (
@@ -369,6 +408,12 @@ export const FounderPage = ({ seat }: { seat: string }) => {
                   This leader has not published contact details. Use the Society’s main contact page to reach the founding seats.
                 </p>
               )}
+            </div>
+
+            {/* The seat's own address, visible to everyone who lands here — a
+                visitor can scan or pass it on, and the founder can print it. */}
+            <div className="mt-4">
+              <FounderShare seat={visible.seat} label={visible.roleLabel} />
             </div>
 
             {editing && (
@@ -439,7 +484,7 @@ export const FounderPage = ({ seat }: { seat: string }) => {
                 {savedAt && !editing && <p className="mt-2 text-center text-[0.62rem] font-semibold text-[#15803d]">Saved.</p>}
                 {founder.published === false && (
                   <p className="mt-3 text-[0.62rem] font-semibold leading-5 text-[#64748b]">
-                    Your page is not published yet. PHANTOM publishes founding-seat pages.
+                    Only you can see this page right now. Switch on “Show my page to visitors” when you are ready.
                   </p>
                 )}
               </div>
