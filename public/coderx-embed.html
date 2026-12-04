@@ -63,9 +63,13 @@ button{font:inherit;font-weight:600;color:var(--ink);background:#10200a;border:1
 button[aria-pressed=true]{background:var(--g);color:#031200}
 button:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
 @media(prefers-reduced-motion:reduce){*{animation-duration:.01s!important;animation-iteration-count:1!important}}
-html.emb body{padding:0;gap:0}html.emb nav{display:none}
-/* Finished: the stage is a still card, so drop the looping chrome. */
-html.done .code,html.done .sweep,html.done .h1{animation:none}html.emb .stage{width:100%;border-radius:0;border:0;box-shadow:none}
+
+/* Embedded in the site: no page chrome, and the stage picks the largest
+   whole 3:4 card the box allows, so the animation is never cropped. */
+html.emb,html.emb body{height:100%}
+html.emb body{padding:0;gap:0;justify-content:center}
+html.emb nav{display:none}
+html.emb .stage{width:min(100%,75vh);max-width:480px;border:0;border-radius:0;box-shadow:none}
 </style></head><body>
 <div class="stage" id="st">
 <div class="bg"></div><div class="shade"></div>
@@ -91,23 +95,5 @@ function upd(){btns.forEach((b,k)=>b.setAttribute('aria-pressed',k==4?auto:(k==i
 function show(n){sc.forEach(s=>s.classList.remove('on'));void document.body.offsetWidth;sc[n].classList.add('on');i=n;upd()}
 function loop(){clearTimeout(t);if(auto)t=setTimeout(()=>{show((i+1)%4);loop()},5500)}
 if(window.self!==window.top||location.search.includes('embed'))document.documentElement.classList.add('emb');
-// --- connect-card playing modes -------------------------------------------
-// `mode=once` plays Neon -> Stack -> Flip -> Hero and then STOPS on the final
-// frame, so the hero shows a settled card the visitor can tap. The parent is
-// told when that happens (so it can label the frame) and can ask for the
-// finished frame immediately (reduced motion, or a reload after it has played).
-const once = Q.get('mode') === 'once';
-function finish(){
-  clearTimeout(t); auto = false; show(3);
-  document.documentElement.classList.add('done');
-  try { parent.postMessage({ type: 'coderx-animation-finished' }, '*'); } catch (e) {}
-}
-if(once){
-  show(0);
-  for (let step = 1; step <= 3; step++) t = setTimeout(() => show(step), step * 4200);
-  t = setTimeout(finish, 3 * 4200 + 2600);
-  addEventListener('message', (e) => { if (e.data && e.data.type === 'coderx-finish') finish(); });
-} else {
-  show(0); loop();
-}
+show(0);loop();
 </script></body></html>
