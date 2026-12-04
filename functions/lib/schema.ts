@@ -1792,6 +1792,51 @@ const ensurePhantom = async (env: Env) => {
  * creates their table, so a fresh database opens the leadership page with six
  * real seats instead of an empty section.
  */
+/**
+ * One-time repair for sites seeded before all six seats were public.
+ *
+ * The original seeder created FALCON, QUANTUM and MATRIX unpublished, so three
+ * of the six founding seats were unreachable and the roster showed three cards.
+ * Those rows already exist in production, so changing the seeder alone would
+ * fix only new databases.
+ *
+ * This runs once, guarded by a marker in system_settings, and it is deliberately
+ * narrow:
+ *
+ *   - it only touches a seat that has never been edited by anyone — no bio, no
+ *     photo, no links, no contact detail, and no account attached. A founder who
+ *     has written anything at all is left exactly as they are.
+ *   - it never un-publishes anything, so it cannot undo a founder's choice to
+ *     hide their page.
+ *
+ * After it has run, the marker stops it from ever running again, which is what
+ * keeps a founder's later decision to hide their page safe across restarts.
+ */
+async function repairFounderSeatVisibility(db: D1Database): Promise<void> {
+  const marker = 'founder_seat_visibility_repaired';
+  const done = await db.prepare('SELECT setting_value FROM system_settings WHERE setting_key = ?').bind(marker).first<any>();
+  if (done) return;
+
+  await db.prepare(
+    `UPDATE founder_profiles
+        SET published = 1
+      WHERE published = 0
+        AND member_profile_id IS NULL
+        AND (bio IS NULL OR TRIM(bio) = '')
+        AND (photo_url IS NULL OR TRIM(photo_url) = '')
+        AND (email IS NULL OR TRIM(email) = '')
+        AND (phone IS NULL OR TRIM(phone) = '')
+        AND (whatsapp IS NULL OR TRIM(whatsapp) = '')
+        AND COALESCE(focus_json, '[]') IN ('[]', '')
+        AND COALESCE(achievements_json, '[]') IN ('[]', '')
+        AND COALESCE(links_json, '[]') IN ('[]', '')`
+  ).run();
+
+  await db.prepare(
+    'INSERT OR REPLACE INTO system_settings (setting_key, setting_value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)'
+  ).bind(marker, '1').run();
+}
+
 async function seedFounderSeats(db: D1Database): Promise<void> {
   const seats: Array<[string, string, number]> = [
     ['phantom', 'Founder administration — the platform authority of CODE Rx Society.', 0],
@@ -1803,14 +1848,19 @@ async function seedFounderSeats(db: D1Database): Promise<void> {
   ];
   for (const [seat, remit, order] of seats) {
     // INSERT OR IGNORE: a profile a founder has already written is never
-    // overwritten by a later boot. Only the three officer seats start
-    // published; nothing invented about a real person goes live before they
-    // fill it in themselves.
-    const startsPublished = ['phantom', 'nexus', 'ghost'].includes(seat) ? 1 : 0;
+    // overwritten by a later boot.
+    //
+    // Every seat starts published, because a seat a visitor cannot open is
+    // indistinguishable from a seat that does not exist — and the roster is
+    // meant to show six. Publishing the seat does not publish a person: the
+    // row holds the seat and its remit and nothing else. Names, biographies and
+    // contact details are added by the founder, and each contact field stays
+    // hidden until that founder marks it public. Any founder can also take
+    // their own page down again.
     await db.prepare(
       `INSERT OR IGNORE INTO founder_profiles (seat, headline, focus_json, achievements_json, published, display_order)
-       VALUES (?, ?, '[]', '[]', ?, ?)`
-    ).bind(seat, remit, startsPublished, order).run();
+       VALUES (?, ?, '[]', '[]', 1, ?)`
+    ).bind(seat, remit, order).run();
   }
 }
 
@@ -1878,6 +1928,7 @@ export async function ensureSchema(env: Env): Promise<void> {
     // failure is reported and the leadership page simply seeds on first read.
     try {
       await seedFounderSeats(db);
+    await repairFounderSeatVisibility(db);
     } catch (error) {
       console.error('[code-rx] founding seat seed skipped:', error);
     }

@@ -62,16 +62,31 @@ check('the QR is never drawn from the card JPEG', !/background[^;]*coderx-qr/.te
 check('the QR image carries a description for assistive tech', /alt="QR code[^"]*"/.test(card));
 check('the QR has a quiet white surround', /h-\[132px\] w-\[132px\] shrink-0 rounded-xl bg-white/.test(card));
 
-section('3. Both show, in order: emblem, then animation');
-check('the emblem is rendered unconditionally, never swapped out for the animation',
-  /<EditableImage[\s\S]{0,220}elementKey="hero\.logo"/.test(hero) && !/phase === 'logo'/.test(hero)
-  && !/animationStarted && \([\s\S]{0,80}EditableImage/.test(hero));
-check('the emblem holds the stage for five seconds first',
-  /const LOGO_HOLD_MS = 5000;/.test(hero) && /setTimeout\(\(\) => setAnimationStarted\(true\), LOGO_HOLD_MS\)/.test(hero));
-check('the animation is mounted only after that hold, so it never competes with the emblem on first paint',
-  /\{animationStarted \? \(/.test(hero) && /<ConnectCardAnimation/.test(hero));
+section('3. One card: emblem, then animation, then the emblem again');
+// The two visuals are one card now, on a loop — 3 s of emblem, the animation's
+// own four scenes, then the emblem back. The animation itself is untouched: it
+// keeps its 5.5 s beat and its own internal loop.
+check('the visual is a single card, not two panels competing side by side',
+  /ONE card, not two/.test(hero) && !/0\.92fr/.test(hero)
+  && !/the emblem: the brand, always on screen/.test(hero));
+check('the emblem and the animation live in the same 3:4 stage',
+  (hero.match(/aria-label="Open the Code Rx Society Connect Card"/g) || []).length === 1
+  && /relative aspect-\[3\/4\] w-full/.test(hero));
+check('the emblem holds for three seconds first',
+  /const EMBLEM_HOLD_MS = 3000;/.test(hero)
+  && /setTimeout\(\(\) => setPhase\('animation'\), EMBLEM_HOLD_MS\)/.test(hero));
+check('the animation is mounted only during its turn, so it never competes with the emblem on first paint',
+  /phase === 'animation' && \(/.test(hero) && /<ConnectCardAnimation/.test(hero));
+check('the card comes back to the emblem when the animation ends',
+  /setTimeout\(\(\) => setPhase\('emblem'\), ANIMATION_MS\)/.test(hero));
+check('the hand-back is timed to the animation\'s own four scenes, not to a guess',
+  /ANIMATION_SCENES = 4/.test(hero) && /ANIMATION_SCENE_MS = 5500/.test(hero)
+  && /ANIMATION_MS = ANIMATION_SCENES \* ANIMATION_SCENE_MS/.test(hero));
+check('the sequence repeats indefinitely instead of playing once',
+  /phase === 'emblem'/.test(hero) && /\}, \[phase\]\);/.test(hero)
+  && !/mode=once/.test(hero) && !/animationFinished/.test(hero) && !/html\.done/.test(hero));
 check('the hero renders the animation itself, on its own loop',
-  /<ConnectCardAnimation/.test(hero) && !/mode=once/.test(hero) && !/animationFinished/.test(hero));
+  /<ConnectCardAnimation/.test(hero) && !/finish\(\)/.test(hero));
 check('it is not squeezed into a wide strip, which is what cropped it',
   !/flex-\[2\]/.test(hero) && /aspect-\[3\/4\]/.test(hero));
 check('the delivered four scenes and their beat are carried over',
@@ -80,7 +95,7 @@ check('the delivered four scenes and their beat are carried over',
 check('the animation loops, exactly as the delivered file does',
   /setTimeout/.test(anim) && /\(index \+ 1\) % scenes\.length/.test(anim)
   && !/clearTimeout\(timer\);\s*auto = false/.test(anim));
-check('tapping the animation opens the whole Connect page',
+check('tapping the card opens the whole Connect page',
   /onClick=\{openConnectCard\}/.test(hero) && /Open the Code Rx Society Connect Card/.test(hero));
 check('the card also opens from the footer', /openConnectCard/.test(footer));
 check('the card page plays the animation full time, below the flip card',
@@ -176,6 +191,42 @@ check('the private note is PHANTOM-only in the API client', /privateNote\?: stri
 check('unpublished contact values are never derived on the client',
   /data\.draft\?\.headline \?\? data\.headline/.test(founderPage));
 check('the roster payload has no draft field in its type', !/draft/.test(founders));
+
+section('10. A founder finds their page from the member portal, not by guessing a URL');
+const dash = src('src/components/Dashboard.tsx');
+const workspace = src('src/components/FounderWorkspace.tsx');
+const phantomFounders = src('src/components/PhantomFounders.tsx');
+check('the portal asks which seat the signed-in account holds',
+  /foundersApi\.mine\(\)/.test(dash) && /setFoundingSeat\(result\?\.seat/.test(dash));
+check('the entry is offered only to a founder',
+  /\.\.\.\(foundingSeat \? \[\{ icon: ShieldIcon, label: 'My founding page'/.test(dash));
+check('a member without a seat is not shown an entry that would be empty',
+  /\.catch\(\(\) => \{ if \(alive\) setFoundingSeat\(null\); \}\)/.test(dash));
+check('the view opens the founder workspace', /<FounderWorkspace seat=\{foundingSeat\}/.test(dash));
+check('the workspace edits through the same owner endpoint as the public page',
+  /foundersApi\.saveOwn\(seat,/.test(workspace) && !/phantomSave|manage\(/.test(workspace));
+check('the workspace shows the founder their own unpublished draft',
+  /data\.draft\?\.headline \?\? data\.headline/.test(workspace));
+check('the workspace runs the same contact privacy switches',
+  ['emailPublic', 'phonePublic', 'whatsappPublic'].every((flag) => workspace.includes(flag)));
+check('the workspace can publish and unpublish the founder\'s own page',
+  /patch\('published', event\.target\.checked\)/.test(workspace) && /published: Boolean\(draft\.published\)/.test(workspace));
+check('the workspace carries the founder\'s link and QR, so they can hand it out',
+  /<FounderShare seat=\{seat\}/.test(workspace));
+check('the workspace opens the real public page for review',
+  /onOpenPublicPage/.test(workspace) && /window\.location\.hash = `founders\/\$\{seat\}`/.test(dash));
+
+section('11. PHANTOM sees every founding seat, including PHANTOM\'s own');
+check('PHANTOM has a founding-seats tab', /\['founders', 'Founding Seats', Crown\]/.test(src('src/components/PhantomControlCenter.tsx')));
+check('the tab reads the PHANTOM-only roster, which includes hidden seats',
+  /foundersApi\.manageAll\(\)/.test(phantomFounders));
+check('every seat can be opened from the list', /#founders\/\{seat\}/.test(phantomFounders) || /`founders\/\$\{seat\}`/.test(phantomFounders));
+check('every seat can be published or hidden from the list',
+  /foundersApi\.manage\(seat\.seat, \{ published: !seat\.published \}\)/.test(phantomFounders));
+check('the list says how many seats are actually live',
+  /seats\.filter\(\(seat\) => seat\.published\)\.length/.test(phantomFounders));
+check('PHANTOM is not treated as a special case outside the six',
+  /including your own/.test(phantomFounders));
 
 console.log(`\nFOUNDERS UI TESTS: ${passed} passed, ${failures.length} failed`);
 if (failures.length) {

@@ -168,9 +168,16 @@ const seats = q('SELECT seat, published FROM founder_profiles ORDER BY display_o
 check('the table holds exactly the six canonical seats',
   JSON.stringify(seats.map((row) => row.seat)) === JSON.stringify(['phantom', 'nexus', 'ghost', 'falcon', 'quantum', 'matrix']),
   JSON.stringify(seats.map((row) => row.seat)));
-check('the three officer seats start published and the rest do not',
-  seats.filter((row) => Number(row.published) === 1).map((row) => row.seat).join(',') === 'phantom,nexus,ghost',
+// Every seat starts reachable. A seat a visitor cannot open is indistinguishable
+// from a seat that does not exist, and the roster is meant to show six. This
+// publishes the seat and its remit — never a person: no name, bio or contact
+// detail ships until that founder writes one.
+check('all six seats start published, so none of them is silently missing',
+  seats.filter((row) => Number(row.published) === 1).length === 6,
   seats.map((row) => `${row.seat}:${row.published}`).join(' '));
+check('a freshly seeded seat still carries no personal detail',
+  q("SELECT bio, email, phone, whatsapp, photo_url FROM founder_profiles WHERE seat = 'falcon'")[0]
+    && Object.values(q("SELECT bio, email, phone, whatsapp, photo_url FROM founder_profiles WHERE seat = 'falcon'")[0]).every((value) => value === null || value === ''));
 check('a seat carries a remit, so its card is never blank',
   q("SELECT headline FROM founder_profiles WHERE seat = 'nexus'")[0]?.headline === 'Coordination & Operations.');
 
@@ -182,7 +189,7 @@ check('PHANTOM can sign in', Boolean(phantomToken), `status ${phantomLogin.statu
 
 const roster = await call('GET', '/api/founders');
 check('the roster answers without credentials', roster.status === 200, `status ${roster.status}`);
-check('the roster lists only the published seats', (roster.json?.data || []).length === 3,
+check('the roster lists all six published seats', (roster.json?.data || []).length === 6,
   JSON.stringify((roster.json?.data || []).map((row) => row.seat)));
 check('no roster entry carries a private note, a draft or a member id',
   !roster.text.includes('privateNote') && !roster.text.includes('"draft"')
@@ -193,6 +200,11 @@ check('a roster entry has the shape the page renders',
 
 // ===========================================================================
 section('3. An unpublished page is a 404, not an empty page');
+// Seats start published now, so a hidden seat is one somebody hid. The rule
+// still has to hold: hiding a page makes it indistinguishable from one that
+// does not exist — including for the seat's own remit text.
+const hideFalcon = await memberCall('PUT', '/api/founders/falcon', { published: false }, phantomToken);
+check('PHANTOM can take a seat down', hideFalcon.status === 200);
 const hidden = await call('GET', '/api/founders/falcon');
 check('an unpublished seat is not found for a visitor', hidden.status === 404, `status ${hidden.status}`);
 check('the refusal says nothing about the seat’s contents',
@@ -295,10 +307,12 @@ const matrixAsPhantom = await call('GET', '/api/founders/matrix', undefined, { A
 check('PHANTOM sees the private note on the same page', matrixAsPhantom.json?.data?.draft?.privateNote === 'Watch the handover.');
 
 const rosterAgain = await call('GET', '/api/founders');
-check('the roster follows publication without a deploy', (rosterAgain.json?.data || []).length === 4,
+// FALCON was hidden in section 3, so six seeded seats minus that one is five —
+// live, without a deploy.
+check('the roster follows publication without a deploy', (rosterAgain.json?.data || []).length === 5,
   String((rosterAgain.json?.data || []).length));
 check('the roster keeps the canonical seat order',
-  JSON.stringify((rosterAgain.json?.data || []).map((row) => row.seat)) === JSON.stringify(['phantom', 'nexus', 'ghost', 'matrix']),
+  JSON.stringify((rosterAgain.json?.data || []).map((row) => row.seat)) === JSON.stringify(['phantom', 'nexus', 'ghost', 'quantum', 'matrix']),
   JSON.stringify((rosterAgain.json?.data || []).map((row) => row.seat)));
 
 const republish = await memberCall('PUT', '/api/founders/matrix', { published: false }, phantomToken);
@@ -371,7 +385,69 @@ check('a free-text list is split, trimmed and de-duplicated',
 check('a list is capped at its limit', lib.splitList('a,b,c,d,e,f,g,h,i', 6).length === 6);
 
 // ===========================================================================
-section('9. Every seat is reachable and every route is registered');
+section('9. A signed-in founder can find their own seat');
+const anonMeProbe = await call('GET', '/api/founders/me');
+const anonMeStatus = anonMeProbe.status;
+// The member portal offers "My founding page" only when it knows which seat the
+// account holds, so this answer is what puts the entry point in front of a
+// founder at all.
+const ghostMe = await memberCall('GET', '/api/founders/me', undefined, ghost.token);
+check('a founder is told which seat is theirs', ghostMe.status === 200 && ghostMe.json?.data?.seat === 'ghost',
+  `${ghostMe.status} ${ghostMe.json?.data?.seat}`);
+check('the answer is scoped to the caller and editable by them', ghostMe.json?.data?.canEdit === true);
+check('a founder who has not published anything is still reported as the owner of a reachable seat',
+  typeof ghostMe.json?.data?.published === 'boolean');
+const phantomMe = await memberCall('GET', '/api/founders/me', undefined, phantomToken);
+check('PHANTOM holds the PHANTOM seat like any other founder', phantomMe.json?.data?.seat === 'phantom' && phantomMe.json?.data?.isPhantom === true,
+  JSON.stringify(phantomMe.json?.data));
+check('the seat lookup route exists at all', anonMeStatus !== 404, `status ${anonMeStatus}`);
+check('the seat lookup is not public', anonMeStatus === 401, `status ${anonMeStatus}`);
+check('the seat lookup leaks no draft, no contact detail and no member id',
+  !ghostMe.text.includes('"draft"') && !ghostMe.text.includes('memberProfileId') && !ghostMe.text.includes('privateNote'));
+// A plain member with no seat gets a clean "no seat", not an error.
+const seatless = await createMember('seatless.member@example.com', 'Seatless Member', 'Seatless123');
+const plainMe = await memberCall('GET', '/api/founders/me', undefined, seatless.token);
+check('an account without a seat is answered with no seat, not refused',
+  plainMe.status === 200 && plainMe.json?.data?.seat === null && plainMe.json?.data?.canEdit === false,
+  JSON.stringify(plainMe.json?.data));
+
+// ===========================================================================
+section('10. The seats hidden by the old seeder are repaired, once, without touching anyone');
+// Three seats were seeded unpublished before this change, and production already
+// has those rows. Re-running the schema must publish the untouched ones — and
+// must then stop, so it can never resurrect a page a founder has taken down.
+await build({
+  entryPoints: [path.join(ROOT, 'functions/lib/schema.ts')],
+  bundle: true, format: 'esm', platform: 'node', outfile: path.join(CACHE, 'founders-schema.mjs'), logLevel: 'silent',
+});
+const schemaLib = await import(path.join(CACHE, 'founders-schema.mjs'));
+const ensureSchemaForTest = (schemaEnv) => schemaLib.ensureSchema(schemaEnv);
+const schemaSrc = readFileSync(path.join(ROOT, 'functions/lib/schema.ts'), 'utf8');
+check('the repair is guarded by a one-time marker',
+  schemaSrc.includes("const marker = 'founder_seat_visibility_repaired'")
+  && schemaSrc.includes('SELECT setting_value FROM system_settings WHERE setting_key = ?'));
+
+sqlite.exec("UPDATE founder_profiles SET published = 0 WHERE seat IN ('falcon','quantum','matrix')");
+sqlite.exec("DELETE FROM system_settings WHERE setting_key = 'founder_seat_visibility_repaired'");
+delete globalThis.__codeRxSchemaReady;
+delete globalThis.__codeRxSchemaReadyPromise;
+const schemaEnv = { ...env, DB: d1 };
+await ensureSchemaForTest(schemaEnv);
+const repaired = q("SELECT seat, published FROM founder_profiles WHERE seat IN ('falcon','quantum','matrix') ORDER BY display_order");
+check('a seat nobody has touched becomes reachable', repaired.every((row) => Number(row.published) === 1),
+  repaired.map((row) => `${row.seat}:${row.published}`).join(' '));
+check('the repair leaves its marker behind', Boolean(q1("SELECT setting_key FROM system_settings WHERE setting_key = 'founder_seat_visibility_repaired'")));
+
+// Now a founder hides their page on purpose, and the schema runs again.
+sqlite.exec("UPDATE founder_profiles SET published = 0 WHERE seat = 'matrix'");
+delete globalThis.__codeRxSchemaReady;
+delete globalThis.__codeRxSchemaReadyPromise;
+await ensureSchemaForTest(schemaEnv);
+check('a founder’s own decision to hide their page survives the next boot',
+  Number(q1("SELECT published FROM founder_profiles WHERE seat = 'matrix'").published) === 0);
+
+// ===========================================================================
+section('11. Every seat is reachable and every route is registered');
 const routeSource = readFileSync(path.join(ROOT, 'functions/founder-routes.ts'), 'utf8');
 for (const route of ['/api/founders', '/api/founders/:seat', '/api/founders/:seat/me', '/api/founders/:seat/photo', '/api/founders/manage/all']) {
   check(`the route ${route} is registered`, routeSource.includes(`'${route}'`));

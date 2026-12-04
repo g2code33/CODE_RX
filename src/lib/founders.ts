@@ -107,6 +107,9 @@ const call = async <T,>(endpoint: string, init: RequestInit = {}): Promise<T> =>
 };
 
 export const foundersApi = {
+  /** Which founding seat, if any, the signed-in person holds. */
+  mine: () => call<{ seat: string | null; published: boolean; canEdit: boolean; isPhantom?: boolean }>('/api/founders/me'),
+
   /** The published roster. No credentials needed. */
   list: () => call<Founder[]>('/api/founders'),
 

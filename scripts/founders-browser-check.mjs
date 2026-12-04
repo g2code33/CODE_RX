@@ -160,7 +160,13 @@ const boot = async (address, { memberToken = null, memberUser = null } = {}) => 
   // for the cards themselves rather than the heading.
   await page.waitForElement(() => page.window.document.querySelector('a[href^="#founders/"]'));
   const seatLinks = [...page.window.document.querySelectorAll('a[href^="#founders/"]')];
-  check('every seat link points at its own page', seatLinks.length >= 3, `${seatLinks.length} links`);
+  // Six seats, six cards. The old seed published only three, which is exactly
+  // what made the founding pages look like they were not there at all.
+  check('all six founding seats are on the page, not three', seatLinks.length === 6, `${seatLinks.length} links`);
+  check('the roster is in the canonical seat order',
+    seatLinks.map((link) => link.getAttribute('href')).join(' ') === '#founders/phantom #founders/nexus #founders/ghost #founders/falcon #founders/quantum #founders/matrix',
+    seatLinks.map((link) => link.getAttribute('href')).join(' '));
+  check('PHANTOM is on the roster as a founding seat like the rest', Boolean(seatLinks.find((link) => link.getAttribute('href') === '#founders/phantom')));
   check('a seat card names the seat, not a placeholder', /PHANTOM/.test(page.body()) && /NEXUS/.test(page.body()));
   check('the roster reports the real contact channels it carries',
     /contact channel|View profile/i.test(page.body()));
@@ -168,13 +174,58 @@ const boot = async (address, { memberToken = null, memberUser = null } = {}) => 
   // A visitor must be able to reach a seat by scanning, not only by clicking.
   const { document } = page.window;
   const rosterQrs = [...document.querySelectorAll('svg[aria-label*="QR code that opens"]')];
-  check('every seat card carries its own QR', rosterQrs.length >= 3, `${rosterQrs.length} codes`);
+  check('every seat card carries its own QR', rosterQrs.length === 6, `${rosterQrs.length} codes`);
   const firstQr = rosterQrs[0];
   check('the QR has real dark cells, not an empty frame',
     Boolean(firstQr) && firstQr.querySelectorAll('rect[fill="#000000"]').length > 50,
     firstQr ? String(firstQr.querySelectorAll('rect[fill="#000000"]').length) : 'none');
   check('the QR is labelled for assistive tech',
     Boolean(firstQr) && /QR code that opens .+ founding page/.test(firstQr.getAttribute('aria-label') || ''));
+}
+
+// ---------------------------------------------------------------------------
+// 1aa. A page a founder takes down is not readable, and says nothing.
+// ---------------------------------------------------------------------------
+{
+  // PHANTOM hides a seat on purpose, a visitor asks for it, and it is gone —
+  // then it goes back up, so the rest of the run starts from six live seats.
+  const down = await api('PUT', '/api/founders/quantum', { published: false }, phantom.token || phantom.json?.token);
+  check('PHANTOM can take a seat down', down.status === 200, String(down.status));
+  const gone = await api('GET', '/api/founders/quantum');
+  check('an unpublished seat is a 404 for a visitor', gone.status === 404, String(gone.status));
+  check('the refusal carries no biography and no remit',
+    !JSON.stringify(gone.json || {}).includes('Technology & Innovation'));
+
+  const page = await boot('#leadership', {});
+  page.window.location.hash = 'founders/quantum';
+  page.window.dispatchEvent(new page.window.Event('hashchange'));
+  const came = await page.waitFor(() => /isn’t public yet|could not open/.test(page.body()), 12000)
+    .then(() => true).catch(() => false);
+  check('an unpublished seat does not open for a visitor', came);
+  check('the refusal page shows no biography and no contact detail',
+    !/Technology & Innovation/.test(page.body()));
+
+  const up = await api('PUT', '/api/founders/quantum', { published: true }, phantom.token || phantom.json?.token);
+  check('and PHANTOM can put it back up', up.status === 200, String(up.status));
+}
+
+// ---------------------------------------------------------------------------
+// 1a. Each of the six seat pages opens for a visitor.
+// ---------------------------------------------------------------------------
+{
+  for (const seat of ['phantom', 'nexus', 'ghost', 'falcon', 'quantum', 'matrix']) {
+    const page = await boot('#leadership', {});
+    // Follow the link the way a visitor does: change the hash, let the app route.
+    page.window.location.hash = `founders/${seat}`;
+    page.window.dispatchEvent(new page.window.Event('hashchange'));
+    const opened = await page.waitFor(() => /Founding seat/.test(page.body()), 12000)
+      .then(() => true)
+      .catch(() => false);
+    const text = page.body();
+    check(`${seat.toUpperCase()} opens as its own page`,
+      opened && text.includes(seat.toUpperCase()) && !/isn’t public yet/.test(text),
+      opened ? `${text.length} chars` : 'never rendered');
+  }
 }
 
 // ---------------------------------------------------------------------------
