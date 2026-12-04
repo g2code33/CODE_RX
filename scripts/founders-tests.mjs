@@ -258,11 +258,23 @@ const idor = await memberCall('PUT', '/api/founders/nexus/me', { headline: 'Take
 check('one founder cannot edit another founder’s page', idor.status === 403, `status ${idor.status}`);
 check('the other page is untouched', q1("SELECT headline FROM founder_profiles WHERE seat = 'nexus'").headline === 'Coordination & Operations.');
 
-const escalate = await memberCall('PUT', '/api/founders/ghost/me', { published: true, privateNote: 'x', displayOrder: 0 }, ghost.token);
-check('a founder cannot publish their own page', escalate.status === 200 && Number(q1("SELECT published FROM founder_profiles WHERE seat = 'ghost'").published) === 1,
-  'published stays as PHANTOM left it');
-const escalationNote = q1("SELECT private_note FROM founder_profiles WHERE seat = 'ghost'");
-check('a founder cannot write the private note', escalationNote.private_note === null, JSON.stringify(escalationNote));
+// Publication is the founder's own switch: it puts their page in front of
+// visitors and nothing more. The note and the order stay PHANTOM's.
+const wasPublished = Number(q1("SELECT published FROM founder_profiles WHERE seat = 'ghost'").published);
+const selfPublish = await memberCall('PUT', '/api/founders/ghost/me', { published: wasPublished !== 1 }, ghost.token);
+check('a founder can publish their own page',
+  selfPublish.status === 200
+  && Number(q1("SELECT published FROM founder_profiles WHERE seat = 'ghost'").published) === (wasPublished === 1 ? 0 : 1));
+const hiddenOff = await call('GET', '/api/founders/ghost');
+check('turning it off takes the page away from visitors', wasPublished === 1 ? hiddenOff.status === 404 : hiddenOff.status === 200,
+  `status ${hiddenOff.status}`);
+const backOn = await memberCall('PUT', '/api/founders/ghost/me', { published: true }, ghost.token);
+check('turning it back on returns the page', backOn.status === 200 && (await call('GET', '/api/founders/ghost')).status === 200);
+
+const escalate = await memberCall('PUT', '/api/founders/ghost/me', { privateNote: 'x', displayOrder: 0 }, ghost.token);
+check('a founder cannot write the private note or the order', escalate.status === 200);
+const escalationNote = q1("SELECT private_note, display_order FROM founder_profiles WHERE seat = 'ghost'");
+check('those two are untouched', escalationNote.private_note === null, JSON.stringify(escalationNote));
 
 const badEmail = await memberCall('PUT', '/api/founders/ghost/me', { email: 'not-an-email' }, ghost.token);
 check('a malformed email is refused with a readable message', badEmail.status === 400 && /email/i.test(badEmail.json?.error || ''));

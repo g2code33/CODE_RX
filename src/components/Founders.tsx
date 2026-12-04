@@ -5,6 +5,7 @@ import { Founder, foundersApi } from '../lib/founders';
 import { SectionLink } from './SectionLink';
 import { PharmacyBackground } from './PharmacyBackground';
 import { EditableText } from './VisualEditorContext';
+import { FounderShare } from './FounderShare';
 
 /**
  * The six founding seats, on the About page.
@@ -110,7 +111,14 @@ export const Founders = ({ copy }: { copy?: Record<string, string> }) => {
                     {founder.focusAreas.slice(0, 3).join(' · ')}
                   </p>
                 )}
-                <div className="mt-6 flex items-center justify-between border-t border-[#16a34a]/20 pt-4">
+                {/* The seat's own QR, right on the roster card: someone can
+                    scan a founder's page from the About page without opening
+                    anything first. */}
+                <div className="mt-5">
+                  <FounderShare seat={founder.seat} label={founder.roleLabel} compact />
+                </div>
+
+                <div className="mt-5 flex items-center justify-between border-t border-[#16a34a]/20 pt-4">
                   <span className="text-[0.65rem] font-black uppercase tracking-[0.18em] text-[#475569]">
                     {founder.contact.length ? `${founder.contact.length} contact ${founder.contact.length === 1 ? 'channel' : 'channels'}` : 'View profile'}
                   </span>
