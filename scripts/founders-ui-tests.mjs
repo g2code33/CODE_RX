@@ -67,13 +67,21 @@ check('the emblem is rendered unconditionally, never swapped out for the animati
 check('the emblem holds the stage for five seconds first',
   /const LOGO_HOLD_MS = 5000;/.test(hero) && /setTimeout\(\(\) => setAnimationStarted\(true\), LOGO_HOLD_MS\)/.test(hero));
 check('the animation is mounted only after that hold, so it never competes with the emblem on first paint',
-  /\{animationStarted && \(/.test(hero));
-check('the animation plays once and settles, instead of looping over the brand',
-  /coderx-embed\.html\?mode=once&embed/.test(hero) && /animationFinished/.test(hero));
-check('the hero listens for the animation finishing',
-  /coderx-animation-finished/.test(hero) && /event\.source !== frameRef\.current\.contentWindow/.test(hero));
-check('a phone that asked for less motion gets the finished card',
-  /prefers-reduced-motion: reduce/.test(hero) && /coderx-finish/.test(hero));
+  /animationStarted \? \([\s\S]{0,120}<iframe/.test(hero));
+check('the hero plays the animation exactly as delivered, on its own loop',
+  /src="\/coderx-embed\.html\?embed"/.test(hero) && !/mode=once/.test(hero)
+  && !/animationFinished/.test(hero));
+check('the animation is given a 3:4 panel, so its portrait stage is never cropped',
+  hero.indexOf('aspect-[3/4]') > -1 && hero.indexOf('aspect-[3/4]') < hero.indexOf('/coderx-embed.html?embed')
+  && !/flex-\[2\]/.test(hero));
+check('the delivered animation file is untouched where it matters',
+  ['5500', 'scene', 'Neon', 'Stack', 'Flip', 'Hero'].every((token) => src('public/coderx-embed.html').includes(token))
+  && !/cdn-cgi/.test(src('public/coderx-embed.html'))
+  && !/text\/javascript/.test(src('public/coderx-embed.html')));
+check('the animation page still loops on its own, with no injected stop',
+  /function loop\(\)/.test(src('public/coderx-embed.html'))
+  && !/mode=once/.test(src('public/coderx-embed.html'))
+  && !/coderx-animation-finished/.test(src('public/coderx-embed.html')));
 check('tapping the animation opens the whole Connect page',
   /onClick=\{openConnectCard\}/.test(hero) && /Open the Code Rx Society Connect Card/.test(hero));
 check('the card also opens from the footer', /openConnectCard/.test(footer));

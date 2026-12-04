@@ -179,7 +179,18 @@ const boot = async (address, { memberToken = null, memberUser = null } = {}) => 
   const frame = heroFrame();
   check('after five seconds the animation appears', Boolean(frame));
   check('the emblem is still on screen — both show, neither replaces the other', emblems().length > 0);
-  check('the animation plays once from the start', Boolean(frame) && /mode=once/.test(String(frame.getAttribute('src'))));
+  check('the animation plays the delivered file on its own loop',
+    Boolean(frame) && !/mode=once/.test(String(frame.getAttribute('src'))));
+
+  // The crop that made it look wrong was a wide strip around a 3:4 stage.
+  {
+    const panel = frame && frame.parentElement && frame.parentElement.parentElement;
+    const cls = (panel && panel.getAttribute('class')) || '';
+    check('the animation is given a 3:4 panel rather than a wide strip', /aspect-\[3\/4\]/.test(cls), cls.slice(0, 80));
+    const ring = frame && frame.closest('.brand-card');
+    check('the emblem keeps its own panel beside it', Boolean(ring) && /grid-cols-/.test(ring.parentElement.className));
+  }
+  check('the animation is not asked to stop on a frame', !/animationFinished/.test(page.body()));
   const opener = frame && frame.closest('button');
   check('the animation can be tapped to open the whole Connect page',
     Boolean(opener) && /Open the Code Rx Society Connect Card/.test(opener.getAttribute('aria-label') || ''));

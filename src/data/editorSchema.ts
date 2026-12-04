@@ -128,6 +128,8 @@ export const DEFAULT_SITE_COPY: Record<string, string> = {
   'hero.buildCopy': 'Pharmacy problems → digital solutions',
   'hero.safeTitle': 'Safe by design',
   'hero.safeCopy': 'Responsible tech for better care.',
+  'hero.animationStandby': 'Connect card — in motion',
+  'hero.animationCta': 'Tap to connect',
 
   'values.eyebrow': 'The operating system',
   'values.title': 'One society.',
