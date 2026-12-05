@@ -32,6 +32,21 @@ import { isLinkAddress } from './lib/linkAccess';
 
 type CommunityOrigin = 'public' | 'member' | 'phantom' | 'admin';
 
+/**
+ * Which administrator workspace a hash asks for.
+ *
+ * Kept in one place because it is read twice: on the first render, and again
+ * when a saved session is restored. The restore used to hard-code the console,
+ * which silently undid a link to the website builder.
+ */
+const adminWorkspaceFromHash = (hash: string): 'controller' | 'builder' | 'vault' | 'phantom' => {
+  if (hash.startsWith('#builder')) return 'builder';
+  // `#class-groups/phantom` is PHANTOM's class & group oversight, which lives
+  // inside the control center — so that address has to open the control center.
+  if (hash.startsWith('#phantom') || hash.startsWith('#class-groups/phantom')) return 'phantom';
+  return 'controller';
+};
+
 const communityOriginFor = (currentUser: AuthUser | null): CommunityOrigin => {
   if (!currentUser) return 'public';
   if (isAdminUser(currentUser)) return currentUser.isPhantom || currentUser.role === 'phantom' ? 'phantom' : 'admin';
@@ -45,14 +60,43 @@ function App() {
   const [isCodenameBallotView, setIsCodenameBallotView] = useState(() => window.location.hash.startsWith('#codename-ballot'));
   const [ballotRequired, setBallotRequired] = useState(false);
   const [isAdmin, setIsAdmin] = useState(() => isAdminUser(initialUser));
-  const [adminWorkspace, setAdminWorkspace] = useState<'controller' | 'builder' | 'vault' | 'phantom'>(() => {
-    if (isAdminUser(initialUser)) {
-      return (window.location.hash.startsWith('#phantom') || window.location.hash.startsWith('#phantom-applications')) ? 'phantom' : 'phantom';
-    }
-    return 'controller';
-  });
+  const [adminWorkspace, setAdminWorkspace] = useState<'controller' | 'builder' | 'vault' | 'phantom'>(() => (
+    isAdminUser(initialUser) ? adminWorkspaceFromHash(window.location.hash) : 'controller'
+  ));
   const [user, setUser] = useState<AuthUser | null>(initialUser);
-  const [activeTab, setActiveTab] = useState('home');
+  // The tab a link lands on. A URL like `/#leadership` is a promise to show the
+  // leadership section, so the first paint must already be the right tab —
+  // deriving it from the hash rather than assuming Home. Opening on Home and
+  // correcting afterwards is what made those links look like they "go to home".
+  const tabFromHash = (hash: string) => {
+    const id = hash.replace(/^#\/?/, '').trim() || 'home';
+    if (/^founders\/[a-z]+/i.test(id)) return 'about';
+    const known = SECTION_MAP[id];
+    if (known) return known.tab;
+    // Not every anchor is a section of its own. The six founding seats are always
+    // on About now, so a link to `#leadership` — the older anchor for the same
+    // roster — has to open About and then land on the seats. `#team` is the
+    // editable roster beside them.
+    if (id === 'founders' || id === 'team') return 'about';
+    return 'home';
+  };
+
+  /**
+   * Which on-page anchor a hash should scroll to once its tab has painted.
+   *
+   * `#leadership` used to be the leaders' own section. Those profiles only
+   * render once real people are added to them, so on a new site the anchor
+   * pointed at nothing and the link appeared to do nothing. The six founding
+   * seats are always present on About and are the same thing the link is
+   * asking for, so the old anchor resolves to them instead of to an empty space.
+   */
+  const anchorForHash = (hash: string) => {
+    const id = hash.replace(/^#\/?/, '').trim();
+    if (!id) return '';
+    if (id === 'leadership') return 'founders';
+    return id;
+  };
+  const [activeTab, setActiveTab] = useState(() => tabFromHash(window.location.hash));
   const [isCommunityWorkspace, setIsCommunityWorkspace] = useState(() => window.location.hash.startsWith('#community'));
   const [communityOrigin, setCommunityOrigin] = useState<CommunityOrigin>(() => communityOriginFor(auth.getUser()));
   const [resumeCommunityAfterLogin, setResumeCommunityAfterLogin] = useState(false);
@@ -205,7 +249,8 @@ function App() {
         setIsAdmin(true);
         setIsDashboard(false);
         setIsMemberVault(false);
-        setAdminWorkspace('phantom');
+        // Restoring a session must not overwrite where the link asked to go.
+        setAdminWorkspace(adminWorkspaceFromHash(window.location.hash));
       } else {
         setIsDashboard(true);
         setIsMemberVault(window.location.hash.startsWith('#member-vault'));
@@ -223,6 +268,31 @@ function App() {
   useEffect(() => {
     const idFromHash = () => window.location.hash.replace(/^#\/?/, '').trim() || 'home';
     const applyHash = () => {
+      // `#builder` is how an administrator gets from anywhere in the console to
+      // the live website builder. Without this the hash changed but the console
+      // stayed put, so the link looked broken.
+      if (window.location.hash.startsWith('#builder')) {
+        setFounderSeat(null);
+        setSamplingRoute(null);
+        setIsCommunityWorkspace(false);
+        setIsCodenameBallotView(false);
+        setIsSharedVaultView(false);
+        setIsClientPortalView(false);
+        setIsActivationView(false);
+        setIsResetView(false);
+        setIsMemberVault(false);
+        setClassGroupsView(null);
+        setActiveTab('home');
+        if (isAdminUser(userRef.current)) {
+          setIsAdmin(true);
+          setIsDashboard(false);
+          setAdminWorkspace('builder');
+        } else {
+          setAuthMode('login');
+          setIsAuthOpen(true);
+        }
+        return;
+      }
       // A founder page is a standalone destination: resolve it first so every
       // other branch below sees it as cleared.
       const founderMatch = window.location.hash.match(/^#\/?founders\/([a-z]+)/i);
@@ -389,8 +459,10 @@ function App() {
       setIsCodenameBallotView(false);
       setIsMemberVault(false);
       const id = idFromHash();
+      // The same resolution the first paint uses, so a link behaves the same
+      // whether it is opened cold or followed inside the running app.
       const section = SECTION_MAP[id];
-      const tab = section ? section.tab : 'home';
+      const tab = section ? section.tab : tabFromHash(window.location.hash);
       if (tab === 'community') {
         setCommunityOrigin(communityOriginFor(userRef.current));
         setIsCommunityWorkspace(true);
@@ -401,15 +473,51 @@ function App() {
         setActiveTab(tab);
         setIsDashboard(false);
       }
-      if (id === tab) {
+      const anchor = anchorForHash(window.location.hash);
+      if (anchor === tab) {
         window.scrollTo({ top: 0, behavior: 'instant' });
       } else {
-        setTimeout(() => document.getElementById(id)?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 80);
+        const jump = (attempt: number) => {
+          const element = document.getElementById(anchor);
+          if (element) {
+            // Guarded: not every environment implements it, and a throw inside
+            // an effect would take the whole page down with it.
+            element.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+            return;
+          }
+          // The tab has to paint before its sections exist; retry briefly
+          // instead of giving up after one frame.
+          if (attempt < 25) window.setTimeout(() => jump(attempt + 1), 120);
+        };
+        window.setTimeout(() => jump(0), 80);
       }
     };
     applyHash();
     window.addEventListener('hashchange', applyHash);
     return () => window.removeEventListener('hashchange', applyHash);
+  }, []);
+
+  // A deep link on a cold load: the section it names only exists once its tab is
+  // on screen, so the scroll has to wait for that paint. `applyHash` fires an
+  // 80 ms timer immediately, which is too early on the very first render.
+  useEffect(() => {
+    const target = anchorForHash(window.location.hash);
+    if (!target || /^founders\//i.test(target)) return;
+    let attempts = 0;
+    const jump = () => {
+      const element = document.getElementById(target);
+      if (element) {
+        element.scrollIntoView?.({ block: 'start', behavior: 'instant' });
+        return true;
+      }
+      return false;
+    };
+    if (jump()) return;
+    const timer = window.setInterval(() => {
+      attempts += 1;
+      if (jump() || attempts > 40) window.clearInterval(timer);
+    }, 100);
+    return () => window.clearInterval(timer);
   }, []);
 
   useEffect(() => {
@@ -499,7 +607,9 @@ function App() {
       setIsAdmin(true);
       setIsDashboard(false);
       setIsMemberVault(false);
-      setAdminWorkspace(shouldOpenPhantomApplications ? 'phantom' : 'controller');
+      // A restored session must land wherever the link asked, not always on the
+      // console — otherwise `#builder` is a dead link for the people who use it.
+      setAdminWorkspace(shouldOpenPhantomApplications ? 'phantom' : adminWorkspaceFromHash(window.location.hash));
     } else {
       if (window.location.hash.startsWith('#phantom-applications')) window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
       setIsDashboard(true);

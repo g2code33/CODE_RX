@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowUpRight, Eye, EyeOff, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
+import { ArrowUpRight, Crown, Eye, EyeOff, Loader2, PencilLine, RefreshCw, ShieldCheck, Type } from 'lucide-react';
 import { foundersApi, type FounderManaged } from '../lib/founders';
 
 /**
@@ -74,6 +74,49 @@ export const PhantomFounders = ({ onOpenPage }: { onOpenPage?: (seat: string) =>
         </button>
       </div>
 
+      {/* PHANTOM holds a seat too, and this is the question that gets asked:
+          where do I change my own page? Answer it here, at the top, with the
+          two things he can edit and a way straight into each. */}
+      <div className="mt-4 overflow-hidden rounded-2xl border border-emerald-200 bg-emerald-50/60">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-200/70 px-4 py-3">
+          <p className="inline-flex items-center gap-2 text-[0.62rem] font-black uppercase tracking-[0.16em] text-emerald-800">
+            <Crown className="h-3.5 w-3.5" /> Your own founding edit
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => open('phantom')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-[0.62rem] font-black uppercase tracking-[0.12em] text-white hover:bg-emerald-800"
+            >
+              <PencilLine className="h-3 w-3" /> Edit my PHANTOM page
+            </button>
+            <a
+              href="#builder"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-[0.62rem] font-black uppercase tracking-[0.12em] text-emerald-800 hover:bg-emerald-50"
+            >
+              <Type className="h-3 w-3" /> Site wording
+            </a>
+          </div>
+        </div>
+        <dl className="grid gap-3 px-4 py-3 sm:grid-cols-2">
+          <div>
+            <dt className="text-[0.55rem] font-black uppercase tracking-[0.14em] text-emerald-700">Your founding page</dt>
+            <dd className="mt-1 text-xs leading-5 text-slate-700">
+              Open the PHANTOM card below, then <strong>Edit my page</strong>: your headline, biography, focus areas,
+              portrait, links, and which contact details visitors may see. The same editor sits under
+              <em> My founding page</em> in the member portal once you sign in there.
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[0.55rem] font-black uppercase tracking-[0.14em] text-emerald-700">The website around it</dt>
+            <dd className="mt-1 text-xs leading-5 text-slate-700">
+              Headings, the roster grid, the footer and every link are the site's own wording — change those in
+              the website builder, where each outlined item on the page is editable.
+            </dd>
+          </div>
+        </dl>
+      </div>
+
       <p className="mt-3 inline-flex items-center gap-2 rounded-xl border border-emerald-100 bg-emerald-50 px-3 py-2 text-[0.66rem] font-black uppercase tracking-[0.14em] text-emerald-800">
         <ShieldCheck className="h-3.5 w-3.5" /> {live} of {seats.length || 6} seats live to visitors
       </p>
@@ -90,7 +133,10 @@ export const PhantomFounders = ({ onOpenPage }: { onOpenPage?: (seat: string) =>
             <div key={seat.seat} className="rounded-2xl border border-slate-100 bg-white p-4 shadow-sm">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-black tracking-tight text-slate-900">{seat.roleLabel || seat.seat.toUpperCase()}</p>
+                  <p className="truncate text-sm font-black tracking-tight text-slate-900">
+                    {seat.roleLabel || seat.seat.toUpperCase()}
+                    {seat.seat === 'phantom' && <span className="ml-1.5 rounded bg-emerald-100 px-1.5 py-0.5 align-middle text-[0.5rem] font-black uppercase tracking-[0.1em] text-emerald-800">Yours</span>}
+                  </p>
                   <p className="mt-0.5 truncate text-[0.62rem] font-semibold uppercase tracking-[0.14em] text-slate-400">
                     <code>#founders/{seat.seat}</code>
                   </p>
@@ -122,7 +168,7 @@ export const PhantomFounders = ({ onOpenPage }: { onOpenPage?: (seat: string) =>
                   onClick={() => open(seat.seat)}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-[0.62rem] font-black uppercase tracking-[0.12em] text-white hover:bg-emerald-800"
                 >
-                  Open page <ArrowUpRight className="h-3 w-3" />
+                  {seat.seat === 'phantom' ? 'Edit my page' : 'Open page'} <ArrowUpRight className="h-3 w-3" />
                 </button>
                 <button
                   type="button"

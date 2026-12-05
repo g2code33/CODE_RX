@@ -228,6 +228,36 @@ check('the list says how many seats are actually live',
 check('PHANTOM is not treated as a special case outside the six',
   /including your own/.test(phantomFounders));
 
+section('12. A link to a section lands on it, on a cold load');
+const appSource = src('src/App.tsx');
+check('the first paint already knows which tab the link asked for',
+  /const \[activeTab, setActiveTab\] = useState\(\(\) => tabFromHash\(window\.location\.hash\)\)/.test(appSource));
+check('an anchor inside About resolves to the About tab',
+  /if \(id === 'founders' \|\| id === 'team'\) return 'about'/.test(appSource));
+check('the old leadership anchor resolves to a section that always exists',
+  /if \(id === 'leadership'\) return 'founders'/.test(appSource),
+  'the leaders grid is empty on a new site, so its anchor pointed at nothing');
+check('a cold load scrolls to the linked section once it has painted',
+  /const target = anchorForHash\(window\.location\.hash\)/.test(appSource)
+  && /if \(jump\(\) \|\| attempts > 40\)/.test(appSource));
+check('the scroll is guarded, so a missing API cannot blank the page',
+  (appSource.match(/scrollIntoView\?\.\(/g) || []).length >= 2);
+
+section('13. PHANTOM can reach his own founding edit from his console');
+check('the console has a Founding Seats tab', /\['founders', 'Founding Seats', Crown\]/.test(src('src/components/PhantomControlCenter.tsx')));
+check('the tab answers where his own edit lives, in place',
+  /Your own founding edit/.test(phantomFounders) && /Edit my PHANTOM page/.test(phantomFounders));
+check('it separates the founding page from the site wording around it',
+  /Site wording/.test(phantomFounders) && /href="#builder"/.test(phantomFounders));
+check('his own seat is marked as his, and its action reads as editing',
+  /seat\.seat === 'phantom'/.test(phantomFounders) && /'Edit my page'/.test(phantomFounders));
+check('#builder is a real route inside the console, not a dead hash',
+  /window\.location\.hash\.startsWith\('#builder'\)/.test(appSource)
+  && /setAdminWorkspace\('builder'\)/.test(appSource));
+check('one helper decides the console workspace, so a link cannot be undone by a session restore',
+  /const adminWorkspaceFromHash = \(hash: string\)/.test(appSource)
+  && (appSource.match(/adminWorkspaceFromHash\(window\.location\.hash\)/g) || []).length >= 2);
+
 console.log(`\nFOUNDERS UI TESTS: ${passed} passed, ${failures.length} failed`);
 if (failures.length) {
   console.log('\nFailures:');

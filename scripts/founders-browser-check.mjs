@@ -210,6 +210,28 @@ const boot = async (address, { memberToken = null, memberUser = null } = {}) => 
 }
 
 // ---------------------------------------------------------------------------
+// 1a0. A link to a section opens that section, not the top of Home.
+// ---------------------------------------------------------------------------
+{
+  for (const [hash, looksRight] of [
+    ['#leadership', /The six founding seats|founders/i],
+    ['#founders', /The six founding seats|founders/i],
+    ['#about', /About|Who we are|mission/i],
+  ]) {
+    const page = await boot(hash, {});
+    const landed = await page.waitFor(looksRight, 15000).then(() => true).catch(() => false);
+    check(`${hash} lands on its own content`, landed, page.body().slice(0, 100));
+  }
+  // The leadership anchor has to reach the six seats, not an empty space: the
+  // editable leaders grid renders nothing until real people are added to it.
+  const page = await boot('#leadership', {});
+  await page.waitForElement(() => page.window.document.querySelector('a[href^="#founders/"]'), 15000);
+  check('the leadership link reaches all six founding seats',
+    page.window.document.querySelectorAll('a[href^="#founders/"]').length >= 6,
+    String(page.window.document.querySelectorAll('a[href^="#founders/"]').length));
+}
+
+// ---------------------------------------------------------------------------
 // 1a. Each of the six seat pages opens for a visitor.
 // ---------------------------------------------------------------------------
 {
