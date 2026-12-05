@@ -265,6 +265,59 @@ check('the private phone and WhatsApp never appear', !afterSave.text.includes('0
 check('a published link is carried with a safe href', afterSave.json?.data?.contact.some((entry) => entry.kind === 'github' && entry.href === 'https://github.com/ghost'));
 
 // ===========================================================================
+section('4a. The portrait they upload is the portrait that saves');
+// The uploader answers with a path (`/api/files/…`) because the image is served
+// back by this app, not by an external host. The save used to demand an absolute
+// http(s) URL, so every upload succeeded and then the whole profile was refused
+// with "The photo must be an http(s) link." — the founder lost the edit, not
+// just the photo.
+const photoPath = '/api/files/founders/ghost-test.png';
+const photoSave = await memberCall('PUT', '/api/founders/ghost/me', { photoUrl: photoPath }, ghost.token);
+check('the address the uploader returns is accepted on save', photoSave.status === 200,
+  `status ${photoSave.status} ${photoSave.text.slice(0, 120)}`);
+check('it is stored exactly as the uploader gave it',
+  q1("SELECT photo_url FROM founder_profiles WHERE seat = 'ghost'").photo_url === photoPath);
+const photoPublic = await call('GET', '/api/founders/ghost');
+check('the portrait is published to visitors', photoPublic.json?.data?.photoUrl === photoPath);
+const traversal = await memberCall('PUT', '/api/founders/ghost/me', { photoUrl: '/api/files/../../etc/passwd' }, ghost.token);
+check('a path outside the uploads folder is still refused', traversal.status === 400, `status ${traversal.status}`);
+const remote = await memberCall('PUT', '/api/founders/ghost/me', { photoUrl: 'https://cdn.example.com/me.jpg' }, ghost.token);
+check('an ordinary https portrait still works', remote.status === 200);
+
+// ===========================================================================
+section('4b. WhatsApp, the socials, and a channel of your own — each with a QR');
+const whatsappSave = await memberCall('PUT', '/api/founders/ghost/me', {
+  links: [
+    // A founder types a number, not a URL. This has to become a wa.me link or
+    // the QR code would have nothing to encode.
+    { kind: 'whatsapp', label: '', handle: '', url: '+233 20 123 4567' },
+    { kind: 'facebook', label: 'Facebook', handle: 'GHOST', url: 'https://facebook.com/ghost' },
+    { kind: 'instagram', label: 'Instagram', handle: '', url: 'https://instagram.com/ghost' },
+    { kind: 'other', label: 'ResearchGate', handle: '', url: 'https://researchgate.net/profile/ghost' },
+    { kind: 'other', label: 'Nowhere', handle: '', url: 'nonsense' },
+    { kind: 'nonsense', label: 'Nope', handle: '', url: 'https://example.com/x' },
+  ],
+}, ghost.token);
+check('all the new kinds save in one go', whatsappSave.status === 200, `status ${whatsappSave.status}`);
+const savedLinks = JSON.parse(q1("SELECT links_json FROM founder_profiles WHERE seat = 'ghost'").links_json);
+check('a typed WhatsApp number becomes a wa.me link',
+  savedLinks.some((link) => link.kind === 'whatsapp' && link.url === 'https://wa.me/233201234567'),
+  JSON.stringify(savedLinks.find((link) => link.kind === 'whatsapp')));
+check('the addressless catch-all entry is dropped, not stored broken',
+  !savedLinks.some((link) => link.kind === 'other' && link.url === 'nonsense'));
+check('a kind the server does not know is dropped', !savedLinks.some((link) => link.kind === 'nonsense'));
+const linksPublic = await call('GET', '/api/founders/ghost');
+check('WhatsApp reaches the visitor as a wa.me link',
+  linksPublic.json?.data?.contact.some((entry) => entry.kind === 'whatsapp' && entry.href === 'https://wa.me/233201234567'));
+check('the named "Other" link keeps the name the founder gave it',
+  linksPublic.json?.data?.contact.some((entry) => entry.kind === 'other' && entry.label === 'ResearchGate'));
+check('Facebook and Instagram reach the page too',
+  ['facebook', 'instagram'].every((kind) => linksPublic.json?.data?.contact.some((entry) => entry.kind === kind)));
+// Nothing personal was leaked on the way: the un-published phone stays hidden.
+check('the private phone is still absent after all that',
+  !linksPublic.json?.data?.contact.some((entry) => entry.kind === 'phone'));
+
+// ===========================================================================
 section('5. A founder cannot cross the line');
 const idor = await memberCall('PUT', '/api/founders/nexus/me', { headline: 'Taken over' }, ghost.token);
 check('one founder cannot edit another founder’s page', idor.status === 403, `status ${idor.status}`);

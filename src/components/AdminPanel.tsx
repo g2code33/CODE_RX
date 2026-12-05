@@ -296,6 +296,7 @@ export const AdminPanel = ({
   onJoin,
   onOpenCommunity,
   onHome,
+  onViewSite,
   user,
 }: { 
   siteContent: SiteContent, 
@@ -307,6 +308,8 @@ export const AdminPanel = ({
   onJoin?: () => void;
   onOpenCommunity?: () => void;
   onHome?: () => void;
+  /** Leave the console and read the public website. */
+  onViewSite?: (tab?: string) => void;
   user: AuthUser | null;
 }) => {
   const [activeView, setActiveView] = useState<'overview' | 'phantom' | 'communications' | 'members' | 'security' | 'home' | 'about' | 'learn' | 'projects' | 'challenges' | 'community' | 'resources' | 'terms'>('overview');
@@ -600,7 +603,7 @@ export const AdminPanel = ({
   }
 
   if (workspace === 'phantom') {
-    return <PhantomControlCenter onOpenVault={() => onWorkspaceChange('vault')} onBack={() => onWorkspaceChange('controller')} onHome={onHome} onOpenCommunity={onOpenCommunity} siteContent={siteContent} setSiteContent={setSiteContent} />;
+    return <PhantomControlCenter onOpenVault={() => onWorkspaceChange('vault')} onBack={() => onWorkspaceChange('controller')} onHome={onHome} onViewSite={onViewSite} onOpenCommunity={onOpenCommunity} siteContent={siteContent} setSiteContent={setSiteContent} />;
   }
 
   if (workspace === 'builder') {
@@ -733,7 +736,7 @@ export const AdminPanel = ({
 
           {/* Main Admin Content */}
           <main className="flex-grow space-y-6 bg-white p-8 rounded-3xl border border-slate-100 shadow-sm">
-            {activeView === 'phantom' && user?.isPhantom && <PhantomControlCenter onOpenVault={() => onWorkspaceChange('vault')} onHome={onHome} onOpenCommunity={onOpenCommunity} siteContent={siteContent} setSiteContent={setSiteContent} />}
+            {activeView === 'phantom' && user?.isPhantom && <PhantomControlCenter onOpenVault={() => onWorkspaceChange('vault')} onHome={onHome} onViewSite={onViewSite} onOpenCommunity={onOpenCommunity} siteContent={siteContent} setSiteContent={setSiteContent} />}
             {activeView === 'overview' && (
               <div className="space-y-6">
                 <div className="flex justify-between items-center">
