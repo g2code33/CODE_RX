@@ -68,6 +68,10 @@ const stamp = Date.now().toString(36);
 // identity, so a fixed fixture number would collide on the second journey.
 const fixturePhone = `02${String(Date.now()).slice(-8)}`;
 const SEAT = 'quantum';
+// Captured before anything is changed, so the run leaves the preview exactly as
+// it found it. A suite that un-publishes its fixture "to be tidy" makes the next
+// run see five seats instead of six, and the failure it reports is its own.
+let seatWasPublished = null;
 
 // ---------------------------------------------------------------------------
 // jsdom boot of the shipped bundle (same pattern as cgm-browser-check.mjs).
@@ -368,6 +372,9 @@ const boot = async (address, { memberToken = null, memberUser = null } = {}) => 
 // ---------------------------------------------------------------------------
 const founderEmail = `browser-check-founder-${stamp}@example.com`;
 const founderPassword = 'FounderPass123';
+// Held outside the block below: the portrait and link journeys that follow run
+// as this founder, against the seat PHANTOM assigned to them.
+let founderToken = null;
 {
   // The real membership path — a JOIN application, PHANTOM's approval, and the
   // applicant's own password — so the session the page uses is a genuine one.
@@ -395,7 +402,7 @@ const founderPassword = 'FounderPass123';
     `status ${activated.status} ${String(activated.text).slice(0, 140)}`);
 
   const login = await api('POST', '/api/auth/login', { identifier: founderEmail, password: founderPassword });
-  const founderToken = login.json?.token || login.json?.data?.token;
+  founderToken = login.json?.token || login.json?.data?.token;
   check('the founder can sign in', Boolean(founderToken), `status ${login.status} ${login.text.slice(0, 120)}`);
   // A new member must claim their permanent codename before any account is
   // fully active — the founder journey includes that step, not around it.
@@ -430,6 +437,12 @@ const founderPassword = 'FounderPass123';
   }, phantomToken);
   check('PHANTOM publishes the seat with the founder assigned', assigned.status === 200,
     `status ${assigned.status} ${assigned.text.slice(0, 140)}`);
+  // Whether this seat was public before the fixture touched it is what the run
+  // restores at the end.
+  if (seatWasPublished === null) {
+    const prior = await api('GET', `/api/founders/${SEAT}`);
+    seatWasPublished = prior.status === 200;
+  }
 
   if (founderToken) {
     const page = await boot(`#founders/${SEAT}`, { memberToken: founderToken, memberUser: { name: 'Founder', email: founderEmail } });
@@ -486,9 +499,160 @@ const founderPassword = 'FounderPass123';
     Boolean(visitor.window.document.querySelector('a[href^="mailto:founder-"]')));
 }
 
-// Leave the seat unpublished again so a shared preview is not left with a
-// fixture profile on the public leadership page.
-await api('PUT', `/api/founders/${SEAT}`, { published: false }, phantomToken);
+// ---------------------------------------------------------------------------
+// A public address is followed by the administrator too.
+// This is the report that started it: PHANTOM pasted
+// https://coderxsociety.pages.dev/#leadership and got Admin Core.
+{
+  for (const address of ['#leadership', '#/leadership', '#founders']) {
+    const asAdmin = await boot(address, {
+      memberToken: phantomToken,
+      memberUser: { name: 'PHANTOM', email: 'coderxsociety@gmail.com' },
+    });
+    const landed = await asAdmin.waitFor(/Six seats|FOUNDING SEAT/i, 15000).then(() => true).catch(() => false);
+    check(`PHANTOM opening ${address} sees the leadership page, not the console`,
+      landed && !/PHANTOM CONTROL/i.test(asAdmin.body()),
+      asAdmin.body().slice(0, 160));
+    // The roster is a request of its own, so count it once it has arrived.
+    await asAdmin.waitFor(() => asAdmin.window.document.querySelectorAll('a[href^="#founders/"]').length === 6, 15000)
+      .catch(() => {});
+    check(`PHANTOM opening ${address} still sees all six seats`,
+      asAdmin.window.document.querySelectorAll('a[href^="#founders/"]').length === 6,
+      `${asAdmin.window.document.querySelectorAll('a[href^="#founders/"]').length} links`);
+  }
+
+  // And the console has a door back to the website, so this is reachable
+  // without typing a URL.
+  const consolePage = await boot('#phantom', {
+    memberToken: phantomToken,
+    memberUser: { name: 'PHANTOM', email: 'coderxsociety@gmail.com' },
+  });
+  check('the console is still reachable, and offers a way back to the site',
+    Boolean(await consolePage.waitForElement(
+      () => consolePage.window.document.querySelector('[data-testid="phantom-view-site"]'), 15000)));
+}
+
+// ---------------------------------------------------------------------------
+// The portrait: chosen, cropped, shown, then saved — and still there after.
+if (founderToken) {
+  const seatPage = await boot(`#founders/${SEAT}`, {
+    memberToken: founderToken,
+    memberUser: { name: 'Founder', email: founderEmail },
+  });
+  await seatPage.waitFor(/Edit my page/, 15000);
+  seatPage.byText('button', 'Edit my page')?.click();
+  // jsdom has no canvas: record the crop the component asks to be drawn.
+  let cropDraw = null;
+  seatPage.window.HTMLCanvasElement.prototype.getContext = () => ({
+    fillRect() {},
+    // Full 9-argument form: source rectangle, destination origin, destination size.
+    drawImage(_img, sx, sy, sw, sh, _dx, _dy, dw, dh) { cropDraw = { sx, sy, sw, sh, dw, dh }; },
+    set fillStyle(_v) {}, set imageSmoothingQuality(_v) {},
+  });
+  seatPage.window.HTMLCanvasElement.prototype.toBlob = (cb) =>
+    cb(new seatPage.window.Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0])], { type: 'image/jpeg' }));
+
+  const fileInput = await seatPage.waitForElement(
+    () => seatPage.window.document.querySelector('[data-founder-photo-input]'));
+  check('the editor offers a photo to choose', Boolean(fileInput));
+  if (fileInput) {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==', 'base64');
+    const file = new seatPage.window.File([new Uint8Array(png)], 'portrait.png', { type: 'image/png' });
+    Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
+    fileInput.dispatchEvent(new seatPage.window.Event('change', { bubbles: true }));
+
+    const cropperUp = await seatPage.waitForElement(
+      () => seatPage.window.document.querySelector('[aria-label="Crop your portrait"]'), 8000);
+    check('choosing a photo opens the crop, before anything is uploaded', Boolean(cropperUp));
+    // jsdom neither decodes nor measures images, so the crop is given the
+    // dimensions the browser would have computed. The load event is re-sent
+    // until the control arms, because React attaches its handler on paint.
+    await seatPage.wait(600);
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const source = seatPage.window.document.querySelector('[data-portrait-source]');
+      if (source) {
+        Object.defineProperty(source, 'naturalWidth', { value: 600, configurable: true });
+        Object.defineProperty(source, 'naturalHeight', { value: 600, configurable: true });
+        source.dispatchEvent(new seatPage.window.Event('load', { bubbles: true }));
+      }
+      const armed = [...seatPage.window.document.querySelectorAll('button')]
+        .find((b) => /Use this crop/i.test(b.textContent || ''));
+      if (armed && !armed.disabled) break;
+      await seatPage.wait(300);
+    }
+    const useCrop = await seatPage.waitForElement(
+      () => [...seatPage.window.document.querySelectorAll('button')].find((b) => /Use this crop/i.test(b.textContent || '')));
+    check('the crop is confirmed with a button, not by guessing', Boolean(useCrop));
+    if (useCrop) useCrop.click();
+    check('the square the founder saw is the square that is drawn',
+      Boolean(cropDraw) && cropDraw.dw === 900 && cropDraw.dh === 900 && cropDraw.sw === cropDraw.sh,
+      JSON.stringify(cropDraw));
+
+    const shown = await seatPage.waitFor(() => Boolean(seatPage.window.document.querySelector('[data-founder-portrait-preview]')), 12000)
+      .then(() => true).catch(() => false);
+    check('the chosen portrait shows in the editor before saving', shown);
+    check('and it is marked as not saved yet', /Not saved yet/.test(seatPage.body()));
+    check('the upload itself succeeded', !/could not be uploaded|500/.test(seatPage.body()));
+
+    if (shown) {
+      seatPage.byText('button', 'Save my page')?.click();
+      await seatPage.wait(4000);
+      const published = await api('GET', `/api/founders/${SEAT}`);
+      check('saving publishes the cropped portrait',
+        typeof published.json?.data?.photoUrl === 'string' && published.json.data.photoUrl.includes('/api/files/founders/'),
+        JSON.stringify(published.json?.data?.photoUrl));
+      check('the portrait is gone from the file the moment it is saved', !/Not saved yet/.test(seatPage.body()));
+    }
+  }
+
+  // The links, with the QR each one now carries.
+  const linksPage = await boot(`#founders/${SEAT}`, {
+    memberToken: founderToken,
+    memberUser: { name: 'Founder', email: founderEmail },
+  });
+  await linksPage.waitFor(/Edit my page/, 15000);
+  linksPage.byText('button', 'Edit my page')?.click();
+  const addLink = await linksPage.waitForElement(
+    () => linksPage.window.document.querySelector('[data-founder-link-add]'));
+  check('the editor offers every channel, including a free-form one', Boolean(addLink));
+  if (addLink) addLink.click();
+  const row = await linksPage.waitForElement(
+    () => linksPage.window.document.querySelector('[data-founder-link-row]'));
+  if (row) {
+    const select = row.querySelector('select');
+    const kinds = [...(select?.querySelectorAll('option') || [])].map((option) => option.value);
+    check('WhatsApp and the socials are in the list',
+      ['whatsapp', 'facebook', 'instagram', 'other'].every((kind) => kinds.includes(kind)),
+      kinds.join(','));
+    if (select) {
+      select.value = 'whatsapp';
+      select.dispatchEvent(new linksPage.window.Event('change', { bubbles: true }));
+    }
+    const address = row.querySelector('input');
+    if (address) {
+      linksPage.setNativeValue(address, '+233 20 777 8888');
+      await linksPage.wait(600);
+      check('typing a number builds the WhatsApp link and its QR',
+        /wa\.me\/233207778888/.test(row.textContent || '') && Boolean(row.querySelector('[data-founder-link-qr] svg')),
+        (row.textContent || '').slice(0, 120));
+      linksPage.byText('button', 'Save my page')?.click();
+      await linksPage.wait(4000);
+      const withLinks = await api('GET', `/api/founders/${SEAT}`);
+      check('the WhatsApp link saves and reaches visitors',
+        withLinks.json?.data?.contact.some((entry) => entry.kind === 'whatsapp' && entry.href === 'https://wa.me/233207778888'),
+        JSON.stringify(withLinks.json?.data?.contact));
+    }
+  }
+}
+
+// Put the seat back the way it was found. On a fresh database that means
+// hidden, so a shared preview is not left with a fixture profile on the public
+// leadership page; on a re-run it means leaving the six seats intact.
+if (seatWasPublished === null) {
+  const before = await api('GET', `/api/founders/${SEAT}`);
+  seatWasPublished = before.status === 200;
+}
+await api('PUT', `/api/founders/${SEAT}`, { published: seatWasPublished }, phantomToken);
 
 console.log(`\nFOUNDERS BROWSER CHECK: ${passed} passed, ${failures.length} failed`);
 if (failures.length) {

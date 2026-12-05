@@ -32,18 +32,24 @@ import { isLinkAddress } from './lib/linkAccess';
 
 type CommunityOrigin = 'public' | 'member' | 'phantom' | 'admin';
 
+const PUBLIC_SITE_HASHES = new Set(['leadership', 'about', 'founders', 'team', 'home', 'values', 'news', 'what-we-do', 'extras', 'learn', 'projects', 'challenges', 'community', 'resources', 'terms', 'join']);
+
+const isPublicSiteHash = (hash: string): boolean => {
+  const id = hash.replace(/^#\/?/, '').split(/[/?]/)[0].trim().toLowerCase();
+  if (!id || PUBLIC_SITE_HASHES.has(id)) return true;
+  // A founding seat's own page is a public destination too.
+  return /^founders$/.test(id) || hash.replace(/^#\/?/, '').startsWith('founders/');
+};
+
 /**
- * Which administrator workspace a hash asks for.
- *
- * Kept in one place because it is read twice: on the first render, and again
- * when a saved session is restored. The restore used to hard-code the console,
- * which silently undid a link to the website builder.
+ * Where a hash says a signed-in administrator should be. `'site'` means the
+ * public website, which is not a console workspace at all.
  */
-const adminWorkspaceFromHash = (hash: string): 'controller' | 'builder' | 'vault' | 'phantom' => {
+const adminLocationFromHash = (hash: string): 'controller' | 'builder' | 'vault' | 'phantom' | 'site' => {
   if (hash.startsWith('#builder')) return 'builder';
-  // `#class-groups/phantom` is PHANTOM's class & group oversight, which lives
-  // inside the control center — so that address has to open the control center.
-  if (hash.startsWith('#phantom') || hash.startsWith('#class-groups/phantom')) return 'phantom';
+  if (hash.startsWith('#class-groups/phantom')) return 'phantom';
+  if (hash.startsWith('#phantom')) return 'phantom';
+  if (isPublicSiteHash(hash)) return 'site';
   return 'controller';
 };
 
@@ -60,9 +66,15 @@ function App() {
   const [isCodenameBallotView, setIsCodenameBallotView] = useState(() => window.location.hash.startsWith('#codename-ballot'));
   const [ballotRequired, setBallotRequired] = useState(false);
   const [isAdmin, setIsAdmin] = useState(() => isAdminUser(initialUser));
-  const [adminWorkspace, setAdminWorkspace] = useState<'controller' | 'builder' | 'vault' | 'phantom'>(() => (
-    isAdminUser(initialUser) ? adminWorkspaceFromHash(window.location.hash) : 'controller'
-  ));
+  // `consoleWorkspace` is null while an administrator is simply reading the
+  // public site. That is a real state, not a missing one: without it the
+  // console has to be "on" for an admin at all times, and every public link
+  // they follow opens the console instead of the page they asked for.
+  const [consoleWorkspace, setConsoleWorkspace] = useState<'controller' | 'builder' | 'vault' | 'phantom' | null>(() => {
+    if (!isAdminUser(initialUser)) return null;
+    const location = adminLocationFromHash(window.location.hash);
+    return location === 'site' ? null : location;
+  });
   const [user, setUser] = useState<AuthUser | null>(initialUser);
   // The tab a link lands on. A URL like `/#leadership` is a promise to show the
   // leadership section, so the first paint must already be the right tab —
@@ -250,7 +262,8 @@ function App() {
         setIsDashboard(false);
         setIsMemberVault(false);
         // Restoring a session must not overwrite where the link asked to go.
-        setAdminWorkspace(adminWorkspaceFromHash(window.location.hash));
+        const restored = adminLocationFromHash(window.location.hash);
+        setConsoleWorkspace(restored === 'site' ? null : restored);
       } else {
         setIsDashboard(true);
         setIsMemberVault(window.location.hash.startsWith('#member-vault'));
@@ -286,7 +299,7 @@ function App() {
         if (isAdminUser(userRef.current)) {
           setIsAdmin(true);
           setIsDashboard(false);
-          setAdminWorkspace('builder');
+          setConsoleWorkspace('builder');
         } else {
           setAuthMode('login');
           setIsAuthOpen(true);
@@ -337,7 +350,7 @@ function App() {
         if (current?.isPhantom || current?.role === 'phantom') {
           setIsAdmin(true);
           setIsDashboard(false);
-          setAdminWorkspace('phantom');
+          setConsoleWorkspace('phantom');
         } else if (!current) {
           setAuthMode('login');
           setIsAuthOpen(true);
@@ -547,7 +560,7 @@ function App() {
     setActiveTab('home');
     if (isAdmin) {
       setIsDashboard(false);
-      setAdminWorkspace('controller');
+      setConsoleWorkspace('controller');
     } else if (user) {
       setIsDashboard(true);
     } else {
@@ -557,11 +570,19 @@ function App() {
     scrollToTop();
   };
 
-  const returnToPublicSite = () => {
+  /**
+   * Leave the console and read the website as a visitor does.
+   *
+   * Administrators are visitors too. Without a way back they had only "Sign
+   * out", which is not the same thing, and a public address sent to them
+   * opened the console instead of the page.
+   */
+  const returnToPublicSite = (tab = 'home') => {
     setIsCommunityWorkspace(false);
     setIsMemberVault(false);
     setIsDashboard(false);
-    setActiveTab('home');
+    setConsoleWorkspace(null);
+    setActiveTab(tab);
     clearAppHash();
     scrollToTop();
   };
@@ -573,7 +594,7 @@ function App() {
     setIsMemberVault(false);
     setIsCommunityWorkspace(false);
     setIsAdmin(false);
-    setAdminWorkspace('controller');
+    setConsoleWorkspace('controller');
     setActiveTab('home');
     clearAppHash();
     scrollToTop();
@@ -609,7 +630,8 @@ function App() {
       setIsMemberVault(false);
       // A restored session must land wherever the link asked, not always on the
       // console — otherwise `#builder` is a dead link for the people who use it.
-      setAdminWorkspace(shouldOpenPhantomApplications ? 'phantom' : adminWorkspaceFromHash(window.location.hash));
+      const where = adminLocationFromHash(window.location.hash);
+      setConsoleWorkspace(shouldOpenPhantomApplications ? 'phantom' : where === 'site' ? null : where);
     } else {
       if (window.location.hash.startsWith('#phantom-applications')) window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
       setIsDashboard(true);
@@ -637,6 +659,29 @@ function App() {
     scrollToTop();
   };
 
+  /**
+   * A hash that names a page of the public website is followed as one, even by
+   * an administrator sitting in the console. This is the case the user hit:
+   * the address `https://coderxsociety.pages.dev/#leadership` is a link people
+   * send each other, and the person sending it is usually PHANTOM.
+   */
+  useEffect(() => {
+    const onHashChange = () => {
+      const current = userRef.current;
+      if (!current || !isAdminUser(current)) return;
+      const hash = window.location.hash;
+      if (!hash || hash === '#') return;
+      if (!isPublicSiteHash(hash)) return;
+      if (hash.startsWith('#builder')) return;
+      setConsoleWorkspace(null);
+      setIsDashboard(false);
+      setIsCommunityWorkspace(false);
+      setActiveTab(tabFromHash(hash));
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
   const requestCommunityLogin = () => {
     setResumeCommunityAfterLogin(true);
     setAuthMode('login');
@@ -651,10 +696,10 @@ function App() {
       setIsDashboard(true);
     } else if (communityOrigin === 'phantom') {
       setIsDashboard(false);
-      setAdminWorkspace('phantom');
+      setConsoleWorkspace('phantom');
     } else if (communityOrigin === 'admin') {
       setIsDashboard(false);
-      setAdminWorkspace('controller');
+      setConsoleWorkspace('controller');
     } else {
       setIsDashboard(false);
     }
@@ -665,7 +710,10 @@ function App() {
   const handleTabChange = (tabId: string) => {
     const section = SECTION_MAP[tabId];
     const tab = section ? section.tab : tabId;
-    const isBuilderPreview = isAdmin && adminWorkspace === 'builder';
+    const isBuilderPreview = isAdmin && consoleWorkspace === 'builder';
+    // An administrator who picks a public section is asking for the website,
+    // not for another panel of the console.
+    if (isAdmin && !isBuilderPreview && isPublicSiteHash(`#${tabId}`)) setConsoleWorkspace(null);
     setActiveTab(tab);
     if (tab === 'community' && !isBuilderPreview) {
       setCommunityOrigin(communityOriginFor(user));
@@ -792,15 +840,15 @@ function App() {
 
   // PHANTOM Vault already returns its standalone workspace from AdminPanel;
   // returning it directly here likewise removes the Admin shell completely.
-  if (!isCommunityWorkspace && isAdmin && (adminWorkspace === 'vault' || adminWorkspace === 'phantom')) {
-    return <><AdminPanel siteContent={siteContent} setSiteContent={handleSetSiteContent} workspace={adminWorkspace} onWorkspaceChange={setAdminWorkspace} activeTab={activeTab} onNavigate={handleTabChange} onJoin={handleOpenJoin} onOpenCommunity={() => openCommunityHub('phantom')} onHome={goToPostLoginHome} user={user} /><AppDialogHost /></>;
+  if (!isCommunityWorkspace && isAdmin && consoleWorkspace && (consoleWorkspace === 'vault' || consoleWorkspace === 'phantom')) {
+    return <><AdminPanel siteContent={siteContent} setSiteContent={handleSetSiteContent} workspace={consoleWorkspace} onWorkspaceChange={setConsoleWorkspace} activeTab={activeTab} onNavigate={handleTabChange} onJoin={handleOpenJoin} onOpenCommunity={() => openCommunityHub('phantom')} onHome={goToPostLoginHome} onViewSite={returnToPublicSite} user={user} /><AppDialogHost /></>;
   }
 
-  const inImmersiveWorkspace = isCommunityWorkspace || (isAdmin && (adminWorkspace === 'builder' || adminWorkspace === 'vault' || adminWorkspace === 'phantom')) || (!isAdmin && isDashboard);
+  const inImmersiveWorkspace = isCommunityWorkspace || (isAdmin && Boolean(consoleWorkspace)) || (!isAdmin && isDashboard);
   const mainContent = isCommunityWorkspace
     ? <CommunityHub user={user} onLogin={requestCommunityLogin} onBack={returnFromCommunity} onHome={goToPostLoginHome} initialArea={user ? 'private' : 'public'} standalone backLabel={communityOrigin === 'phantom' ? 'PHANTOM' : communityOrigin === 'member' ? 'Portal' : communityOrigin === 'admin' ? 'Admin' : 'Back'} />
-    : isAdmin
-      ? <AdminPanel siteContent={siteContent} setSiteContent={handleSetSiteContent} workspace={adminWorkspace} onWorkspaceChange={setAdminWorkspace} activeTab={activeTab} onNavigate={handleTabChange} onJoin={handleOpenJoin} onOpenCommunity={() => openCommunityHub(user?.isPhantom ? 'phantom' : 'admin')} onHome={goToPostLoginHome} user={user} />
+    : isAdmin && consoleWorkspace
+      ? <AdminPanel siteContent={siteContent} setSiteContent={handleSetSiteContent} workspace={consoleWorkspace} onWorkspaceChange={setConsoleWorkspace} activeTab={activeTab} onNavigate={handleTabChange} onJoin={handleOpenJoin} onOpenCommunity={() => openCommunityHub(user?.isPhantom ? 'phantom' : 'admin')} onHome={goToPostLoginHome} onViewSite={returnToPublicSite} user={user} />
       : isDashboard
         ? <Dashboard user={user} onOpenVault={() => { setIsMemberVault(true); window.location.hash = 'member-vault'; }} onOpenCommunity={() => openCommunityHub('member')} onBackToSite={returnToPublicSite} onSignOut={signOut} />
         : <SiteFlow siteContent={siteContent} activeTab={activeTab} onJoin={handleOpenJoin} includeFooter includeJoinCta />;

@@ -1,10 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft, AtSign, Camera, Check, ExternalLink, Globe, Link2, Loader2, Lock, Mail,
   MessageCircle, Phone, Save, ShieldCheck, Upload,
 } from 'lucide-react';
 import { FounderDetail, FounderDraft, foundersApi } from '../lib/founders';
+import { normaliseLink } from '../lib/founderLinks';
 import { FounderShare } from './FounderShare';
+import { FounderLinkEditor } from './FounderLinkEditor';
+import { PortraitCropper, type PortraitCropResult } from './PortraitCropper';
 
 /**
  * One founding leader's page.
@@ -23,10 +26,13 @@ const LINK_ICONS: Record<string, typeof Mail> = {
   linkedin: Link2,
   github: Link2,
   website: Globe,
+  facebook: Globe,
+  instagram: Globe,
+  tiktok: Globe,
+  youtube: Globe,
+  telegram: Globe,
+  other: Link2,
 };
-
-const LINK_KINDS = ['website', 'linkedin', 'github', 'x'] as const;
-const LINK_LABELS: Record<string, string> = { website: 'Website', linkedin: 'LinkedIn', github: 'GitHub', x: 'X' };
 
 const initials = (label: string) => label.replace(/[^A-Za-z]/g, '').slice(0, 2).toUpperCase() || 'CR';
 
@@ -53,6 +59,13 @@ export const FounderPage = ({ seat }: { seat: string }) => {
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [saveError, setSaveError] = useState('');
   const [uploading, setUploading] = useState(false);
+  // The chosen file waits here while the founder decides the crop. Nothing is
+  // uploaded until "Use this crop", so the server only ever receives the square
+  // the founder looked at.
+  const [cropFile, setCropFile] = useState<File | null>(null);
+  // A tick counter, so choosing the same file twice still opens the cropper.
+  const [filePick, setFilePick] = useState(0);
+  const previewUrls = useRef<string[]>([]);
 
   const load = async () => {
     setLoading(true);
@@ -113,7 +126,9 @@ export const FounderPage = ({ seat }: { seat: string }) => {
         emailPublic: draft.emailPublic,
         phonePublic: draft.phonePublic,
         whatsappPublic: draft.whatsappPublic,
-        links: draft.links,
+        // Normalised the same way the server will: a half-typed address is
+        // dropped here rather than silently discarding the whole save.
+        links: (draft.links || []).map(normaliseLink).filter((link) => link.url),
         published: Boolean(draft.published),
       });
       setSavedAt(Date.now());
@@ -126,28 +141,26 @@ export const FounderPage = ({ seat }: { seat: string }) => {
     }
   };
 
-  const uploadPhoto = async (file: File | undefined) => {
-    if (!file) return;
+  /** Upload the square the founder chose, and hold it as the unsaved portrait. */
+  const uploadCropped = async (result: PortraitCropResult) => {
     setUploading(true);
     setSaveError('');
     try {
-      const { url } = await foundersApi.uploadPhoto(seat, file);
+      const { url } = await foundersApi.uploadPhoto(seat, result.file);
+      if (result.previewUrl) previewUrls.current.push(result.previewUrl);
       patch('photoUrl', url);
+      // The local preview is what shows immediately; the page reads the saved
+      // address once "Save my page" has been pressed, exactly like any edit.
+      setCropFile(null);
     } catch (failure: any) {
+      if (result.previewUrl) URL.revokeObjectURL(result.previewUrl);
       setSaveError(failure?.message || 'The photo could not be uploaded.');
     } finally {
       setUploading(false);
     }
   };
 
-  const addLink = () => patch('links', [...(draft.links || []), { kind: 'website', label: 'Website', handle: '', url: '' }]);
-  const updateLink = (index: number, key: 'kind' | 'label' | 'handle' | 'url', value: string) => {
-    const next = [...(draft.links || [])];
-    next[index] = { ...next[index], [key]: value };
-    if (key === 'kind') next[index].label = LINK_LABELS[value] || value;
-    patch('links', next);
-  };
-  const removeLink = (index: number) => patch('links', (draft.links || []).filter((_, position) => position !== index));
+  useEffect(() => () => { previewUrls.current.forEach((url) => URL.revokeObjectURL(url)); previewUrls.current = []; }, []);
 
   const back = () => { window.location.hash = 'leadership'; };
 
@@ -270,18 +283,56 @@ export const FounderPage = ({ seat }: { seat: string }) => {
 
                 <div>
                   <span className="text-[0.65rem] font-black uppercase tracking-[0.18em] text-[#15803d]">Portrait</span>
-                  <div className="mt-2 flex flex-wrap items-center gap-3">
-                    <label className="brand-button brand-button--ghost cursor-pointer">
-                      {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-                      {uploading ? 'Uploading…' : 'Upload photo'}
-                      <input type="file" accept="image/jpeg,image/png,image/webp,image/avif" className="hidden" onChange={(event) => void uploadPhoto(event.target.files?.[0])} />
-                    </label>
-                    {draft.photoUrl && (
-                      <button type="button" onClick={() => patch('photoUrl', '')} className="text-[0.68rem] font-black uppercase tracking-[0.16em] text-[#b91c1c] hover:underline">
-                        Remove
-                      </button>
-                    )}
-                    <span className="text-[0.62rem] font-semibold text-[#64748b]">JPEG, PNG, WebP or AVIF · up to 4 MB</span>
+                  {/* The photo shows the moment it is chosen, at the size visitors
+                      see, labelled as not yet saved — so "I uploaded it but
+                      nothing happened" cannot happen again. */}
+                  <div className="mt-2 flex flex-wrap items-start gap-4">
+                    <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-2xl border border-[#16a34a]/25 bg-[#15803d]/5">
+                      {draft.photoUrl ? (
+                        <img src={draft.photoUrl} alt="Your portrait, as visitors will see it" loading="lazy" decoding="async" className="h-full w-full object-cover" data-founder-portrait-preview />
+                      ) : (
+                        <span className="grid h-full w-full place-items-center text-[0.58rem] font-black uppercase tracking-[0.1em] text-[#15803d]/70">No photo</span>
+                      )}
+                      {uploading && (
+                        <span className="absolute inset-0 grid place-items-center bg-white/70">
+                          <Loader2 className="h-5 w-5 animate-spin text-[#15803d]" />
+                        </span>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="brand-button brand-button--ghost brand-button--small cursor-pointer">
+                          <Upload className="h-4 w-4" />
+                          {draft.photoUrl ? 'Change photo' : 'Upload photo'}
+                          <input
+                            key={filePick}
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp,image/avif"
+                            className="hidden"
+                            data-founder-photo-input
+                            onChange={(event) => {
+                              const file = event.target.files?.[0];
+                              if (file) setCropFile(file);
+                              setFilePick((tick) => tick + 1);
+                            }}
+                          />
+                        </label>
+                        {draft.photoUrl && (
+                          <button type="button" onClick={() => patch('photoUrl', '')} className="text-[0.68rem] font-black uppercase tracking-[0.16em] text-[#b91c1c] hover:underline">
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                      <p className="mt-1.5 text-[0.62rem] font-semibold leading-5 text-[#64748b]">
+                        JPEG, PNG, WebP or AVIF · up to 4 MB. You choose the crop — drag and zoom — and the square you
+                        pick is what every card and the QR card show.
+                      </p>
+                      {draft.photoUrl && isDirty && (
+                        <p className="mt-1 text-[0.6rem] font-black uppercase tracking-[0.12em] text-[#92400e]">
+                          Not saved yet — press “Save my page”.
+                        </p>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -292,8 +343,22 @@ export const FounderPage = ({ seat }: { seat: string }) => {
                   <div className="brand-copy mt-6 space-y-4 text-base leading-8">
                     {visible.bio.split(/\n{2,}/).map((paragraph, index) => <p key={index}>{paragraph}</p>)}
                   </div>
+                ) : canEdit ? (
+                  /* The owner is looking at their own page and it is empty:
+                     that is a to-do, not a description of them. */
+                  <div className="mt-6 rounded-2xl border border-dashed border-[#16a34a]/40 bg-[#15803d]/5 p-5">
+                    <p className="text-sm font-black text-[#0f172a]">Your profile is still empty</p>
+                    <p className="mt-1.5 text-sm leading-6 text-[#475569]">
+                      Visitors currently see only your seat and remit. Press <strong>Edit my page</strong> to add a
+                      headline and a few lines about you — the page shows them the moment you save.
+                    </p>
+                  </div>
                 ) : (
-                  <p className="brand-copy mt-6 text-base">This leader has not written their profile yet.</p>
+                  <p className="brand-copy mt-6 text-base">
+                    {visible.remit
+                      ? `${visible.roleLabel} holds this seat: ${visible.remit} The biography is written by the seat holder.`
+                      : 'This seat is held, but its page has not been written yet.'}
+                  </p>
                 )}
 
                 {visible.focusAreas.length > 0 && (
@@ -419,41 +484,15 @@ export const FounderPage = ({ seat }: { seat: string }) => {
             {editing && (
               <div className="brand-card mt-4 p-6 sm:p-7">
                 <span className="text-[0.65rem] font-black uppercase tracking-[0.18em] text-[#15803d]">Links</span>
-                <div className="mt-4 space-y-3">
-                  {(draft.links || []).map((link, index) => (
-                    <div key={index} className="space-y-2 rounded-xl border border-[#16a34a]/20 p-3">
-                      <div className="flex gap-2">
-                        <select
-                          value={link.kind}
-                          onChange={(event) => updateLink(index, 'kind', event.target.value)}
-                          className="brand-input px-2 py-1.5 text-xs"
-                        >
-                          {LINK_KINDS.map((kind) => <option key={kind} value={kind}>{LINK_LABELS[kind]}</option>)}
-                        </select>
-                        <button type="button" onClick={() => removeLink(index)} className="ml-auto text-[0.62rem] font-black uppercase tracking-[0.14em] text-[#b91c1c] hover:underline">
-                          Remove
-                        </button>
-                      </div>
-                      <input
-                        value={link.url}
-                        onChange={(event) => updateLink(index, 'url', event.target.value)}
-                        placeholder="https://…"
-                        inputMode="url"
-                        className="brand-input px-3 py-2 text-xs"
-                      />
-                      <input
-                        value={link.handle}
-                        onChange={(event) => updateLink(index, 'handle', event.target.value)}
-                        placeholder="Shown text (optional)"
-                        className="brand-input px-3 py-2 text-xs"
-                      />
-                    </div>
-                  ))}
-                  {(draft.links || []).length < 4 && (
-                    <button type="button" onClick={addLink} className="text-[0.66rem] font-black uppercase tracking-[0.16em] text-[#15803d] hover:underline">
-                      + Add a link
-                    </button>
-                  )}
+                <p className="mt-1 text-[0.62rem] font-semibold leading-5 text-[#64748b]">
+                  WhatsApp, Facebook, Instagram — or “Other” to name your own.
+                </p>
+                <div className="mt-4">
+                  <FounderLinkEditor
+                    links={draft.links || []}
+                    onChange={(links) => patch('links', links)}
+                    tone="page"
+                  />
                 </div>
               </div>
             )}
@@ -492,6 +531,19 @@ export const FounderPage = ({ seat }: { seat: string }) => {
           </aside>
         </div>
       </div>
+
+      {/* Chosen file in hand: the founder sets the crop before anything is
+          uploaded, so the server never receives an uncropped original. */}
+      {cropFile && (
+        <PortraitCropper
+          file={cropFile}
+          seat={seat}
+          busy={uploading}
+          onCancel={() => setCropFile(null)}
+          onConfirm={(result) => void uploadCropped(result)}
+          onError={(message) => setSaveError(message)}
+        />
+      )}
     </section>
   );
 };

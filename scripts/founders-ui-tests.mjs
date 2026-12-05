@@ -253,10 +253,69 @@ check('his own seat is marked as his, and its action reads as editing',
   /seat\.seat === 'phantom'/.test(phantomFounders) && /'Edit my page'/.test(phantomFounders));
 check('#builder is a real route inside the console, not a dead hash',
   /window\.location\.hash\.startsWith\('#builder'\)/.test(appSource)
-  && /setAdminWorkspace\('builder'\)/.test(appSource));
+  && /setConsoleWorkspace\('builder'\)/.test(appSource));
 check('one helper decides the console workspace, so a link cannot be undone by a session restore',
-  /const adminWorkspaceFromHash = \(hash: string\)/.test(appSource)
-  && (appSource.match(/adminWorkspaceFromHash\(window\.location\.hash\)/g) || []).length >= 2);
+  /const adminLocationFromHash = \(hash: string\)/.test(appSource)
+  && (appSource.match(/adminLocationFromHash\(window\.location\.hash\)/g) || []).length >= 2);
+
+section('14. A public address opens the public page, even for the administrator');
+check('the console can be off, which is what reading the website means',
+  /consoleWorkspace, setConsoleWorkspace\] = useState<'controller' \| 'builder' \| 'vault' \| 'phantom' \| null>/.test(appSource));
+check('a leadership/about hash counts as the website, not a console panel',
+  /const PUBLIC_SITE_HASHES = new Set\(\['leadership'/.test(appSource)
+  && /if \(isPublicSiteHash\(hash\)\) return 'site';/.test(appSource));
+check('opening a public address takes the administrator out of the console',
+  /if \(isPublicSiteHash\(hash\)\) return 'site'/.test(appSource)
+  && /setConsoleWorkspace\(restored === 'site' \? null : restored\)/.test(appSource));
+check('a pasted public hash leaves the console even mid-session',
+  /addEventListener\('hashchange', onHashChange\)/.test(appSource)
+  && /if \(!isPublicSiteHash\(hash\)\) return;/.test(appSource));
+check('the console offers a way back to the website',
+  /onViewSite/.test(appSource) && /data-testid="phantom-view-site"/.test(src('src/components/PhantomControlCenter.tsx')));
+check('the public site is still shown to an administrator, not the console',
+  /isAdmin && consoleWorkspace\n?\s*\?/.test(appSource) && /consoleWorkspace && \(consoleWorkspace === 'vault'/.test(appSource));
+
+section('15. A photo is chosen, cropped, shown, and only then saved');
+const cropper = src('src/components/PortraitCropper.tsx');
+check('the portrait is cropped before it is uploaded',
+  /const cropper|PortraitCropper/.test(founderPage) && /onConfirm\(\{ file: cropped/.test(cropper));
+check('the crop is a real square re-drawn from the source image',
+  /drawImage\(image, sx, sy, boxInSource, boxInSource, 0, 0, OUTPUT, OUTPUT\)/.test(cropper));
+check('the founder can zoom and drag the crop',
+  /type="range"/.test(cropper) && /onMouseMove=/.test(cropper));
+check('the chosen portrait shows before saving, labelled unsaved',
+  /data-founder-portrait-preview/.test(founderPage)
+  && /Not saved yet/.test(founderPage));
+check('the same portrait control exists in the member portal',
+  /data-founder-portrait-preview/.test(src('src/components/FounderWorkspace.tsx')));
+check('an upload does not send a JSON content type at a multipart body',
+  /init\.body instanceof FormData/.test(founderLib));
+check('the server accepts the address its own uploader returns',
+  /const safePhotoUrl = /.test(founderServerLib) && /photoUrl: safePhotoUrl\(row\.photo_url\)/.test(founderServerLib));
+
+section('16. Links: WhatsApp, the socials, and a name of your own — each with a QR');
+const linkEditor = src('src/components/FounderLinkEditor.tsx');
+const linkLib = src('src/lib/founderLinks.ts');
+check('every link gets its own QR code in the editor',
+  /data-founder-link-qr/.test(linkEditor) && /encodeQr\(href\)/.test(linkEditor));
+check('WhatsApp takes a number and becomes a wa.me link',
+  /kind === 'whatsapp'/.test(linkLib) && /https:\/\/wa\.me\//.test(linkLib));
+check('the server builds the same WhatsApp link, so the page and the QR agree',
+  /kind === 'whatsapp'/.test(founderServerLib) && /https:\/\/wa\.me\/\$\{digits\}/.test(founderServerLib));
+check('facebook, instagram and the rest are offered, not just the first four',
+  ['facebook', 'instagram', 'whatsapp', 'other'].every((kind) => linkLib.includes(`'${kind}'`)));
+check('an "Other" link can be named by the founder',
+  /kind: 'other', label: 'Other…'/.test(linkLib) && /What to call it/.test(linkEditor));
+check('the server keeps the same list, so a new kind cannot silently fail to save',
+  ['facebook', 'instagram', 'whatsapp', 'other'].every((kind) => founderServerLib.includes(`'${kind}'`)));
+check('both editors use the one link editor',
+  /FounderLinkEditor/.test(founderPage) && /FounderLinkEditor/.test(src('src/components/FounderWorkspace.tsx')));
+
+section('17. An empty page says what it is, instead of claiming nothing was written');
+check('the owner is told their profile is empty and how to fix it',
+  /Your profile is still empty/.test(founderPage));
+check('a visitor is told the seat is held, and what it is for',
+  /holds this seat/.test(founderPage) && !/has not written their profile yet/.test(founderPage));
 
 console.log(`\nFOUNDERS UI TESTS: ${passed} passed, ${failures.length} failed`);
 if (failures.length) {

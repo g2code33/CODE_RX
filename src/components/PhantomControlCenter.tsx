@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, Archive, ArrowLeft, Bell, Briefcase, Check, ClipboardCheck, Crown, Edit3, Globe2, GraduationCap, Home, Image, KeyRound, Lock, Menu, MessageCircle, Phone, Plus, Recycle, RefreshCw, ScrollText, Settings2, Share2, ShieldCheck, Smile, Trash2, Trophy, UserCog, UserPlus, Users, X } from 'lucide-react';
+import { Activity, Archive, ArrowLeft, Bell, Briefcase, Check, ClipboardCheck, Crown, Edit3, Globe, Globe2, GraduationCap, Home, Image, KeyRound, Lock, Menu, MessageCircle, Phone, Plus, Recycle, RefreshCw, ScrollText, Settings2, Share2, ShieldCheck, Smile, Trash2, Trophy, UserCog, UserPlus, Users, X } from 'lucide-react';
 import { db } from '../lib/cloudflare';
 import { appDialog, useModalBehaviour } from './AppDialog';
 import { RecentItems } from './RecentItems';
@@ -22,6 +22,7 @@ export const PhantomControlCenter = ({
   onOpenVault,
   onBack,
   onHome,
+  onViewSite,
   onOpenCommunity,
   siteContent,
   setSiteContent,
@@ -29,6 +30,8 @@ export const PhantomControlCenter = ({
   onOpenVault: () => void;
   onBack?: () => void;
   onHome?: () => void;
+  /** Read the public website — leadership page, About, the lot — as a visitor. */
+  onViewSite?: (tab?: string) => void;
   onOpenCommunity?: () => void;
   /** Published site content, so the emoji section can save replacements. */
   siteContent?: SiteContent;
@@ -152,6 +155,14 @@ export const PhantomControlCenter = ({
           <button onClick={() => setNavigationOpen((current) => !current)} className="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-emerald-800 hover:bg-emerald-100" aria-label={navigationOpen ? 'Hide PHANTOM navigation' : 'Show PHANTOM navigation'}><Menu className="h-5 w-5" /></button>
           {onBack && <button onClick={onBack} className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-black text-slate-600 hover:bg-slate-50"><ArrowLeft className="h-4 w-4" /><span className="hidden sm:inline">Back</span></button>}
           {(onHome || onBack) && <button onClick={onHome || onBack} className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs font-black text-emerald-800 hover:bg-emerald-100" title="Admin home"><Home className="h-4 w-4" /><span className="hidden md:inline">Home</span></button>}
+          {/* The console covers the website, including to the people who run
+              it. This is the way back to reading it: the leadership seats, the
+              About page, any section a link points at. */}
+          {onViewSite && (
+            <button onClick={() => onViewSite('home')} className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-black text-slate-600 hover:bg-slate-50" title="View the public website" data-testid="phantom-view-site">
+              <Globe className="h-4 w-4" /><span className="hidden md:inline">View site</span>
+            </button>
+          )}
           <img src="/CODE%20RX11.png" alt="Code Rx Society" className="h-10 w-10 shrink-0 object-contain" loading="lazy" decoding="async" />
           <div className="min-w-0"><p className="truncate text-sm font-black tracking-wide text-slate-900">PHANTOM CONTROL</p><p className="truncate text-[9px] font-black uppercase tracking-[0.16em] text-emerald-700">Wide founder workspace</p></div>
         </div>

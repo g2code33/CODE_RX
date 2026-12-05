@@ -57,7 +57,7 @@ export interface PublicFounder {
   achievements: string[];
   photoUrl: string | null;
   /** Only fields the founder chose to publish reach this list. */
-  contact: Array<{ kind: 'email' | 'phone' | 'whatsapp' | 'x' | 'linkedin' | 'github' | 'website'; label: string; value: string; href: string }>;
+  contact: Array<{ kind: FounderLinkKind | 'phone'; label: string; value: string; href: string }>;
   /** True when the signed-in caller is this founder (or PHANTOM). */
   editable: boolean;
   updatedAt: string | null;
@@ -91,6 +91,61 @@ const safeHttp = (value: unknown): string | null => {
   } catch { return null; }
 };
 
+/**
+ * The link kinds a founder may add.
+ *
+ * The original four were the ones we imagined a pharmacist would want. In
+ * practice a founding seat is reachable on WhatsApp, Facebook and Instagram,
+ * and sometimes on something we have not thought of — so the list is open, and
+ * the last entry exists precisely so nobody has to wait for a deploy to add a
+ * channel. `label` carries the founder's own words for the free-form ones.
+ */
+export const FOUNDER_LINK_KINDS = [
+  'website', 'linkedin', 'github', 'x', 'facebook', 'instagram',
+  'tiktok', 'youtube', 'telegram', 'whatsapp', 'email', 'other',
+] as const;
+
+export type FounderLinkKind = typeof FOUNDER_LINK_KINDS[number];
+
+export const isFounderLinkKind = (value: unknown): value is FounderLinkKind =>
+  FOUNDER_LINK_KINDS.includes(String(value).toLowerCase() as FounderLinkKind);
+
+/**
+ * An uploaded portrait is stored in R2 and served back by this app, so its URL
+ * is a path (`/api/files/founders/…`), not an absolute address. It is still a
+ * link the browser is allowed to show, and rejecting it was what made every
+ * photo upload fail at the save step — the picture uploaded, then the save was
+ * refused with "must be an http(s) link", so the whole profile was lost.
+ */
+const safePhotoUrl = (value: unknown): string | null => {
+  const raw = str(value, 400);
+  if (!raw) return null;
+  // A local upload, but only one this app wrote: no dot segments, no scheme,
+  // nothing that could be turned into a different path when it is fetched.
+  if (/^\/api\/files\/[\w%() -]+(?:\/[\w%() .-]+)*$/.test(raw) && !raw.includes('..')) return raw;
+  return safeHttp(raw);
+};
+
+/**
+ * Turn one saved link into the href visitors get.
+ *
+ * WhatsApp is the reason this is not just `safeHttp`: a founder types their
+ * number, not a URL. Requiring `https://wa.me/…` would mean most people's
+ * WhatsApp link silently vanished on save.
+ */
+const linkHref = (kind: string, raw: unknown): string | null => {
+  const value = str(raw, 400);
+  if (!value) return null;
+  if (kind === 'whatsapp' && /^[+\d][\d\s()\-.]*$/.test(value)) {
+    const digits = value.replace(/\D/g, '');
+    return digits.length >= 7 ? `https://wa.me/${digits}` : null;
+  }
+  if (kind === 'email' && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value)) {
+    return `mailto:${value.toLowerCase()}`;
+  }
+  return safeHttp(value);
+};
+
 const safeEmail = (value: unknown): string | null => {
   const raw = str(value, 254).toLowerCase();
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(raw) ? raw : null;
@@ -115,7 +170,7 @@ export const parseJsonLinks = (value: string | null): Array<{ kind: string; labe
   try { parsed = JSON.parse(value || '[]'); } catch { parsed = []; }
   return (Array.isArray(parsed) ? parsed : [])
     .filter((link) => link && typeof link.url === 'string')
-    .slice(0, 6)
+    .slice(0, 8)
     .map((link) => ({
       kind: String(link.kind || 'website'),
       label: String(link.label || ''),
@@ -173,11 +228,17 @@ export const toPublicFounder = (row: FounderRow, viewer: { isPhantom: boolean; p
   try { links = JSON.parse(row.links_json || '[]'); } catch { links = []; }
   for (const link of Array.isArray(links) ? links : []) {
     const kind = str(link?.kind, 20).toLowerCase();
-    if (!['x', 'linkedin', 'github', 'website'].includes(kind)) continue;
-    const href = safeHttp(link?.url);
+    if (!isFounderLinkKind(kind)) continue;
+    const href = linkHref(kind, link?.url);
     if (!href) continue;
-    contact.push({ kind: kind as any, label: str(link?.label, 40) || kind.toUpperCase(), value: str(link?.handle, 60) || href.replace(/^https?:\/\//, ''), href });
-    if (contact.length >= 10) break;
+    const fallback = href.replace(/^https?:\/\//, '').replace(/^mailto:/, '');
+    contact.push({
+      kind,
+      label: str(link?.label, 40) || (kind === 'other' ? 'Link' : kind.toUpperCase()),
+      value: str(link?.handle, 60) || fallback,
+      href,
+    });
+    if (contact.length >= 12) break;
   }
 
   let focusAreas: string[] = [];
@@ -194,7 +255,7 @@ export const toPublicFounder = (row: FounderRow, viewer: { isPhantom: boolean; p
     bio: str(row.bio, 2000),
     focusAreas,
     achievements,
-    photoUrl: safeHttp(row.photo_url),
+    photoUrl: safePhotoUrl(row.photo_url),
     contact,
     editable: viewer.isPhantom || (row.member_profile_id !== null && Number(row.member_profile_id) === Number(viewer.profileId)),
     updatedAt: row.updated_at || null,
@@ -273,9 +334,10 @@ export const applyFounderSelfEdit = async (
   if (has('focusAreas')) push('focus_json', JSON.stringify(splitList(body.focusAreas, 6)));
   if (has('achievements')) push('achievements_json', JSON.stringify(splitList(body.achievements, 6)));
   if (has('photoUrl')) {
-    const url = str(body.photoUrl, 400);
-    if (url && !safeHttp(url)) return { ok: false, error: 'The photo must be an http(s) link.' };
-    push('photo_url', url || null);
+    const raw = str(body.photoUrl, 400);
+    const url = raw ? safePhotoUrl(raw) : null;
+    if (raw && !url) return { ok: false, error: 'The photo must be an https link, or one this site uploaded.' };
+    push('photo_url', url);
   }
   if (has('email')) {
     const email = str(body.email, 254);
@@ -300,11 +362,14 @@ export const applyFounderSelfEdit = async (
   if (has('links')) {
     const incoming = Array.isArray(body.links) ? body.links : [];
     const links: Array<{ kind: string; label: string; handle: string; url: string }> = [];
-    for (const link of incoming.slice(0, 6)) {
+    for (const link of incoming.slice(0, 8)) {
       const kind = str(link?.kind, 20).toLowerCase();
-      if (!['x', 'linkedin', 'github', 'website'].includes(kind)) continue;
-      const url = safeHttp(link?.url);
+      if (!isFounderLinkKind(kind)) continue;
+      // The href is stored already resolved, so every reader (page, QR, share
+      // sheet) agrees on it and a typed WhatsApp number becomes a real link.
+      const url = linkHref(kind, link?.url);
       if (!url) continue;
+      if (links.some((entry) => entry.kind === kind && entry.url === url)) continue;
       links.push({ kind, label: str(link?.label, 40), handle: str(link?.handle, 60), url });
     }
     push('links_json', JSON.stringify(links));
