@@ -35,6 +35,17 @@ const PASSWORD = process.env.ADMIN_PASSWORD || 'DevPreviewPassword1';
 const require = createRequire(import.meta.url);
 const { JSDOM, VirtualConsole } = require('jsdom');
 
+// A watchdog. jsdom keeps handles open, and a browser check that finishes its
+// work but never exits will hold the whole deploy job open (it did, for over an
+// hour, blocking the release it was meant to verify). A hard ceiling turns that
+// into an ordinary failure.
+const WATCHDOG_MS = 8 * 60 * 1000;
+const watchdog = setTimeout(() => {
+  console.log(`FAIL  the journey check did not finish within ${WATCHDOG_MS / 60000} minutes`);
+  process.exit(1);
+}, WATCHDOG_MS);
+watchdog.unref?.();
+
 let passed = 0;
 const failures = [];
 const check = (label, condition, detail = '') => {
@@ -74,6 +85,7 @@ const api = async (method, endpoint, body) => {
 // The shipped bundle, booted the way the browser boots it.
 // ---------------------------------------------------------------------------
 const html = await (await fetch(`${BASE}/`)).text();
+const opened = [];
 const bundle = /<script type="module"[^>]*>([\s\S]*?)<\/script>/.exec(html);
 if (!bundle) { console.log('FAIL — the shipped page carries no application bundle'); process.exit(1); }
 
@@ -86,6 +98,7 @@ const boot = async (address, { token = null, storedUser = null } = {}) => {
   const jsdomErrors = [];
   virtualConsole.on('jsdomError', (error) => jsdomErrors.push(String(error?.message || error).slice(0, 200)));
   const dom = new JSDOM(html, { url: pageUrl, pretendToBeVisual: true, virtualConsole });
+  opened.push(dom);
   const { window } = dom;
 
   const keep = new Set(['window', 'document', 'self', 'globalThis', 'fetch', 'crypto', 'location', 'navigator',
@@ -238,5 +251,14 @@ const dialogText = (page) => (page.window.document.querySelector('[role="dialog"
   }
 }
 
+// Close every window this check opened, so nothing is left running.
+for (const dom of opened) {
+  try { dom.window.close(); } catch { /* already closed */ }
+}
+
 console.log(`\nLOGIN JOURNEY CHECK: ${passed} passed, ${failures.length} failed`);
+clearTimeout(watchdog);
 if (failures.length) { for (const failure of failures) console.log(`  FAILED: ${failure}`); process.exit(1); }
+// Explicit, because a jsdom window keeps timers and listeners alive: without
+// this the process parks at the end and the step never reports.
+process.exit(0);
