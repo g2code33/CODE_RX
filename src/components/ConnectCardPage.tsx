@@ -64,6 +64,34 @@ export const ConnectCardPage = ({ links }: { links?: Record<string, string> }) =
     else if (window.location.hash === '#connect-card') window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
   }, []);
 
+  /**
+   * Leaving the card FOR somewhere else.
+   *
+   * `closePage` goes back — which is right for a close button and wrong for a
+   * link: the card was pushed onto the history, so going back landed on the
+   * page the visitor came from and the destination in the link was never
+   * visited. "Or reach a founding leader directly" therefore appeared to do
+   * nothing, or returned to Home, no matter what its href said.
+   */
+  const leaveFor = useCallback((hash: string) => {
+    setOpen(false);
+    const target = hash.replace(/^#/, '');
+    if (window.history.state?.coderxConnectCard) {
+      // Replace the card's own entry so Back does not reopen it, then set the
+      // hash — which is what the visitor actually asked for.
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${hash}`);
+      // The history call above does not fire `hashchange` on its own, and the
+      // app resolves its route from that event, so it is announced by hand.
+      try {
+        window.dispatchEvent(new HashChangeEvent('hashchange'));
+      } catch {
+        window.dispatchEvent(new Event('hashchange'));
+      }
+    } else if (window.location.hash !== hash) {
+      window.location.hash = target;
+    }
+  }, []);
+
   // Opened from the footer, the hero or a direct link.
   useEffect(() => onOpenConnectCard(openPage), [openPage]);
   useEffect(() => {
@@ -212,7 +240,14 @@ export const ConnectCardPage = ({ links }: { links?: Record<string, string> }) =
 
             <a
               href="#leadership"
-              onClick={closePage}
+              onClick={(event) => {
+                // A plain modifier-click (new tab, new window) is the browser's
+                // business, not ours.
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                event.preventDefault();
+                leaveFor('#leadership');
+              }}
+              data-testid="connect-card-leadership"
               className="mt-6 inline-flex items-center gap-2 text-[0.68rem] font-black uppercase tracking-[0.16em] text-[#15803d] hover:underline"
             >
               Or reach a founding leader directly →
