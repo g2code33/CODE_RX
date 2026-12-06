@@ -10,6 +10,7 @@ import { ClassGroupsEntry } from './ClassGroupsEntry';
 
 export const Navbar = ({
   onDashboardToggle,
+  onSignOut,
   isDashboard,
   isAdmin = false,
   activeTab,
@@ -18,6 +19,8 @@ export const Navbar = ({
   media,
 }: {
   onDashboardToggle: () => void;
+  /** Only an administrator reading the site needs a separate way out. */
+  onSignOut?: () => void;
   isDashboard: boolean;
   isAdmin?: boolean;
   activeTab: string;
@@ -42,8 +45,13 @@ export const Navbar = ({
   };
 
   const navLabel = (id: string, fallback: string) => getCopy(copy, `nav.${id}`, fallback);
-  const portalCopyKey = isAdmin ? 'nav.portal.signout' : isDashboard ? 'nav.portal.exit' : 'nav.portal.enter';
-  const portalLabel = isAdmin ? 'Sign out' : isDashboard ? 'Exit Portal' : 'Member Portal';
+  // An administrator reading the website is a visitor like anyone else, and the
+  // only control they used to get was "Sign out" — so the console was reachable
+  // ONLY by signing out. Landing on the page you asked for after signing in was
+  // therefore indistinguishable from "the admin panel did not open". The door
+  // back is a first-class control now, beside Sign out rather than instead of it.
+  const portalCopyKey = isAdmin ? 'nav.portal.console' : isDashboard ? 'nav.portal.exit' : 'nav.portal.enter';
+  const portalLabel = isAdmin ? 'Console' : isDashboard ? 'Exit Portal' : 'Member Portal';
 
   return (
     <EditableRegion as="nav" elementKey="nav.section" label="Navigation bar" className="brand-nav fixed inset-x-0 top-0 z-50 backdrop-blur-xl">
@@ -89,10 +97,21 @@ export const Navbar = ({
             type="button"
             onClick={onDashboardToggle}
             className={isDashboard ? 'brand-button brand-button--small ml-3' : 'brand-button brand-button--small ml-2'}
+            data-testid="nav-console-door"
           >
             <EditableText elementKey="nav.portal" copyKey={portalCopyKey} label="Portal button label">{getCopy(copy, portalCopyKey, portalLabel)}</EditableText>
             <ArrowUpRight className="h-3.5 w-3.5" />
           </button>
+          {isAdmin && onSignOut && (
+            <button
+              type="button"
+              onClick={onSignOut}
+              data-testid="nav-sign-out"
+              className="ml-2 rounded-xl px-3 py-2 text-[0.68rem] font-black uppercase tracking-[0.12em] text-[#475569] transition hover:bg-[#0f172a]/5 hover:text-[#0f172a]"
+            >
+              Sign out
+            </button>
+          )}
         </div>
 
         <button

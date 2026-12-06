@@ -893,7 +893,7 @@ function App() {
   if (founderSeat) {
     return (
       <div className="brand-app min-h-screen">
-        <Navbar onDashboardToggle={isAdmin ? signOut : toggleDashboard} isDashboard={isDashboard} isAdmin={isAdmin} activeTab={activeTab} setActiveTab={handleTabChange} copy={siteContent.copy} media={siteContent.media} />
+        <Navbar onDashboardToggle={isAdmin ? goToPostLoginHome : toggleDashboard} onSignOut={isAdmin ? signOut : undefined} isDashboard={isDashboard} isAdmin={isAdmin} activeTab={activeTab} setActiveTab={handleTabChange} copy={siteContent.copy} media={siteContent.media} />
         <main>
           <ErrorBoundary label="This founder page" onReset={() => { window.location.hash = 'leadership'; }}>
             <FounderPage seat={founderSeat} />
@@ -963,7 +963,7 @@ function App() {
 
   const shell = (
     <div className="brand-app min-h-screen">
-      {!inImmersiveWorkspace && <Navbar onDashboardToggle={isAdmin ? signOut : toggleDashboard} isDashboard={isDashboard} isAdmin={isAdmin} activeTab={activeTab} setActiveTab={handleTabChange} copy={siteContent.copy} media={siteContent.media} />}
+      {!inImmersiveWorkspace && <Navbar onDashboardToggle={isAdmin ? goToPostLoginHome : toggleDashboard} onSignOut={isAdmin ? signOut : undefined} isDashboard={isDashboard} isAdmin={isAdmin} activeTab={activeTab} setActiveTab={handleTabChange} copy={siteContent.copy} media={siteContent.media} />}
       <AuthModal
         isOpen={isAuthOpen}
         onClose={() => setIsAuthOpen(false)}

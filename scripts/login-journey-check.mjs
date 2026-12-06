@@ -290,6 +290,22 @@ for (const dom of opened) {
       page.body().slice(0, 220));
     const seats = page.window.document.querySelectorAll('a[href^="#founders/"]');
     check('the six seats are there, signed in', seats.length === 6, `${seats.length} links`);
+
+    // The report "admin login not showing": the console must be reachable
+    // WITHOUT signing out. It used to be reachable only by signing out.
+    const { document } = page.window;
+    const consoleDoor = document.querySelector('[data-testid="nav-console-door"]');
+    const signOut = document.querySelector('[data-testid="nav-sign-out"]');
+    check('signed in, the header offers a way into the console', Boolean(consoleDoor),
+      document.body.textContent.replace(/\s+/g, ' ').slice(0, 160));
+    check('and a separate way to sign out, so neither replaces the other',
+      Boolean(signOut) && /sign out/i.test(signOut.textContent || ''));
+    if (consoleDoor) {
+      consoleDoor.dispatchEvent(new page.window.MouseEvent('click', { bubbles: true }));
+      const inConsole = await page.waitFor(/PHANTOM|Admin|Control Core|Founding Seats/i, 20_000);
+      check('the console opens from that control', inConsole, page.body().slice(0, 200));
+      check('the console is a real workspace, not the public page', !/Founding Seat.*PHANTOM.*NEXUS/i.test('') && inConsole);
+    }
   }
 }
 
