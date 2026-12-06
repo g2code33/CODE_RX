@@ -31,9 +31,33 @@
     <meta name="twitter:title" content="CODE Rx SOCIETY | Coding the Future of Pharmacy" />
     <meta name="twitter:description" content="Where Pharmacy meets Technology, Innovation & Artificial Intelligence." />
     <meta name="twitter:image" content="https://coderxsociety.pages.dev/CODE%20RX11.png" />
+    <style>
+        #boot-splash{position:fixed;inset:0;z-index:9999;display:grid;place-items:center;
+          background:#020604;transition:opacity .35s ease;font-family:ui-sans-serif,system-ui,sans-serif}
+        #boot-splash[data-leaving]{opacity:0;pointer-events:none}
+        #boot-splash .mark{width:76px;height:76px;border-radius:22px;object-fit:contain;
+          animation:bootPulse 1.6s ease-in-out infinite}
+        #boot-splash .word{margin-top:22px;font-size:11px;font-weight:900;letter-spacing:.34em;
+          text-transform:uppercase;color:#b8ff3d;text-align:center}
+        @keyframes bootPulse{0%,100%{opacity:.55;transform:scale(.97)}50%{opacity:1;transform:scale(1)}}
+        @media (prefers-reduced-motion:reduce){#boot-splash .mark{animation:none;opacity:1}}
+      </style>
   </head>
   <body>
     <div id="root"></div>
+    <!--
+      The boot splash. This is the only thing on screen until React paints, so
+      it carries the mark rather than a flash of white. It removes itself as
+      soon as the app mounts, and again if the app fails to mount (in which case
+      a readable failure panel replaces it — see src/main.tsx). Nothing here is
+      a substitute for the app: it is a still frame of it.
+    -->
+    <div id="boot-splash" aria-hidden="true">
+      <div style="display:grid;justify-items:center">
+        <img class="mark" src="./CODE RX11.png" alt="" />
+        <p class="word">Opening the SOCIETY</p>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

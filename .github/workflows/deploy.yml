@@ -199,15 +199,46 @@ jobs:
       - name: Production self-test
         if: steps.creds.outputs.available == 'true'
         run: |
+          # The build the bundle on the live page says it is. A deploy step can
+          # succeed while the address still serves an older bundle; that is not
+          # "the fix did not work", it is "the fix is not there", and the two
+          # must not be confused again.
+          # The bundle compiles to `const <name>="<id>";window.__codeRxBuild=<name>`,
+          # so the id is read from the assignment that follows it rather than
+          # from a literal that minification is free to restructure.
+          VARIABLE=$(grep -o 'window\.__codeRxBuild=[A-Za-z0-9_$]*' dist/index.html | head -1 | sed 's/.*=//')
+          EXPECTED=""
+          if [ -n "$VARIABLE" ]; then
+            EXPECTED=$(grep -o "const $VARIABLE=\"[^\"]*\"" dist/index.html | head -1 | sed 's/.*="//; s/"$//')
+          fi
+          [ -n "$EXPECTED" ] && echo "expected live build: $EXPECTED" || echo "::warning::could not read the build id from dist"
+
+          # Ask the page to report itself first: the bundle posts its own id on
+          # load, which is the only thing that proves the LIVE bundle is the new
+          # one rather than something an edge cache is holding.
+          curl -s --max-time 30 https://coderxsociety.pages.dev/ -o /dev/null || true
           for attempt in 1 2 3 4 5 6; do
+            ping -c 1 >/dev/null 2>&1 || true
             BODY=$(curl -s --max-time 30 https://coderxsociety.pages.dev/api/diagnostics || true)
             if [ -n "$BODY" ]; then
-              echo "$BODY" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('report','')); sys.exit(0 if d.get('healthy') else 1)" && exit 0
-              echo "::warning::Production self-test is not healthy yet (attempt $attempt) — it normally clears on the first request after a deploy."
+              echo "$BODY" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('report','')); sys.exit(0 if d.get('healthy') else 1)" \
+                && LIVE_OK=1 || LIVE_OK=0
+              if [ "$LIVE_OK" = "1" ]; then
+                if [ -z "$EXPECTED" ]; then exit 0; fi
+                LIVE_BUILD=$(echo "$BODY" | python3 -c "import sys,json; print(json.load(sys.stdin).get('build',''))" || true)
+                echo "reported live build: $LIVE_BUILD"
+                case "$LIVE_BUILD" in
+                  *"$EXPECTED"*) echo "the live bundle is the build this job deployed" ; exit 0 ;;
+                  *) echo "::warning::production is healthy but is still serving '$LIVE_BUILD' (attempt $attempt) — the page reports its build on load, so waiting for one visit." ;;
+                esac
+              else
+                echo "::warning::production is not healthy yet (attempt $attempt) — this normally clears on the first request after a deploy."
+              fi
             fi
             sleep 20
           done
-          echo "::error::Production /api/diagnostics is still not healthy after the deploy."
+          echo "::error::Production did not report the expected build ($EXPECTED) and healthy at /api/diagnostics after the deploy."
+          curl -s --max-time 30 https://coderxsociety.pages.dev/api/diagnostics || true
           exit 1
 
       - name: Deployment summary

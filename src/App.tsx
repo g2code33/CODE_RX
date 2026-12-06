@@ -105,9 +105,19 @@ function App() {
   const anchorForHash = (hash: string) => {
     const id = hash.replace(/^#\/?/, '').trim();
     if (!id) return '';
+    // `#leadership` means the founding seats, which live on the About tab.
+    // When the anchor it asks for has not painted yet, About's own section is
+    // the honest destination — it is the page the seats are on, and it is
+    // always there. Without this fallback the link scrolled to nothing and
+    // looked like it went "home" whenever the roster was slow to arrive.
     if (id === 'leadership') return 'founders';
+    if (id === 'team') return 'team';
     return id;
   };
+
+  /** The section that is allowed to stand in for an anchor that has not painted. */
+  const fallbackAnchorFor = (target: string) =>
+    target === 'founders' ? 'about' : target;
   const [activeTab, setActiveTab] = useState(() => tabFromHash(window.location.hash));
   const [isCommunityWorkspace, setIsCommunityWorkspace] = useState(() => window.location.hash.startsWith('#community'));
   const [communityOrigin, setCommunityOrigin] = useState<CommunityOrigin>(() => communityOriginFor(auth.getUser()));
@@ -517,8 +527,10 @@ function App() {
     const target = anchorForHash(window.location.hash);
     if (!target || /^founders\//i.test(target)) return;
     let attempts = 0;
+    let usedFallback = false;
     const jump = () => {
-      const element = document.getElementById(target);
+      const wanted = usedFallback ? fallbackAnchorFor(target) : target;
+      const element = document.getElementById(wanted);
       if (element) {
         element.scrollIntoView?.({ block: 'start', behavior: 'instant' });
         return true;
@@ -528,6 +540,9 @@ function App() {
     if (jump()) return;
     const timer = window.setInterval(() => {
       attempts += 1;
+      // After a few seconds of waiting for a roster that has not arrived, land
+      // on the section that owns it rather than leaving the visitor at the top.
+      if (attempts === 25) usedFallback = true;
       if (jump() || attempts > 40) window.clearInterval(timer);
     }, 100);
     return () => window.clearInterval(timer);
@@ -618,33 +633,126 @@ function App() {
     setIsAuthOpen(true);
   };
 
+  /**
+   * Where a person should be standing the moment they are signed in.
+   *
+   * The rule this replaces was "signing in sends you to the console", and it is
+   * wrong twice over:
+   *
+   *   • An administrator who signs in from a public page (they usually do it on
+   *     a phone, from the nav) was thrown into Admin Core — so the page they
+   *     were reading, and the link they arrived on, vanished. `#leadership`
+   *     then "leads to home" no matter what the URL said.
+   *   • A member was dropped on the portal overview even when the link they
+   *     followed named something specific.
+   *
+   * A hash that names a page is therefore followed, for everybody. Signing in
+   * only decides what happens when the hash names nothing.
+   */
+  const settleAfterLogin = (authenticatedUser: AuthUser) => {
+    const hash = window.location.hash;
+    const id = hash.replace(/^#\/?/, '').split(/[/?]/)[0].trim().toLowerCase();
+
+    if (hash.startsWith('#builder')) {
+      setFounderSeat(null);
+      setIsCommunityWorkspace(false);
+      setIsMemberVault(false);
+      setActiveTab('home');
+      if (isAdminUser(authenticatedUser)) {
+        setIsAdmin(true);
+        setIsDashboard(false);
+        setConsoleWorkspace('builder');
+      } else {
+        setIsAdmin(false);
+        setIsDashboard(true);
+      }
+      return true;
+    }
+
+    if (hash.startsWith('#phantom') || hash.startsWith('#phantom-applications')) {
+      setIsCommunityWorkspace(false);
+      setIsMemberVault(false);
+      setActiveTab('home');
+      if (authenticatedUser.isPhantom || authenticatedUser.role === 'phantom') {
+        setIsAdmin(true);
+        setIsDashboard(false);
+        setConsoleWorkspace('phantom');
+      } else {
+        setIsAdmin(false);
+        setIsDashboard(true);
+      }
+      return true;
+    }
+
+    // A public page — including `#leadership` and a seat's own `#founders/…`
+    // page — is the destination, whoever just signed in.
+    if (!hash || hash === '#' || isPublicSiteHash(hash)) {
+      const seat = hash.match(/^#\/?founders\/([a-z]+)/i);
+      setIsCommunityWorkspace(false);
+      setIsMemberVault(false);
+      setFounderSeat(seat ? seat[1].toLowerCase() : null);
+      setActiveTab(seat ? 'about' : tabFromHash(hash));
+      if (isAdminUser(authenticatedUser)) {
+        // The console is still one click away; it is not the destination.
+        setIsAdmin(true);
+        setIsDashboard(false);
+        setConsoleWorkspace(null);
+      } else {
+        setIsAdmin(false);
+        // A member who asked for a page gets the page, not their dashboard.
+        setIsDashboard(false);
+      }
+      return true;
+    }
+
+    if (id === 'member-vault') {
+      setIsAdmin(isAdminUser(authenticatedUser));
+      setIsCommunityWorkspace(false);
+      setActiveTab('home');
+      setIsMemberVault(true);
+      setIsDashboard(!isAdminUser(authenticatedUser));
+      return true;
+    }
+
+    return false;
+  };
+
   const handleLoginSuccess = (authenticatedUser: AuthUser) => {
     const shouldResumeCommunity = resumeCommunityAfterLogin;
     setResumeCommunityAfterLogin(false);
     setUser(authenticatedUser);
     setIsAuthOpen(false);
-    const shouldOpenPhantomApplications = window.location.hash.startsWith('#phantom-applications') && (authenticatedUser.isPhantom || authenticatedUser.role === 'phantom');
-    if (isAdminUser(authenticatedUser)) {
-      setIsAdmin(true);
-      setIsDashboard(false);
-      setIsMemberVault(false);
-      // A restored session must land wherever the link asked, not always on the
-      // console — otherwise `#builder` is a dead link for the people who use it.
-      const where = adminLocationFromHash(window.location.hash);
-      setConsoleWorkspace(shouldOpenPhantomApplications ? 'phantom' : where === 'site' ? null : where);
-    } else {
-      if (window.location.hash.startsWith('#phantom-applications')) window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
-      setIsDashboard(true);
-      setIsMemberVault(false);
-      setIsAdmin(false);
-      void enforceCodenameBallot(authenticatedUser);
-    }
+    setIsAdmin(isAdminUser(authenticatedUser));
+
     if (shouldResumeCommunity) {
       setCommunityOrigin(communityOriginFor(authenticatedUser));
       setIsCommunityWorkspace(true);
       setActiveTab('community');
       setIsDashboard(false);
+      setIsMemberVault(false);
       if (window.location.hash !== '#community') window.history.pushState(null, '', `${window.location.pathname}${window.location.search}#community`);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    // Follow the address they signed in on.
+    if (settleAfterLogin(authenticatedUser)) {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      return;
+    }
+
+    // Nothing in the address to honour: administrators get their console, and
+    // members get the portal they just asked for.
+    if (isAdminUser(authenticatedUser)) {
+      setIsDashboard(false);
+      setIsMemberVault(false);
+      setIsCommunityWorkspace(false);
+      setConsoleWorkspace('controller');
+    } else {
+      setIsDashboard(true);
+      setIsMemberVault(false);
+      setIsCommunityWorkspace(false);
+      void enforceCodenameBallot(authenticatedUser);
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };

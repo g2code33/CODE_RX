@@ -3,6 +3,13 @@
 
 export interface Env {
   DB: D1Database;
+  /**
+   * Set by Cloudflare Pages on every deployment. Used only to let the API say
+   * which build is live, so a green deploy can be told apart from a deploy that
+   * uploaded nothing.
+   */
+  CF_PAGES_COMMIT_SHA?: string;
+  CF_PAGES_BRANCH?: string;
   BUCKET: R2Bucket;
   JWT_SECRET: string;
   ADMIN_EMAIL: string;
