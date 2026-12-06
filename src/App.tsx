@@ -47,6 +47,10 @@ const isPublicSiteHash = (hash: string): boolean => {
  */
 const adminLocationFromHash = (hash: string): 'controller' | 'builder' | 'vault' | 'phantom' | 'site' => {
   if (hash.startsWith('#builder')) return 'builder';
+  // The console's own addresses. Anything else — including the bare root, which
+  // is the public website — is not a console.
+  if (hash.startsWith('#admin')) return 'controller';
+  if (hash.startsWith('#vault')) return 'vault';
   if (hash.startsWith('#class-groups/phantom')) return 'phantom';
   if (hash.startsWith('#phantom')) return 'phantom';
   if (isPublicSiteHash(hash)) return 'site';
@@ -330,6 +334,9 @@ function App() {
         setIsMemberVault(false);
         setClassGroupsView(null);
         setActiveTab('about');
+        // A seat card can be tapped from far down the roster. Without this the
+        // founder's page opens halfway down, below their own name.
+        scrollToTop();
         return;
       }
       // One place decides where Sampling is: every hash change re-resolves it,
@@ -569,18 +576,42 @@ function App() {
 
   // Home always returns to the first workspace a signed-in person sees after
   // login: Member Portal overview for members and Admin Core for administrators.
+  /**
+   * Open the administrator console, and give it an address.
+   *
+   * This is the difference between "the console is open" and "the website has
+   * gone". The console used to open with the hash CLEARED, so the address was
+   * the site root and reloading it landed in Admin Core — with the front page
+   * unreachable without knowing a hash. A console now always names itself in
+   * the URL, which also means Back returns to the console instead of the site.
+   */
+  const openConsole = (workspace: 'controller' | 'builder' | 'phantom' | 'vault' = 'controller') => {
+    setIsDashboard(false);
+    setIsMemberVault(false);
+    setIsCommunityWorkspace(false);
+    setConsoleWorkspace(workspace);
+    const hash = workspace === 'builder' ? '#builder'
+      : workspace === 'phantom' ? '#phantom'
+        : workspace === 'vault' ? '#vault'
+          : '#admin';
+    if (window.location.hash !== hash) {
+      // `replaceState` does NOT fire `hashchange`, so the app is not re-routed
+      // out of the console it was just told to open.
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${hash}`);
+    }
+    scrollToTop();
+  };
+
   const goToPostLoginHome = () => {
+    if (isAdmin) {
+      openConsole('controller');
+      return;
+    }
     setIsCommunityWorkspace(false);
     setIsMemberVault(false);
     setActiveTab('home');
-    if (isAdmin) {
-      setIsDashboard(false);
-      setConsoleWorkspace('controller');
-    } else if (user) {
-      setIsDashboard(true);
-    } else {
-      setIsDashboard(false);
-    }
+    if (user) setIsDashboard(true);
+    else setIsDashboard(false);
     clearAppHash();
     scrollToTop();
   };
@@ -744,10 +775,7 @@ function App() {
     // Nothing in the address to honour: administrators get their console, and
     // members get the portal they just asked for.
     if (isAdminUser(authenticatedUser)) {
-      setIsDashboard(false);
-      setIsMemberVault(false);
-      setIsCommunityWorkspace(false);
-      setConsoleWorkspace('controller');
+      openConsole('controller');
     } else {
       setIsDashboard(true);
       setIsMemberVault(false);

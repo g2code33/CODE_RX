@@ -36,6 +36,95 @@ const LINK_ICONS: Record<string, typeof Mail> = {
 
 const initials = (label: string) => label.replace(/[^A-Za-z]/g, '').slice(0, 2).toUpperCase() || 'CR';
 
+/**
+ * The three things a phone visitor actually does with a founding page: call,
+ * message, or open the seat in the Society's own group.
+ *
+ * They sit beside the name, above the biography, and every one of them is a
+ * real `tel:`/`mailto:`/WhatsApp link with a 44px target — no scrolling past a
+ * 2,000-character biography to find a way to make contact.
+ */
+const FounderQuickActions = ({ contact, seat }: { contact: FounderDetail['contact']; seat: string }) => {
+  const actions: { kind: string; label: string; href: string; icon: typeof Phone }[] = [];
+  const email = contact.find((entry) => entry.kind === 'email');
+  const phone = contact.find((entry) => entry.kind === 'phone');
+  const whatsapp = contact.find((entry) => entry.kind === 'whatsapp');
+
+  if (phone) actions.push({ kind: 'phone', label: 'Call', href: phone.href, icon: Phone });
+  if (whatsapp) actions.push({ kind: 'whatsapp', label: 'WhatsApp', href: whatsapp.href, icon: MessageCircle });
+  if (email) actions.push({ kind: 'email', label: 'Email', href: email.href, icon: Mail });
+
+  if (!actions.length) return null;
+
+  return (
+    <div className="mt-4 flex flex-wrap gap-2" data-founder-quick-actions={seat}>
+      {actions.map(({ kind, label, href, icon: Icon }) => (
+        <a
+          key={kind}
+          href={href}
+          {...(kind === 'whatsapp' ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+          data-founder-action={kind}
+          className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[#16a34a]/35 bg-[#15803d]/8 px-4 text-[0.72rem] font-black uppercase tracking-[0.12em] text-[#15803d] transition-colors hover:bg-[#15803d]/15"
+        >
+          <Icon className="h-4 w-4" /> {label}
+        </a>
+      ))}
+    </div>
+  );
+};
+
+/**
+ * The owner's one always-reachable control.
+ *
+ * The editor used to live at the very bottom of the right-hand column, which on
+ * a phone meant "Edit my page" and "Save my page" were below the biography and
+ * every card. A founder on a phone now has the action under their thumb the
+ * whole way down, and it says which thing it will do.
+ */
+const FounderOwnerBar = ({
+  editing, saving, uploading, dirty, onEdit, onSave, onCancel, error,
+}: {
+  editing: boolean;
+  saving: boolean;
+  uploading: boolean;
+  dirty: boolean;
+  onEdit: () => void;
+  onSave: () => void;
+  onCancel: () => void;
+  error: string;
+}) => (
+  <div
+    className="fixed inset-x-0 bottom-0 z-40 border-t border-[#16a34a]/25 bg-[#f8faf8]/95 px-5 pb-[max(0.7rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur lg:hidden"
+    data-founder-owner-bar
+  >
+    {error && <p className="mb-2 truncate text-[0.62rem] font-semibold text-[#b91c1c]">{error}</p>}
+    {editing ? (
+      <div className="flex gap-2">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="brand-button brand-button--ghost min-h-12 flex-1 justify-center"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={onSave}
+          disabled={saving || uploading}
+          className="brand-button min-h-12 flex-[2] justify-center disabled:opacity-60"
+        >
+          {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+          {saving ? 'Saving…' : dirty ? 'Save my page' : 'Saved'}
+        </button>
+      </div>
+    ) : (
+      <button type="button" onClick={onEdit} className="brand-button min-h-12 w-full justify-center">
+        <Camera className="h-4 w-4" /> Edit my page
+      </button>
+    )}
+  </div>
+);
+
 const emptyDraft: FounderDraft & { published?: boolean } = {
   headline: '', bio: '', focusAreas: [], achievements: [], photoUrl: '',
   email: '', phone: '', whatsapp: '',
@@ -204,37 +293,191 @@ export const FounderPage = ({ seat }: { seat: string }) => {
   }
 
   return (
-    <section className="brand-section min-h-[70vh] py-24 sm:py-32">
+    /* The nav is fixed, so the page starts underneath it. The hero spacing is
+       deliberately tighter on a phone: a seat holder's name, portrait and
+       remit all have to be on screen before anyone scrolls. */
+    <section className={`brand-section min-h-[70vh] pt-[6.25rem] sm:pt-32 ${canEdit ? 'pb-32 lg:pb-28' : 'pb-24 sm:pb-28'}`} data-founder-page={visible.seat}>
       <div className="mx-auto max-w-[1120px] px-5 sm:px-8">
-        <button type="button" onClick={back} className="mb-10 inline-flex items-center gap-2 text-[0.68rem] font-black uppercase tracking-[0.18em] text-[#15803d] hover:underline">
+        <button type="button" onClick={back} className="mb-4 inline-flex min-h-11 items-center gap-2 text-[0.68rem] font-black uppercase tracking-[0.18em] text-[#15803d] hover:underline sm:mb-6">
           <ArrowLeft className="h-4 w-4" /> All founding seats
         </button>
 
-        <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_360px]">
-          {/* --- the profile ------------------------------------------------ */}
-          <div>
-            <div className="flex flex-col gap-6 sm:flex-row sm:items-start">
-              <div className="relative h-28 w-28 shrink-0 overflow-hidden rounded-3xl border border-[#16a34a]/25 bg-[#15803d]/5">
-                {(editing ? draft.photoUrl : visible.photoUrl) ? (
-                  <img src={editing ? draft.photoUrl : (visible.photoUrl || '')} alt={visible.codename} loading="lazy" decoding="async" className="h-full w-full object-cover" />
-                ) : (
-                  <span className="grid h-full w-full place-items-center text-3xl font-black tracking-tight text-[#15803d]">{initials(visible.roleLabel)}</span>
-                )}
+        {/* On a phone the portrait and the name sit side by side, and the
+            owner's actions come before the biography rather than after it —
+            "edit my page" and "call me" must never be 2,000 pixels down. */}
+        <div className="flex items-start gap-4 sm:gap-6">
+          <div className="relative h-[5.5rem] w-[5.5rem] shrink-0 overflow-hidden rounded-2xl border border-[#16a34a]/25 bg-[#15803d]/5 sm:h-28 sm:w-28 sm:rounded-3xl">
+            {(editing ? draft.photoUrl : visible.photoUrl) ? (
+              <img src={editing ? draft.photoUrl : (visible.photoUrl || '')} alt={visible.codename} loading="lazy" decoding="async" className="h-full w-full object-cover" data-founder-portrait />
+            ) : (
+              <span className="grid h-full w-full place-items-center text-2xl font-black tracking-tight text-[#15803d] sm:text-3xl">{initials(visible.roleLabel)}</span>
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="brand-eyebrow mb-2 sm:mb-3"><ShieldCheck className="h-3.5 w-3.5" /> Founding seat</div>
+            <h1 className="brand-title text-[1.75rem] leading-[1.05] sm:text-5xl">{visible.roleLabel}</h1>
+            <p className="mt-2 text-[0.82rem] font-semibold leading-6 text-[#475569] sm:mt-3 sm:text-sm">{visible.remit}</p>
+            {visible.published === false && (
+              <p className="mt-3 inline-flex items-center gap-2 rounded-full border border-[#d97706]/40 bg-[#fef3c7] px-3 py-1 text-[0.62rem] font-black uppercase tracking-[0.16em] text-[#92400e]">
+                <Lock className="h-3 w-3" /> Only you can see this page
+              </p>
+            )}
+            {/* The whole point of the page: a phone caller taps here. */}
+            {!editing && <FounderQuickActions contact={visible.contact} seat={visible.seat} />}
+          </div>
+        </div>
+
+          {/* The story: headline, biography, focus, work. After the cards on a
+              phone; in the left column on a desktop. */}
+
+        <div className="mt-7 grid gap-5 lg:mt-10 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start lg:gap-8">
+          {/* --- what you came for: the owner's controls and the contact card.
+                `order-first` puts them under the name on a phone, and the grid
+                puts them back in the right-hand column on a desktop. --------- */}
+          <aside className="flex flex-col gap-4 lg:col-start-2 lg:row-start-1">
+            {/* Their own switch, in their own words: a founder decides when
+                their page goes in front of visitors. Nothing about it exposes
+                a detail they have not already marked public. */}
+            {editing && (
+              <div className="brand-card mb-4 border-[#16a34a]/40 p-6 sm:p-7">
+                <span className="text-[0.65rem] font-black uppercase tracking-[0.18em] text-[#15803d]">Who can see this page</span>
+                <label className="mt-4 flex cursor-pointer items-start gap-3">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draft.published)}
+                    onChange={(event) => patch('published', event.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 accent-[#15803d]"
+                  />
+                  <span>
+                    <span className="block text-sm font-black text-[#0f172a]">Show my page to visitors</span>
+                    <span className="mt-1 block text-[0.62rem] font-semibold leading-5 text-[#64748b]">
+                      On, this page and its link and QR work for everyone. Off, only you and PHANTOM can open it.
+                      Your contact details still follow their own Public switches below.
+                    </span>
+                  </span>
+                </label>
               </div>
-              <div className="min-w-0">
-                <div className="brand-eyebrow mb-3"><ShieldCheck className="h-3.5 w-3.5" /> Founding seat</div>
-                <h1 className="brand-title text-4xl sm:text-5xl">{visible.roleLabel}</h1>
-                <p className="mt-3 text-sm font-semibold leading-6 text-[#475569]">{visible.remit}</p>
-                {visible.published === false && (
-                  <p className="mt-4 inline-flex items-center gap-2 rounded-full border border-[#d97706]/40 bg-[#fef3c7] px-3 py-1 text-[0.62rem] font-black uppercase tracking-[0.16em] text-[#92400e]">
-                    <Lock className="h-3 w-3" /> Only you can see this page
+            )}
+
+            <div className="brand-card p-6 sm:p-7">
+              <span className="text-[0.65rem] font-black uppercase tracking-[0.18em] text-[#15803d]">Contact</span>
+              {editing ? (
+                <div className="mt-4 space-y-5">
+                  {([
+                    ['email', 'Email', 'email', 'name@example.com'],
+                    ['phone', 'Phone', 'phone', '+233 …'],
+                    ['whatsapp', 'WhatsApp', 'whatsapp', '+233 …'],
+                  ] as const).map(([key, label, flag, placeholder]) => (
+                    <div key={key}>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[0.62rem] font-black uppercase tracking-[0.16em] text-[#475569]">{label}</span>
+                        <label className="flex cursor-pointer items-center gap-2 text-[0.6rem] font-black uppercase tracking-[0.14em] text-[#15803d]">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(draft[flag as keyof FounderDraft])}
+                            onChange={(event) => patch(flag as keyof FounderDraft, event.target.checked)}
+                            className="h-3.5 w-3.5 accent-[#15803d]"
+                          />
+                          Public
+                        </label>
+                      </div>
+                      <input
+                        value={String(draft[key as keyof FounderDraft] || '')}
+                        onChange={(event) => patch(key as keyof FounderDraft, event.target.value)}
+                        placeholder={placeholder}
+                        inputMode={key === 'email' ? 'email' : 'tel'}
+                        className="brand-input mt-1.5 px-3 py-2 text-sm"
+                      />
+                    </div>
+                  ))}
+                  <p className="text-[0.62rem] font-semibold leading-5 text-[#64748b]">
+                    Unchecked means only you and PHANTOM ever see it. Nothing unmarked leaves the server.
+                  </p>
+                </div>
+              ) : visible.contact.length ? (
+                <ul className="mt-4 space-y-2">
+                  {visible.contact.map((entry) => {
+                    const Icon = LINK_ICONS[entry.kind] || Globe;
+                    return (
+                      <li key={`${entry.kind}-${entry.value}`}>
+                        <a
+                          href={entry.href}
+                          {...(entry.kind === 'email' || entry.kind === 'phone' ? {} : { target: '_blank', rel: 'noopener noreferrer' })}
+                          className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-[#0f172a] transition-colors hover:bg-[#15803d]/5"
+                        >
+                          <Icon className="h-4 w-4 shrink-0 text-[#15803d]" />
+                          <span className="min-w-0 flex-1 truncate">{entry.value}</span>
+                          <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[#94a3b8]" />
+                        </a>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p className="mt-4 text-sm leading-6 text-[#475569]">
+                  This leader has not published contact details. Use the Society’s main contact page to reach the founding seats.
+                </p>
+              )}
+            </div>
+
+            {/* The seat's own address, visible to everyone who lands here — a
+                visitor can scan or pass it on, and the founder can print it. */}
+            <div className="mt-4">
+              <FounderShare seat={visible.seat} label={visible.roleLabel} />
+            </div>
+
+            {editing && (
+              <div className="brand-card mt-4 p-6 sm:p-7">
+                <span className="text-[0.65rem] font-black uppercase tracking-[0.18em] text-[#15803d]">Links</span>
+                <p className="mt-1 text-[0.62rem] font-semibold leading-5 text-[#64748b]">
+                  WhatsApp, Facebook, Instagram — or “Other” to name your own.
+                </p>
+                <div className="mt-4">
+                  <FounderLinkEditor
+                    links={draft.links || []}
+                    onChange={(links) => patch('links', links)}
+                    tone="page"
+                  />
+                </div>
+              </div>
+            )}
+
+            {canEdit && (
+              <div className="mt-4 hidden lg:block">
+                {editing ? (
+                  <div className="space-y-3">
+                    {saveError && <p className="rounded-xl border border-[#b91c1c]/30 bg-[#fef2f2] px-3 py-2 text-xs font-semibold text-[#b91c1c]">{saveError}</p>}
+                    <button type="button" onClick={() => void save()} disabled={saving || uploading} className="brand-button w-full justify-center disabled:opacity-60">
+                      {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                      {saving ? 'Saving…' : 'Save my page'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setEditing(false); setSaveError(''); setDraft({ ...emptyDraft, ...(founder.draft || {}) }); }}
+                      className="brand-button brand-button--ghost w-full justify-center"
+                    >
+                      Cancel
+                    </button>
+                    {isDirty && <p className="text-center text-[0.62rem] font-semibold text-[#92400e]">Unsaved changes</p>}
+                  </div>
+                ) : (
+                  <button type="button" onClick={() => setEditing(true)} className="brand-button w-full justify-center">
+                    <Camera className="h-4 w-4" /> Edit my page
+                  </button>
+                )}
+                {savedAt && !editing && <p className="mt-2 text-center text-[0.62rem] font-semibold text-[#15803d]">Saved.</p>}
+                {founder.published === false && (
+                  <p className="mt-3 text-[0.62rem] font-semibold leading-5 text-[#64748b]">
+                    Only you can see this page right now. Switch on “Show my page to visitors” when you are ready.
                   </p>
                 )}
               </div>
-            </div>
+            )}
+          </aside>
 
+          <div className="lg:col-start-1 lg:row-start-1">
             {editing ? (
-              <div className="mt-10 space-y-6">
+              <div className="mt-8 space-y-6 sm:mt-10">
                 <label className="block">
                   <span className="text-[0.65rem] font-black uppercase tracking-[0.18em] text-[#15803d]">Headline</span>
                   <input
@@ -387,150 +630,21 @@ export const FounderPage = ({ seat }: { seat: string }) => {
               </div>
             )}
           </div>
-
-          {/* --- contact, exactly as the founder chose to publish ------------- */}
-          <aside>
-            {/* Their own switch, in their own words: a founder decides when
-                their page goes in front of visitors. Nothing about it exposes
-                a detail they have not already marked public. */}
-            {editing && (
-              <div className="brand-card mb-4 border-[#16a34a]/40 p-6 sm:p-7">
-                <span className="text-[0.65rem] font-black uppercase tracking-[0.18em] text-[#15803d]">Who can see this page</span>
-                <label className="mt-4 flex cursor-pointer items-start gap-3">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(draft.published)}
-                    onChange={(event) => patch('published', event.target.checked)}
-                    className="mt-0.5 h-4 w-4 shrink-0 accent-[#15803d]"
-                  />
-                  <span>
-                    <span className="block text-sm font-black text-[#0f172a]">Show my page to visitors</span>
-                    <span className="mt-1 block text-[0.62rem] font-semibold leading-5 text-[#64748b]">
-                      On, this page and its link and QR work for everyone. Off, only you and PHANTOM can open it.
-                      Your contact details still follow their own Public switches below.
-                    </span>
-                  </span>
-                </label>
-              </div>
-            )}
-
-            <div className="brand-card p-6 sm:p-7">
-              <span className="text-[0.65rem] font-black uppercase tracking-[0.18em] text-[#15803d]">Contact</span>
-              {editing ? (
-                <div className="mt-4 space-y-5">
-                  {([
-                    ['email', 'Email', 'email', 'name@example.com'],
-                    ['phone', 'Phone', 'phone', '+233 …'],
-                    ['whatsapp', 'WhatsApp', 'whatsapp', '+233 …'],
-                  ] as const).map(([key, label, flag, placeholder]) => (
-                    <div key={key}>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[0.62rem] font-black uppercase tracking-[0.16em] text-[#475569]">{label}</span>
-                        <label className="flex cursor-pointer items-center gap-2 text-[0.6rem] font-black uppercase tracking-[0.14em] text-[#15803d]">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(draft[flag as keyof FounderDraft])}
-                            onChange={(event) => patch(flag as keyof FounderDraft, event.target.checked)}
-                            className="h-3.5 w-3.5 accent-[#15803d]"
-                          />
-                          Public
-                        </label>
-                      </div>
-                      <input
-                        value={String(draft[key as keyof FounderDraft] || '')}
-                        onChange={(event) => patch(key as keyof FounderDraft, event.target.value)}
-                        placeholder={placeholder}
-                        inputMode={key === 'email' ? 'email' : 'tel'}
-                        className="brand-input mt-1.5 px-3 py-2 text-sm"
-                      />
-                    </div>
-                  ))}
-                  <p className="text-[0.62rem] font-semibold leading-5 text-[#64748b]">
-                    Unchecked means only you and PHANTOM ever see it. Nothing unmarked leaves the server.
-                  </p>
-                </div>
-              ) : visible.contact.length ? (
-                <ul className="mt-4 space-y-2">
-                  {visible.contact.map((entry) => {
-                    const Icon = LINK_ICONS[entry.kind] || Globe;
-                    return (
-                      <li key={`${entry.kind}-${entry.value}`}>
-                        <a
-                          href={entry.href}
-                          {...(entry.kind === 'email' || entry.kind === 'phone' ? {} : { target: '_blank', rel: 'noopener noreferrer' })}
-                          className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-[#0f172a] transition-colors hover:bg-[#15803d]/5"
-                        >
-                          <Icon className="h-4 w-4 shrink-0 text-[#15803d]" />
-                          <span className="min-w-0 flex-1 truncate">{entry.value}</span>
-                          <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[#94a3b8]" />
-                        </a>
-                      </li>
-                    );
-                  })}
-                </ul>
-              ) : (
-                <p className="mt-4 text-sm leading-6 text-[#475569]">
-                  This leader has not published contact details. Use the Society’s main contact page to reach the founding seats.
-                </p>
-              )}
-            </div>
-
-            {/* The seat's own address, visible to everyone who lands here — a
-                visitor can scan or pass it on, and the founder can print it. */}
-            <div className="mt-4">
-              <FounderShare seat={visible.seat} label={visible.roleLabel} />
-            </div>
-
-            {editing && (
-              <div className="brand-card mt-4 p-6 sm:p-7">
-                <span className="text-[0.65rem] font-black uppercase tracking-[0.18em] text-[#15803d]">Links</span>
-                <p className="mt-1 text-[0.62rem] font-semibold leading-5 text-[#64748b]">
-                  WhatsApp, Facebook, Instagram — or “Other” to name your own.
-                </p>
-                <div className="mt-4">
-                  <FounderLinkEditor
-                    links={draft.links || []}
-                    onChange={(links) => patch('links', links)}
-                    tone="page"
-                  />
-                </div>
-              </div>
-            )}
-
-            {canEdit && (
-              <div className="mt-4">
-                {editing ? (
-                  <div className="space-y-3">
-                    {saveError && <p className="rounded-xl border border-[#b91c1c]/30 bg-[#fef2f2] px-3 py-2 text-xs font-semibold text-[#b91c1c]">{saveError}</p>}
-                    <button type="button" onClick={() => void save()} disabled={saving || uploading} className="brand-button w-full justify-center disabled:opacity-60">
-                      {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-                      {saving ? 'Saving…' : 'Save my page'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => { setEditing(false); setSaveError(''); setDraft({ ...emptyDraft, ...(founder.draft || {}) }); }}
-                      className="brand-button brand-button--ghost w-full justify-center"
-                    >
-                      Cancel
-                    </button>
-                    {isDirty && <p className="text-center text-[0.62rem] font-semibold text-[#92400e]">Unsaved changes</p>}
-                  </div>
-                ) : (
-                  <button type="button" onClick={() => setEditing(true)} className="brand-button w-full justify-center">
-                    <Camera className="h-4 w-4" /> Edit my page
-                  </button>
-                )}
-                {savedAt && !editing && <p className="mt-2 text-center text-[0.62rem] font-semibold text-[#15803d]">Saved.</p>}
-                {founder.published === false && (
-                  <p className="mt-3 text-[0.62rem] font-semibold leading-5 text-[#64748b]">
-                    Only you can see this page right now. Switch on “Show my page to visitors” when you are ready.
-                  </p>
-                )}
-              </div>
-            )}
-          </aside>
         </div>
       </div>
+
+      {canEdit && (
+        <FounderOwnerBar
+          editing={editing}
+          saving={saving}
+          uploading={uploading}
+          dirty={isDirty}
+          error={saveError}
+          onEdit={() => { setEditing(true); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
+          onSave={() => void save()}
+          onCancel={() => { setEditing(false); setSaveError(''); setDraft({ ...emptyDraft, ...(founder.draft || {}) }); }}
+        />
+      )}
 
       {/* Chosen file in hand: the founder sets the crop before anything is
           uploaded, so the server never receives an uncropped original. */}

@@ -117,6 +117,42 @@ jobs:
           tail -5 /tmp/wrangler-dev.log || true
           exit $EXIT_CODE
 
+      # The founding-page journeys: the site root must stay the website even for
+      # a signed-in administrator (the console names itself in the address), and
+      # a founding page has to be usable on a phone — name, portrait and contact
+      # before the biography, an owner bar under the thumb.
+      - name: Founding pages (jsdom against wrangler pages dev)
+        run: |
+          printf 'JWT_SECRET=ci-secret\nADMIN_PASSWORD=DevPreviewPassword1\nADMIN_EMAIL=coderxsociety@gmail.com\n' > .dev.vars
+          npx --no-install wrangler pages dev dist --port 8795 --d1 DB --persist-to /tmp/wrangler-founders > /tmp/wrangler-founders.log 2>&1 &
+          WRANGLER_PID=$!
+          trap 'kill $WRANGLER_PID 2>/dev/null || true' EXIT
+          UP=false
+          for i in $(seq 1 60); do
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8795/api/health || true)
+            if [ "$CODE" = "200" ]; then UP=true; break; fi
+            sleep 2
+          done
+          if [ "$UP" != "true" ]; then
+            echo "::error::wrangler pages dev never became ready — last log lines:"
+            tail -40 /tmp/wrangler-founders.log || true
+            exit 1
+          fi
+          run_founders() {
+            NODE_PATH=/tmp/browser/node_modules CODE_RX_PREVIEW=http://127.0.0.1:8795 node scripts/founders-browser-check.mjs 2>&1 | tee /tmp/founders-journeys.log
+            return ${PIPESTATUS[0]}
+          }
+          if run_founders; then
+            exit 0
+          fi
+          echo "::warning::Founding-page journeys failed on the first attempt — printing diagnostics and retrying once."
+          grep -E '^FAIL' /tmp/founders-journeys.log | head -30 || true
+          tail -40 /tmp/wrangler-founders.log || true
+          sleep 15
+          EXIT_CODE=0
+          run_founders || EXIT_CODE=$?
+          exit $EXIT_CODE
+
       # The one report this workflow could not previously answer: "login is not
       # working". It drives the shipped bundle through a real sign-in (wrong
       # password, then the right one) and re-checks a public #leadership link
@@ -212,7 +248,7 @@ jobs:
               DEPLOYED=$(echo "$BODY" | python3 -c "import sys,json; print(json.load(sys.stdin).get('deployedBuild',''))" 2>/dev/null || echo '')
               if [ "$HEALTHY" = "yes" ]; then
                 case "$DEPLOYED" in
-                  2026-11-17-card-link*|*card-link*)
+                  2026-11-17-home-phone*|*home-phone*)
                     echo "PRODUCTION OK: healthy and serving bundle '$DEPLOYED'."
                     exit 0 ;;
                   *)

@@ -368,6 +368,116 @@ const boot = async (address, { memberToken = null, memberUser = null } = {}) => 
 }
 
 // ---------------------------------------------------------------------------
+// 3a. The site root is the public website — for a signed-in administrator too.
+// The report: opening https://coderxsociety.pages.dev/ showed ADMIN CORE. The
+// console used to open with the hash CLEARED, so the console's address WAS the
+// root and a reload could only land back in it. The console now names itself.
+// ---------------------------------------------------------------------------
+{
+  const phantomPage = async (address) => boot(address, {
+    memberToken: phantomToken,
+    memberUser: { name: 'PHANTOM', email: 'coderxsociety@gmail.com' },
+  });
+
+  // The same for the door in the navbar: opening it must not erase the address.
+  {
+    const page = await phantomPage('#home');
+    await page.waitFor(/Join|Society|Pharmacy/i, 20_000);
+    const door = page.window.document.querySelector('[data-testid="nav-console-door"]');
+    check('an administrator has the console door on the website', Boolean(door));
+    if (door) {
+      door.dispatchEvent(new page.window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+      check('the console door opens the console', await page.waitFor(/ADMIN CORE|Dashboard Overview/i, 20_000), page.body().slice(0, 160));
+      check('the console door gives the console an address, not the root', page.window.location.hash !== '', `hash=${page.window.location.hash}`);
+      check('the console has a hash of its own', ['#admin', '#builder', '#phantom', '#vault'].includes(page.window.location.hash), page.window.location.hash);
+    }
+  }
+
+  // The bare root, no hash at all.
+  {
+    const page = await phantomPage('');
+    const home = await page.waitFor(/Join|Society|Pharmacy/i, 20_000);
+    check('a signed-in administrator opening the bare root sees the website', home, page.body().slice(0, 160));
+    check('the bare root is not the console', !/ADMIN CORE|Dashboard Overview/i.test(page.body()), page.body().slice(0, 160));
+    check('the bare root still shows the site navigation', Boolean(page.window.document.querySelector('a[href="#leadership"], a[href="#about"]')));
+    check('the bare root has no console address', page.window.location.hash === '', page.window.location.hash);
+  }
+
+  // A console that is open must say so, and that is what makes a reload safe.
+  {
+    const page = await phantomPage('#admin');
+    check('the console opens from its own address', await page.waitFor(/ADMIN CORE|Dashboard Overview/i, 20_000), page.body().slice(0, 160));
+    check('#admin is the console address, and stays it', page.window.location.hash === '#admin', page.window.location.hash);
+  }
+
+}
+
+// ---------------------------------------------------------------------------
+// 3c. A founding page on a phone.
+// The report: "opening a founding page on phone is very very poor". The page
+// has to be usable at 390px: no sideways scroll, the name and portrait above
+// the fold, a way to make contact before the biography, and — for the seat
+// holder — their own actions always within reach.
+// ---------------------------------------------------------------------------
+{
+  const seat = 'quantum';
+  const visitor = await boot(`#founders/${seat}`, {});
+  await visitor.waitForElement(() => visitor.window.document.querySelector('[data-founder-page]'));
+  const doc = visitor.window.document;
+  const pageSection = doc.querySelector('[data-founder-page]');
+
+  check('a founding page renders for a visitor on a phone', Boolean(pageSection), seat);
+  check('the seat name is the page title', /quantum/i.test(doc.querySelector('h1')?.textContent || ''),
+    doc.querySelector('h1')?.textContent);
+  check('the portrait sits beside the name, not above it',
+    /flex items-start/.test(pageSection.querySelector('.flex.items-start')?.className || ''));
+  check('the page starts below the fixed navigation',
+    /pt-\[6\.25rem\]/.test(pageSection.className), pageSection.className.slice(0, 90));
+
+  // Nothing may force the page wider than the phone it is on.
+  const tooWide = [...pageSection.querySelectorAll('*')].filter((el) => {
+    const m = /\bw-\[(\d+)(px)?\]/.exec(el.className || '');
+    return m && Number(m[1]) > 320 && !/max-w-/.test(el.className || '');
+  });
+  check('no fixed width can scroll a phone sideways', tooWide.length === 0,
+    tooWide.map((el) => el.className).join(' | ').slice(0, 120));
+
+  // Contact must come before the story, not 2,000 characters after it.
+  const aside = doc.querySelector('aside');
+  const story = pageSection.querySelector('[class*="col-start-1"]');
+  check('the contact card is in the DOM before the biography',
+    Boolean(aside && story) && Boolean(aside.compareDocumentPosition(story) & 4));
+  check('the contact card keeps its own column on a desktop',
+    /lg:col-start-2/.test(aside?.className || ''), aside?.className);
+  check('the biography takes the left column on a desktop',
+    /lg:col-start-1/.test(story?.className || ''), story?.className);
+
+  check('a visitor gets no owner bar', !doc.querySelector('[data-founder-owner-bar]'));
+  check('a visitor gets no editor', !/Edit my page/.test(visitor.body()));
+  visitor.window.close();
+
+  // The seat holder on the same phone-sized page.
+  const owner = await boot(`#founders/${seat}`, {
+    memberToken: phantomToken,
+    memberUser: { name: 'PHANTOM', email: 'coderxsociety@gmail.com' },
+  });
+  await owner.waitForElement(() => owner.window.document.querySelector('[data-founder-page]'), 20_000);
+  const ownerDoc = owner.window.document;
+  const bar = ownerDoc.querySelector('[data-founder-owner-bar]');
+  check('the seat holder gets an always-reachable owner bar', Boolean(bar));
+  check('the owner bar is the edit action', /Edit my page/.test(bar?.textContent || ''));
+  check('the owner bar is phone-only', /lg:hidden/.test(bar?.className || ''), bar?.className.slice(0, 70));
+  check('the owner bar is pinned to the bottom edge', /\bbottom-0\b/.test(bar?.className || ''));
+  check('the owner button is a 44px tap target', /min-h-12/.test(bar?.innerHTML || ''));
+  bar?.querySelector('button')?.click();
+  check('the owner bar opens the editor', await owner.waitFor(/Headline/i, 10_000), owner.body().slice(0, 120));
+  check('the editor offers a save action in the bar', /Save my page|Saved/.test(ownerDoc.querySelector('[data-founder-owner-bar]')?.textContent || ''));
+  check('the desktop copy of the buttons stays out of the phone view',
+    /hidden lg:block/.test(ownerDoc.querySelector('aside [class*="hidden lg:block"]')?.className || ''));
+  owner.window.close();
+}
+
+// ---------------------------------------------------------------------------
 // 3b. The card's own link leaves FOR the leadership page.
 // The report: "Or reach a founding leader directly" on the Connect Card led
 // back to Home. The card is pushed onto the history stack, and its click
