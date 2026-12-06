@@ -31,6 +31,14 @@ interface Check {
   ms?: number;
 }
 
+interface SelfTest {
+  healthy: boolean;
+  checks: Check[];
+  build: string;
+  deployedBuild: string;
+  sha: string;
+}
+
 /**
  * Which build is actually live.
  *
@@ -58,7 +66,7 @@ const timed = async (name: string, run: () => Promise<string>): Promise<Check> =
 };
 
 /** Everything the visitor's first page needs, in the order it needs it. */
-const runSelfTest = async (env: Env) => {
+const runSelfTest = async (env: Env): Promise<SelfTest> => {
   const checks: Check[] = [];
 
   // 1. The binding itself. Without this nothing else can be true.
@@ -170,19 +178,37 @@ const runSelfTest = async (env: Env) => {
     return `${total} tables and indexes`;
   }));
 
+  // Which bundle is actually deployed. Read from the deployed HTML itself,
+  // through the static-asset binding, so it needs no browser and no cache to be
+  // warm: it is the answer to "did the upload land?", which a green deploy step
+  // does not actually give.
+  let deployedBuild = '';
+  try {
+    const asset = await env.ASSETS?.fetch(new URL('/index.html', 'https://assets.local'));
+    const text = asset && asset.ok ? await asset.text() : '';
+    deployedBuild = /data-build="([^"]+)"/.exec(text)?.[1] || '';
+  } catch (error) {
+    console.error('[code-rx] could not read the deployed bundle marker:', (error as any)?.message || error);
+  }
+  if (deployedBuild) lastServedBuild = deployedBuild;
+
   const healthy = checks.every((check) => check.ok);
-  return { healthy, checks, build: lastServedBuild, sha: String(env.CF_PAGES_COMMIT_SHA || '').slice(0, 40) };
+  return {
+    healthy,
+    checks,
+    build: lastServedBuild,
+    deployedBuild,
+    sha: String(env.CF_PAGES_COMMIT_SHA || '').slice(0, 40),
+  };
 };
 
-const describe = (
-  base: string,
-  result: { healthy: boolean; checks: Check[]; build?: string; sha?: string },
-) => {
+const describe = (base: string, result: SelfTest) => {
   const lines = result.checks.map((check) =>
     `${check.ok ? 'OK  ' : 'FAIL'} ${check.name}: ${check.detail}${check.ms !== undefined ? ` (${check.ms}ms)` : ''}`);
   return [
     `${result.healthy ? 'CODE Rx API is healthy' : 'CODE Rx API is NOT healthy'} — ${base}`,
-    `LIVE BUILD: ${result.build || 'unknown'}${result.sha ? ` (deploy ${result.sha})` : ''}`,
+    `DEPLOYED BUNDLE: ${result.deployedBuild || 'not readable'}${result.sha ? ` (deploy ${result.sha})` : ''}`,
+    `LIVE BUILD SEEN BY A BROWSER: ${result.build || 'unknown'}`,
     ...lines,
   ].join('\n');
 };
@@ -223,6 +249,7 @@ export const registerDiagnosticRoutes = (app: Hono<{ Bindings: Env }>) => {
       report,
       checks: result.checks,
       build: result.build,
+      deployedBuild: result.deployedBuild,
       sha: result.sha,
       fired: Boolean(!result.healthy && webhook),
     }, result.healthy ? 200 : 503);
