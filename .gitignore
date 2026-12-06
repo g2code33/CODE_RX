@@ -47,3 +47,6 @@ build
 
 # esbuild bundles produced by the test suites
 .cgm-cache
+
+# Local workspace export — never part of the site.
+google_drive/
