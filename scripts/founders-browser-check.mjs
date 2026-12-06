@@ -368,6 +368,62 @@ const boot = async (address, { memberToken = null, memberUser = null } = {}) => 
 }
 
 // ---------------------------------------------------------------------------
+// 3b. The card's own link leaves FOR the leadership page.
+// The report: "Or reach a founding leader directly" on the Connect Card led
+// back to Home. The card is pushed onto the history stack, and its click
+// handler called history.back(), which threw the destination away.
+// ---------------------------------------------------------------------------
+{
+  const openCard = async (page) => {
+    const opener = await page.waitForElement(() => page.byText('button', 'Open the Connect Card'));
+    if (!opener) return false;
+    opener.click();
+    return page.waitFor(/Scan to connect/);
+  };
+
+  // As a visitor.
+  {
+    const page = await boot('#home', {});
+    check('a visitor can open the Connect Card', await openCard(page));
+    const link = page.window.document.querySelector('[data-testid="connect-card-leadership"]');
+    check('the card offers the founding-leader link', Boolean(link));
+    check('the link still points at #leadership', link && link.getAttribute('href') === '#leadership');
+    if (link) {
+      link.dispatchEvent(new page.window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+      await page.wait(600);
+      check('the card closes when that link is used', !/Scan to connect/.test(page.body()));
+      check('the address is #leadership, not #home', page.window.location.hash === '#leadership', page.window.location.hash);
+      check('the leadership page is what appears',
+        await page.waitFor(/FOUNDING SEAT|Six seats/i, 20000), page.body().slice(0, 200));
+      const seats = page.window.document.querySelectorAll('a[href^="#founders/"]');
+      check('all six seats are reachable from the card link', seats.length === 6, `${seats.length} links`);
+    }
+  }
+
+  // As a signed-in administrator — the case in the report, where the console
+  // was also in play.
+  {
+    const page = await boot('#home', {
+      memberToken: phantomToken,
+      memberUser: { name: 'PHANTOM', email: 'coderxsociety@gmail.com' },
+    });
+    check('PHANTOM can open the Connect Card', await openCard(page));
+    const link = page.window.document.querySelector('[data-testid="connect-card-leadership"]');
+    if (link) {
+      link.dispatchEvent(new page.window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+      await page.wait(600);
+      check('signed in, the card link still reaches #leadership',
+        page.window.location.hash === '#leadership', page.window.location.hash);
+      check('signed in, the leadership page appears rather than the console',
+        await page.waitFor(/FOUNDING SEAT|Six seats/i, 20000) && !/PHANTOM CONTROL/i.test(page.body()),
+        page.body().slice(0, 200));
+      const seats = page.window.document.querySelectorAll('a[href^="#founders/"]');
+      check('signed in, all six seats are there', seats.length === 6, `${seats.length} links`);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 4. A founder edits their own page; a visitor sees it.
 // ---------------------------------------------------------------------------
 const founderEmail = `browser-check-founder-${stamp}@example.com`;
