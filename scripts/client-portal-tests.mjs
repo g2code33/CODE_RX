@@ -790,9 +790,13 @@ const main = async () => {
   // multi-team number-drawing game, additive and prefixed `sampling_`.
   // 2026-11-17 adds `founder_profiles`: the six founding seats' public pages,
   // one row per seat, private and public fields side by side.
+  // 2026-11-17 adds diagnostic_heartbeats: the throwaway table the API
+  // self-test writes to, so "can this database be written to?" is answered by a
+  // fact rather than an inference. It holds no data of anyone's.
   check('the 63 pre-existing tables are untouched and the later modules were added',
-    allTables.length === 63 + 11 + 3 + 55 + 4 + 1,
-    `${allTables.length} user tables (63 base + 11 client + 3 inbox + 55 CGM + 4 sampling + 1 founders)`);
+    allTables.length === 63 + 11 + 3 + 55 + 4 + 1 + 1,
+    `${allTables.length} user tables (63 base + 11 client + 3 inbox + 55 CGM + 4 sampling + 1 founders + 1 diagnostics)`);
+  check('the self-test has a table of its own to write to', allTables.includes('diagnostic_heartbeats'));
   check('the signature table hangs off the document, the client and the project',
     db.query('PRAGMA foreign_key_list(client_document_signatures)').length === 3);
   check('the message table hangs off the client, the project and (optionally) the document',
