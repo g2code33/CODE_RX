@@ -1992,7 +1992,10 @@ check('the service worker can draw a real system notification and open it on tap
   && /self\.addEventListener\('notificationclick'/.test(serviceWorker)
   && /clients\.openWindow/.test(serviceWorker)
   && /link\.startsWith\('#'\)/.test(serviceWorker) // only in-app destinations
-  && /code-rx-v9/.test(serviceWorker));
+  // The cache name carries a version that is bumped on every release, so this
+  // asserts the SHAPE, not one release's number: pinning 'code-rx-v9' here made
+  // a correct cache bump look like a broken service worker.
+  && /CACHE = 'code-rx-v\d+'/.test(serviceWorker));
 check('permission is asked on a press, never on load, and a denial is explained instead of hidden',
   /requestNotificationPermission/.test(notifyLib) && /cgm-notify-enable/.test(pwaCards)
   && /permission === 'denied'/.test(pwaCards) && /padlock by the address/.test(pwaCards));

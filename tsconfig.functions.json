@@ -1,0 +1,14 @@
+{
+  // The API in `functions/` runs on the deployed worker, and it was NOT part of
+  // the type check: `tsconfig.json` includes only `src` and `vite.config.ts`.
+  // So a type error in the live API — a wrong shape, a missing import, a
+  // property that does not exist — could be deployed and take the whole site's
+  // API down while CI stayed green. This config checks it.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["node", "@cloudflare/workers-types"],
+    "noUnusedLocals": false,
+    "noUnusedParameters": false
+  },
+  "include": ["functions"]
+}
