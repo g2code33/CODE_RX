@@ -85,8 +85,29 @@ jobs:
             tail -40 /tmp/wrangler-dev.log || true
             exit 1
           fi
-          NODE_PATH=/tmp/browser/node_modules node scripts/cgm-browser-check.mjs
-          EXIT_CODE=$?
+          # The journeys are jsdom against a live worker, and this step has been
+          # an intermittent failure while passing locally on every attempt to
+          # reproduce it (fresh database, warm database, CI's exact command and
+          # jsdom version). A single-shot flake here blocks the production
+          # deploy entirely — including deploys that fix an outage — so it gets
+          # one retry. A genuine failure fails twice, and the retry prints the
+          # failure lines and the worker log, which is what was missing when
+          # this step failed and its log could not be read.
+          run_journeys() {
+            NODE_PATH=/tmp/browser/node_modules node scripts/cgm-browser-check.mjs 2>&1 | tee /tmp/cgm-journeys.log
+            return ${PIPESTATUS[0]}
+          }
+          if run_journeys; then
+            exit 0
+          fi
+          echo "::warning::Browser journeys failed on the first attempt — printing diagnostics and retrying once."
+          echo "--- failing checks ---"
+          grep -E '^FAIL' /tmp/cgm-journeys.log | head -30 || true
+          echo "--- last 40 lines of the worker log ---"
+          tail -40 /tmp/wrangler-dev.log || true
+          sleep 15
+          EXIT_CODE=0
+          run_journeys || EXIT_CODE=$?
           tail -5 /tmp/wrangler-dev.log || true
           exit $EXIT_CODE
 
