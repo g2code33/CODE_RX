@@ -149,6 +149,15 @@ CREATE TABLE IF NOT EXISTS founder_profiles (
 
 CREATE INDEX IF NOT EXISTS idx_founder_profiles_order ON founder_profiles(display_order, seat);
 
+-- A single throwaway table for the API self-test (/api/diagnostics). It exists
+-- so "can this database be written to?" can be answered without touching a real
+-- record, and so the answer is a fact rather than an inference.
+CREATE TABLE IF NOT EXISTS diagnostic_heartbeats (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  note TEXT,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS member_activations (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   member_profile_id INTEGER NOT NULL,
@@ -1489,7 +1498,18 @@ const normalizePublishedBrandLogos = async (db: D1Database) => {
   await db.prepare('UPDATE site_content SET data = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1').bind(JSON.stringify(content)).run();
 };
 
-const runSafeMigrations = async (db: D1Database) => {
+/**
+ * Applies every additive migration that is still missing.
+ *
+ * Returns the migrations the live database REFUSED. That return value is the
+ * whole point: an ALTER that is reported and skipped used to be followed by the
+ * schema-version stamp anyway, and the stamp is what stops every later boot
+ * from retrying. A database could therefore be frozen half-migrated forever —
+ * with `members.phone_login_key` absent, and S3 of them — while every page that
+ * only reads still answered perfectly. Sign-in then fails with
+ * "no such column: m.phone_login_key" and no deploy ever repairs it.
+ */
+const runSafeMigrations = async (db: D1Database): Promise<string[]> => {
   const tables = [...new Set(SAFE_MIGRATIONS.map((migration) => migration.table))];
   // Asked one at a time: the batch form was the first thing to throw when a
   // live database refused any part of it, and that threw before a single
@@ -1509,7 +1529,8 @@ const runSafeMigrations = async (db: D1Database) => {
   // An additive ALTER the live database will not take is reported and skipped —
   // never fatal. This used to run as one strict batch, so a single refused ALTER
   // threw out of the whole boot and every /api/* route answered 500.
-  if (missing.length) await runSchemaStatements(db, missing.map((migration) => db.prepare(migration.sql)), 'safe migrations');
+  if (!missing.length) return [];
+  return runSchemaStatements(db, missing.map((migration) => db.prepare(migration.sql)), 'safe migrations');
 };
 
 
@@ -1952,7 +1973,23 @@ export async function ensureSchema(env: Env): Promise<void> {
       // Every step from here to the version stamp is part of "make this
       // database current". One of them failing must not strand the others —
       // the stamp is only written at the end, so a retry re-runs them safely.
-      await runSafeMigrations(db);
+      const refusedMigrations = await runSafeMigrations(db);
+      // A migration the database refused once is retried immediately, one
+      // column at a time, before it is ever reported. Most refusals are
+      // transient (a statement racing another isolate's ALTER, a busy table),
+      // and a second attempt costs one round trip. Only a column that is
+      // STILL missing afterwards counts as not applied.
+      if (refusedMigrations.length) {
+        for (const migration of SAFE_MIGRATIONS) {
+          try {
+            const info = await db.prepare(`PRAGMA table_info(${migration.table})`).all<{ name?: string }>();
+            if ((info.results || []).some((row) => row.name === migration.column)) continue;
+            await db.prepare(migration.sql).run();
+          } catch (error: any) {
+            console.error(`[code-rx] migration still refused: ${migration.table}.${migration.column}:`, error?.message || error);
+          }
+        }
+      }
       await normalizeDocumentArchiveState(db);
       await backfillDocumentCodes(db);
       await runSchemaStatements(db, indexStatements.map((statement) => db.prepare(statement)), 'indexes');
@@ -1973,11 +2010,31 @@ export async function ensureSchema(env: Env): Promise<void> {
       await ensurePhantom(env);
       await normalizeCustomFoundingAvailability(db);
       await normalizeDirectFoundingAssignments(db);
-      await db.prepare(
-        `INSERT INTO system_settings (setting_key, setting_value, updated_at)
+      // The stamp means "this database is current" — so it is only written when
+      // that is true. A column still missing after the retry above is a
+      // half-applied schema, and stamping it would stop every future boot from
+      // retrying and freeze the database in exactly that state. Leaving the old
+      // stamp costs one re-run on the next boot (every step is idempotent);
+      // writing it over a missing column costs whatever route reads that column
+      // — sign-in, for `members.phone_login_key` — permanently.
+      const stillMissing: string[] = [];
+      for (const migration of SAFE_MIGRATIONS) {
+        try {
+          const info = await db.prepare(`PRAGMA table_info(${migration.table})`).all<{ name?: string }>();
+          if (!(info.results || []).some((row) => row.name === migration.column)) {
+            stillMissing.push(`${migration.table}.${migration.column}`);
+          }
+        } catch { /* a table that cannot be inspected is not evidence of a gap */ }
+      }
+      if (stillMissing.length) {
+        console.error(`[code-rx] schema NOT stamped — ${stillMissing.length} column(s) still missing:`, stillMissing.slice(0, 12));
+      } else {
+        await db.prepare(
+          `INSERT INTO system_settings (setting_key, setting_value, updated_at)
          VALUES ('vault_schema_version', ?, CURRENT_TIMESTAMP)
          ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = CURRENT_TIMESTAMP`
-      ).bind(VAULT_SCHEMA_VERSION).run();
+        ).bind(VAULT_SCHEMA_VERSION).run();
+      }
     }
     // The six founding seats sit outside the version gate: a seat that is
     // added later must appear on the next boot without forcing a full
@@ -2000,3 +2057,45 @@ export async function ensureSchema(env: Env): Promise<void> {
     delete g.__codeRxSchemaReadyPromise;
   }
 }
+
+/**
+ * Columns that a released build could have left missing on a live database.
+ *
+ * This is the repair for a specific, already-shipped defect: the schema step
+ * reported a refused ALTER and then wrote the "database is current" stamp
+ * anyway, so every later boot skipped the migration it had just failed. A
+ * database in that state never repairs itself, no matter how many deploys
+ * follow. The columns below are the ones that matter to getting IN — they are
+ * on the sign-in path (`members.phone_login_key` is read by the login JOIN
+ * itself, `member_profiles.codename_path` by the actor lookup right after it),
+ * so a database frozen without them accepts nobody's password while every
+ * public page still renders. That is precisely the report this repairs.
+ *
+ * It is deliberately not gated on VAULT_SCHEMA_VERSION: the whole failure was
+ * a version stamp that lied, so trusting the stamp here would repeat it. Each
+ * entry is checked on its own and only missing ones are applied, so a healthy
+ * database pays two PRAGMA reads and nothing else.
+ */
+const LOGIN_CRITICAL_COLUMNS = [
+  { table: 'members', column: 'phone_login_key', sql: 'ALTER TABLE members ADD COLUMN phone_login_key TEXT' },
+  { table: 'member_profiles', column: 'codename_path', sql: "ALTER TABLE member_profiles ADD COLUMN codename_path TEXT NOT NULL DEFAULT 'member'" },
+] as const;
+
+export const ensureLoginSchema = async (db: D1Database): Promise<{ repaired: string[]; missing: string[] }> => {
+  const repaired: string[] = [];
+  const missing: string[] = [];
+  for (const column of LOGIN_CRITICAL_COLUMNS) {
+    try {
+      const info = await db.prepare(`PRAGMA table_info(${column.table})`).all<{ name?: string }>();
+      const present = (info.results || []).some((row) => row.name === column.column);
+      if (present) continue;
+      await db.prepare(column.sql).run();
+      repaired.push(`${column.table}.${column.column}`);
+      console.error(`[code-rx] sign-in schema repaired: added ${column.table}.${column.column}`);
+    } catch (error: any) {
+      missing.push(`${column.table}.${column.column}`);
+      console.error(`[code-rx] sign-in schema could not be repaired: ${column.table}.${column.column}:`, error?.message || error);
+    }
+  }
+  return { repaired, missing };
+};

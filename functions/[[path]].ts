@@ -5,7 +5,7 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import type { Env } from './env';
-import { ensureSchema, normalizeBrandLogosInContent } from './lib/schema';
+import { ensureLoginSchema, ensureSchema, normalizeBrandLogosInContent } from './lib/schema';
 import { bearerToken, hashPassword, verifyPassword, verifyToken, signToken, requireAuth, JwtPayload } from './lib/auth';
 import {
   actorFromContext, allocateDocumentCode, allocateMemberCode, audit, getActor, hasVaultPermission,
@@ -34,6 +34,7 @@ import {
 import { registerClientRoutes } from './client-routes';
 import { registerClassGroupRoutes } from './class-group-routes';
 import { registerFounderRoutes } from './founder-routes';
+import { registerDiagnosticRoutes } from './diagnostic-routes';
 import { moveToRecycleBin } from './lib/recycle';
 import { CLIENT_ARTIFACT_PREFIX } from './lib/client-document-delivery';
 import {
@@ -1182,6 +1183,9 @@ registerClientRoutes(app);
 // Class & Group Management module (additive).
 registerClassGroupRoutes(app);
 registerFounderRoutes(app);
+// The self-test. Registered before everything else so it answers even when the
+// rest of the API is unwell — that is the whole point of it.
+registerDiagnosticRoutes(app);
 
 // ---------- Health ----------
 app.get('/api/health', (c) => {
@@ -1210,7 +1214,18 @@ app.post('/api/auth/login', async (c) => {
     const email = cleanEmail(identifier);
     const phoneKey = phoneLoginKey(identifier);
     const codename = normalizeCodename(identifier);
-    const users = await dbRows<any>(c.env.DB.prepare(
+    // The two queries below read columns added by migrations:
+    // `members.phone_login_key` (in this JOIN) and `member_profiles.codename_path`
+    // (in the actor lookup after the password). A live database whose migration
+    // was reported-and-skipped — the schema step used to stamp the version
+    // anyway — answers "no such column" here and nowhere else, so every public
+    // page still rendered while NOBODY could sign in, permanently.
+    //
+    // So the sign-in path asks for the columns before it depends on them: the
+    // first "no such column" applies whatever is missing and retries once. A
+    // healthy database pays one PRAGMA-driven check and two ALTER-shaped
+    // statements that are skipped by inspection.
+    const signInUser = async () => dbRows<any>(c.env.DB.prepare(
       `SELECT DISTINCT u.*
        FROM users u
        LEFT JOIN member_profiles mp ON mp.user_id = u.id
@@ -1219,6 +1234,22 @@ app.post('/api/auth/login', async (c) => {
        WHERE u.email = ? OR m.phone_login_key = ? OR code.normalized_name = ?
        LIMIT 3`
     ).bind(email || '__no_email_match__', phoneKey || '__no_phone_match__', codename));
+
+    let users: any[];
+    let repairNote = '';
+    try {
+      await ensureLoginSchema(c.env.DB);
+      users = await signInUser();
+    } catch (error: any) {
+      // Only a missing column is worth repairing; anything else is a real
+      // failure and keeps its own message.
+      if (!/no such column/i.test(String(error?.message || error))) throw error;
+      const repair = await ensureLoginSchema(c.env.DB);
+      console.error(`[code-rx] login repaired the schema mid-sign-in: ${repair.repaired.join(', ') || 'nothing to repair'}`);
+      repairNote = repair.repaired.join(', ');
+      if (!repair.repaired.length) throw error;
+      users = await signInUser();
+    }
     // A legacy duplicated phone number must not become an account-selection
     // side channel. PHANTOM can correct duplicate phone data; login stays
     // safely generic until then.
@@ -1232,7 +1263,8 @@ app.post('/api/auth/login', async (c) => {
       return c.json({ success: false, error: 'Invalid email, phone number, Code Name, or password.' }, 401);
     }
 
-    const actor = await getActor(c.env.DB, Number(user.id));
+    let actor = await getActor(c.env.DB, Number(user.id));
+    if (!actor && repairNote) actor = await getActor(c.env.DB, Number(user.id));
     if (!actor) return c.json({ success: false, error: 'Account profile could not be loaded' }, 403);
     if (actor.memberStatus === 'locked') {
       return c.json({ success: false, error: 'This member account is locked. Please contact PHANTOM.' }, 403);
@@ -1259,9 +1291,18 @@ app.post('/api/auth/login', async (c) => {
       token,
       user: publicActor(actor),
     });
-  } catch (e) {
-    console.error('[code-rx] login error:', e);
-    return c.json({ success: false, error: 'Login failed. Please try again.' }, 500);
+  } catch (e: any) {
+    // Logged with the message inline: a Cloudflare log tail is often all there
+    // is to go on, and an opaque "Error" object cost a full investigation into
+    // what turned out to be a missing column. The visitor still gets no detail.
+    console.error(`[code-rx] login error: ${String(e?.message || e)}`, e);
+    const missingColumn = /no such column/i.test(String(e?.message || e));
+    return c.json({
+      success: false,
+      error: missingColumn
+        ? 'Sign-in is being repaired. Please try again in a moment.'
+        : 'Login failed. Please try again.',
+    }, 500);
   }
 });
 

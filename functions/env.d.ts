@@ -20,6 +20,13 @@ export interface Env {
    */
   CGM_INVITATION_KEYS?: string;
   TELEGRAM_LINK: string;
+  /**
+   * Optional. A webhook URL (Slack/Discord/Telegram-bot style: it receives
+   * `{text}`) that receives the boot self-test's finding whenever it is not
+   * healthy. With this set, a broken production database reports itself by
+   * itself instead of waiting for someone to read a log they cannot open.
+   */
+  DIAGNOSTICS_WEBHOOK_URL?: string;
   /** Optional Community Telegram Bot secret; configure only in Cloudflare. */
   TELEGRAM_BOT_TOKEN?: string;
   /** Public bot username, used only to form an optional deep link. */

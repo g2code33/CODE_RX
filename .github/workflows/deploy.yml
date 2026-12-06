@@ -42,6 +42,12 @@ jobs:
       - name: Schema boot resilience
         run: node scripts/schema-resilience-tests.mjs
 
+      # A refused additive ALTER must never be stamped as "database is current":
+      # that froze a live database half-migrated, which silently broke sign-in
+      # while every public page still rendered.
+      - name: Sign-in schema repair
+        run: node scripts/login-schema-repair-tests.mjs
+
       - name: Founding leaders tests (real worker + SQLite)
         run: node scripts/ci-run.mjs "npm run test:founders"
 
@@ -111,6 +117,29 @@ jobs:
           tail -5 /tmp/wrangler-dev.log || true
           exit $EXIT_CODE
 
+      # The one report this workflow could not previously answer: "login is not
+      # working". It drives the shipped bundle through a real sign-in (wrong
+      # password, then the right one) and re-checks a public #leadership link
+      # while signed in, using the same jsdom install as the step above.
+      - name: Sign-in journey (jsdom against wrangler pages dev)
+        run: |
+          printf 'JWT_SECRET=ci-secret\nADMIN_PASSWORD=DevPreviewPassword1\nADMIN_EMAIL=coderxsociety@gmail.com\n' > .dev.vars
+          npx --no-install wrangler pages dev dist --port 8794 --d1 DB --persist-to /tmp/wrangler-login > /tmp/wrangler-login.log 2>&1 &
+          WRANGLER_PID=$!
+          trap 'kill $WRANGLER_PID 2>/dev/null || true' EXIT
+          UP=false
+          for i in $(seq 1 60); do
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8794/api/diagnostics || true)
+            if [ "$CODE" = "200" ] || [ "$CODE" = "503" ]; then UP=true; break; fi
+            sleep 2
+          done
+          if [ "$UP" != "true" ]; then
+            echo "::error::wrangler pages dev never became ready — last log lines:"
+            tail -40 /tmp/wrangler-login.log || true
+            exit 1
+          fi
+          NODE_PATH=/tmp/browser/node_modules CODE_RX_PREVIEW=http://127.0.0.1:8794 node scripts/login-journey-check.mjs
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
@@ -163,6 +192,23 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      # The deploy is only "live" if production answers. A green deploy step
+      # with a broken API is exactly how an outage was reported by a member
+      # before CI knew anything about it.
+      - name: Production self-test
+        if: steps.creds.outputs.available == 'true'
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            BODY=$(curl -s --max-time 30 https://coderxsociety.pages.dev/api/diagnostics || true)
+            if [ -n "$BODY" ]; then
+              echo "$BODY" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('report','')); sys.exit(0 if d.get('healthy') else 1)" && exit 0
+              echo "::warning::Production self-test is not healthy yet (attempt $attempt) — it normally clears on the first request after a deploy."
+            fi
+            sleep 20
+          done
+          echo "::error::Production /api/diagnostics is still not healthy after the deploy."
+          exit 1
 
       - name: Deployment summary
         if: always()
