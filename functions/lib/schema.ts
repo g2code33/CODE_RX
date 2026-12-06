@@ -1346,6 +1346,49 @@ const runBatchInChunks = async (db: D1Database, statements: D1PreparedStatement[
   }
 };
 
+/**
+ * Run schema statements so that one of them cannot take the whole API down.
+ *
+ * A D1 batch is a transaction: if any statement in the batch is rejected —
+ * a statement the live database cannot apply, a locked table, a statement that
+ * is fine on a fresh database and not on an old one — the batch fails as a
+ * whole, `ensureSchema` throws, and every `/api/*` request answers
+ * "temporarily preparing your secure workspace" until a cold start happens to
+ * succeed. That is a total outage caused by one statement.
+ *
+ * So the schema is applied twice over: one batch (one round trip, the fast and
+ * normal path), and only if that fails, statement by statement. The fallback
+ * reports which statements were refused instead of hiding them, and it does not
+ * throw: the routes have their own error handling, and a database that is
+ * missing one optional table is far better served by them than by nothing at
+ * all working.
+ */
+const runSchemaStatements = async (
+  db: D1Database,
+  statements: D1PreparedStatement[],
+  label: string,
+): Promise<string[]> => {
+  if (!statements.length) return [];
+  try {
+    await runBatchInChunks(db, statements);
+    return [];
+  } catch (batchError) {
+    console.error(`[code-rx] ${label}: the batch was refused, retrying statement by statement`);
+  }
+  const refused: string[] = [];
+  for (const statement of statements) {
+    try {
+      await statement.run();
+    } catch (error: any) {
+      refused.push(String(error?.message || error).slice(0, 200));
+    }
+  }
+  if (refused.length) {
+    console.error(`[code-rx] ${label}: ${refused.length} statement(s) refused — first few:`, refused.slice(0, 5));
+  }
+  return refused;
+};
+
 // Phone keys are used only as a login lookup. They remove punctuation and
 // normalize common Ghanaian local/00 forms without storing a password or
 // creating any additional account identity.
@@ -1366,7 +1409,7 @@ const backfillPhoneLoginKeys = async (db: D1Database) => {
       ? db.prepare('UPDATE members SET phone_login_key = ? WHERE id = ?').bind(key, row.id)
       : null;
   }).filter((statement): statement is D1PreparedStatement => Boolean(statement));
-  if (statements.length) await runBatchInChunks(db, statements);
+  if (statements.length) await runSchemaStatements(db, statements, 'seed');
 };
 
 const backfillCalcitoninLevels = async (db: D1Database) => {
@@ -1376,7 +1419,7 @@ const backfillCalcitoninLevels = async (db: D1Database) => {
     const level = resolveCalcitoninLevel(definitions, Number(row.points || 0)).label;
     return row.level !== level ? db.prepare('UPDATE members SET level = ? WHERE id = ?').bind(level, row.id) : null;
   }).filter((statement): statement is D1PreparedStatement => Boolean(statement));
-  if (statements.length) await runBatchInChunks(db, statements);
+  if (statements.length) await runSchemaStatements(db, statements, 'seed');
 };
 
 const backfillApprovedApplicationActivations = async (db: D1Database) => {
@@ -1448,14 +1491,25 @@ const normalizePublishedBrandLogos = async (db: D1Database) => {
 
 const runSafeMigrations = async (db: D1Database) => {
   const tables = [...new Set(SAFE_MIGRATIONS.map((migration) => migration.table))];
-  const infos = await db.batch(tables.map((table) => db.prepare(`PRAGMA table_info(${table})`)));
+  // Asked one at a time: the batch form was the first thing to throw when a
+  // live database refused any part of it, and that threw before a single
+  // migration had been considered. A table that cannot be inspected is simply
+  // treated as "no known columns" rather than stopping the boot.
   const existing = new Map<string, Set<string>>();
-  tables.forEach((table, index) => {
-    const rows = (infos[index].results || []) as Array<{ name?: string }>;
-    existing.set(table, new Set(rows.map((row) => row.name).filter((name): name is string => Boolean(name))));
-  });
+  for (const table of tables) {
+    try {
+      const info = await db.prepare(`PRAGMA table_info(${table})`).all<{ name?: string }>();
+      existing.set(table, new Set((info.results || []).map((row) => row.name).filter((name): name is string => Boolean(name))));
+    } catch (error) {
+      console.error(`[code-rx] could not inspect ${table} — treating it as un-migrated:`, error);
+      existing.set(table, new Set());
+    }
+  }
   const missing = SAFE_MIGRATIONS.filter((migration) => !existing.get(migration.table)?.has(migration.column));
-  if (missing.length) await runBatchInChunks(db, missing.map((migration) => db.prepare(migration.sql)), 25);
+  // An additive ALTER the live database will not take is reported and skipped —
+  // never fatal. This used to run as one strict batch, so a single refused ALTER
+  // threw out of the whole boot and every /api/* route answered 500.
+  if (missing.length) await runSchemaStatements(db, missing.map((migration) => db.prepare(migration.sql)), 'safe migrations');
 };
 
 
@@ -1497,7 +1551,7 @@ const backfillDocumentCodes = async (db: D1Database) => {
     used.add(code);
     statements.push(db.prepare('UPDATE vault_documents SET document_code = ? WHERE id = ?').bind(code, document.id));
   }
-  if (statements.length) await runBatchInChunks(db, statements, 25);
+  if (statements.length) await runSchemaStatements(db, statements, 'document codes');
   const currentRows = await asRows<{ next_value: number }>(db.prepare('SELECT next_value FROM vault_document_sequences WHERE id = 1'));
   const nextValue = Math.max(Number(currentRows[0]?.next_value || 1), highest + 1);
   await db.prepare('UPDATE vault_document_sequences SET next_value = ? WHERE id = 1').bind(nextValue).run();
@@ -1514,7 +1568,7 @@ const seedScoreRules = async (db: D1Database) => {
     db.prepare('UPDATE score_rules SET label = ?, description = ? WHERE rule_key = ?')
       .bind(rule.label, rule.description, rule.key),
   ]);
-  await runBatchInChunks(db, statements);
+  await runSchemaStatements(db, statements, 'seed');
 };
 
 const seedCalLevels = async (db: D1Database) => {
@@ -1522,7 +1576,7 @@ const seedCalLevels = async (db: D1Database) => {
     `INSERT OR IGNORE INTO cal_level_definitions (level_key, label, description, min_points, sort_order)
      VALUES (?, ?, ?, ?, ?)`
   ).bind(level.key, level.label, level.description, level.minPoints, level.sortOrder));
-  if (statements.length) await runBatchInChunks(db, statements);
+  if (statements.length) await runSchemaStatements(db, statements, 'seed');
 };
 
 const seedDefaultCommunityGroups = async (db: D1Database) => {
@@ -1542,7 +1596,8 @@ const seedDefaultCommunityGroups = async (db: D1Database) => {
 };
 
 const seedFeatureSettings = async (db: D1Database) => {
-  await db.batch([
+  // One refused setting must not stop the boot (see runSchemaStatements).
+  await runSchemaStatements(db, [
     db.prepare("INSERT OR IGNORE INTO system_settings (setting_key, setting_value, updated_at) VALUES ('vault_sharing_enabled', '0', CURRENT_TIMESTAMP)"),
     db.prepare("INSERT OR IGNORE INTO system_settings (setting_key, setting_value, updated_at) VALUES ('vault_downloads_enabled', '0', CURRENT_TIMESTAMP)"),
     // The Client Project Portal is disabled until PHANTOM deliberately enables
@@ -1555,7 +1610,7 @@ const seedFeatureSettings = async (db: D1Database) => {
     // The Class & Group Management module ships enabled; PHANTOM can pause the
     // whole module from Settings without touching any class record.
     db.prepare("INSERT OR IGNORE INTO system_settings (setting_key, setting_value, updated_at) VALUES ('class_groups_enabled', '1', CURRENT_TIMESTAMP)"),
-  ]);
+  ], 'feature settings');
 };
 
 const seedCommunityMediaSettings = async (db: D1Database) => {
@@ -1565,7 +1620,7 @@ const seedCommunityMediaSettings = async (db: D1Database) => {
     ['area', 'public_forum', 'all', 0, 0, '[]', 0],
     ['area', 'public_chat', 'all', 0, 0, '[]', 0],
   ] as const;
-  await runBatchInChunks(db, defaults.map(([scopeType, scopeKey, mediaType, enabled, maxBytes, mimes, storageLimit]) => db.prepare(
+  await runSchemaStatements(db, defaults.map(([scopeType, scopeKey, mediaType, enabled, maxBytes, mimes, storageLimit]) => db.prepare(
     `INSERT OR IGNORE INTO community_media_settings
      (scope_type, scope_key, media_type, enabled, max_bytes, allowed_mimes_json, storage_limit_bytes)
      VALUES (?, ?, ?, ?, ?, ?, ?)`
@@ -1623,10 +1678,10 @@ const seedRolesAndPermissions = async (db: D1Database) => {
   const roleInserts = ROLE_SEEDS.map(([code, name, description, isSystem]) =>
     db.prepare('INSERT OR IGNORE INTO roles (code, name, description, is_system) VALUES (?, ?, ?, ?)').bind(code, name, description, isSystem)
   );
-  await runBatchInChunks(db, roleInserts);
+  await runSchemaStatements(db, roleInserts, 'roles');
   // Preserve PHANTOM-customized visible names/descriptions. System status and
   // stable internal codes remain protected, while labels stay changeable.
-  await runBatchInChunks(db, ROLE_SEEDS.map(([code, , , isSystem]) =>
+  await runSchemaStatements(db, ROLE_SEEDS.map(([code, , , isSystem]) =>
     db.prepare('UPDATE roles SET is_system = ? WHERE code = ?').bind(isSystem, code)
   ));
 
@@ -1647,11 +1702,11 @@ const seedRolesAndPermissions = async (db: D1Database) => {
       ).bind(role.id, section, ...values));
     }
   }
-  await runBatchInChunks(db, permissions);
+  await runSchemaStatements(db, permissions, 'permissions');
 };
 
 const seedVaultSections = async (db: D1Database) => {
-  await runBatchInChunks(db, VAULT_SECTION_SEEDS.map(([slug, title, description, order]) =>
+  await runSchemaStatements(db, VAULT_SECTION_SEEDS.map(([slug, title, description, order]) =>
     db.prepare('INSERT OR IGNORE INTO vault_sections (slug, title, description, is_sensitive, sort_order) VALUES (?, ?, ?, ?, ?)')
       .bind(slug, title, description, slug === 'finance' ? 1 : 0, order)
   ));
@@ -1709,7 +1764,7 @@ const normalizeCustomFoundingAvailability = async (db: D1Database) => {
  * GHOST/NEXUS/FALCON/QUANTUM/MATRIX account never re-enters a ballot because
  * an old browser/session retained its former Custom/member path. */
 const normalizeDirectFoundingAssignments = async (db: D1Database) => {
-  await db.batch([
+  await runSchemaStatements(db, [
     db.prepare(
       `UPDATE member_profiles
        SET codename_path = 'direct_founding', updated_at = CURRENT_TIMESTAMP
@@ -1735,7 +1790,7 @@ const normalizeDirectFoundingAssignments = async (db: D1Database) => {
              AND c.claimed_by_member_profile_id = codename_selection_sessions.member_profile_id
          )`
     ),
-  ]);
+  ], 'direct-founding normalization');
 };
 
 const ensurePhantom = async (env: Env) => {
@@ -1887,17 +1942,20 @@ export async function ensureSchema(env: Env): Promise<void> {
     const isIndexStatement = (statement: string) => /^CREATE\s+(?:UNIQUE\s+)?INDEX/i.test(statement);
     const indexStatements = statements.filter(isIndexStatement);
     const schemaStatements = statements.filter((statement) => !isIndexStatement(statement));
-    await runBatchInChunks(db, schemaStatements.map((statement) => db.prepare(statement)));
+    await runSchemaStatements(db, schemaStatements.map((statement) => db.prepare(statement)), 'schema');
     await db.prepare('INSERT OR IGNORE INTO site_content (id, data, updated_at) VALUES (1, ?, CURRENT_TIMESTAMP)').bind('{}').run();
     await db.prepare('INSERT OR IGNORE INTO member_sequences (id, next_value) VALUES (1, 1)').run();
     await db.prepare('INSERT OR IGNORE INTO vault_document_sequences (id, next_value) VALUES (1, 1)').run();
 
     const versionRows = await asRows<{ setting_value: string }>(db.prepare("SELECT setting_value FROM system_settings WHERE setting_key = 'vault_schema_version'"));
     if (versionRows[0]?.setting_value !== VAULT_SCHEMA_VERSION) {
+      // Every step from here to the version stamp is part of "make this
+      // database current". One of them failing must not strand the others —
+      // the stamp is only written at the end, so a retry re-runs them safely.
       await runSafeMigrations(db);
       await normalizeDocumentArchiveState(db);
       await backfillDocumentCodes(db);
-      await runBatchInChunks(db, indexStatements.map((statement) => db.prepare(statement)));
+      await runSchemaStatements(db, indexStatements.map((statement) => db.prepare(statement)), 'indexes');
       await migrateFoundingRoleCodes(db);
       await seedRolesAndPermissions(db);
       await normalizeResponsibilityLabels(db);

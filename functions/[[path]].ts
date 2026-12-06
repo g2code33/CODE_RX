@@ -1143,21 +1143,34 @@ app.use('/api/*', cors({
   allowMethods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
 }));
 
-// Ensure schema (once per isolate) before any API request
+/**
+ * Ensure schema (once per isolate) before any API request.
+ *
+ * Two different failures used to look identical here, and both took the whole
+ * API down: a missing database binding, and a schema step that threw. The
+ * second one is the dangerous one — the tables it was building may already be
+ * in place, and the reading routes could have answered perfectly well. Taking
+ * the site down to say "preparing your workspace" is the worst of the available
+ * answers, because nothing the visitor can do makes it better.
+ *
+ * So: a missing binding is still a hard stop (nothing can work without it).
+ * Anything else is reported and the request is allowed through — a route that
+ * genuinely needs the missing piece fails on its own, with its own message,
+ * instead of the entire site failing at the door.
+ */
 app.use('/api/*', async (c, next) => {
+  const d1BindingPresent = Boolean(c.env.DB && typeof c.env.DB.prepare === 'function');
+  if (!d1BindingPresent) {
+    console.error('[code-rx] ensureSchema skipped: no D1 binding on env.DB');
+    return c.json({
+      success: false,
+      error: 'Code Rx is temporarily unavailable. Please try again shortly.',
+    }, 500);
+  }
   try {
     await ensureSchema(c.env);
   } catch (e) {
-    const d1BindingPresent = Boolean(c.env.DB && typeof c.env.DB.prepare === 'function');
-    console.error('[code-rx] ensureSchema failed:', { d1BindingPresent, error: e });
-    return c.json({
-      success: false,
-      // Keep operational detail in the server log. Members receive a clear
-      // next step rather than database or deployment terminology.
-      error: d1BindingPresent
-        ? 'Code Rx is temporarily preparing your secure workspace. Please try again in a moment.'
-        : 'Code Rx is temporarily unavailable. Please try again shortly.',
-    }, 500);
+    console.error('[code-rx] ensureSchema failed (continuing — routes handle their own data):', e);
   }
   await next();
 });

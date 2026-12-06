@@ -36,6 +36,12 @@ jobs:
       - name: CGM UI checks
         run: node scripts/ci-run.mjs "npm run test:cgm-ui"
 
+      # The schema step runs before every API request, so a failure there is a
+      # whole-site outage rather than a failing feature. These checks pin that
+      # one refused statement can no longer take the API down.
+      - name: Schema boot resilience
+        run: node scripts/schema-resilience-tests.mjs
+
       - name: Founding leaders tests (real worker + SQLite)
         run: node scripts/ci-run.mjs "npm run test:founders"
 

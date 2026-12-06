@@ -17,6 +17,7 @@
     "test:cgm-browser": "node scripts/cgm-browser-check.mjs",
     "test:founders": "node --experimental-sqlite scripts/founders-tests.mjs",
     "test:founders-ui": "node scripts/founders-ui-tests.mjs",
+    "test:schema": "node scripts/schema-resilience-tests.mjs",
     "test:sampling": "node --experimental-sqlite scripts/sampling-tests.mjs",
     "test:sampling-ui": "node scripts/sampling-ui-tests.mjs",
     "test:sampling-browser": "node scripts/sampling-browser-check.mjs",
