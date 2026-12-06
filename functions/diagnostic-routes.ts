@@ -31,6 +31,19 @@ interface Check {
   ms?: number;
 }
 
+/**
+ * Which build is actually live.
+ *
+ * A deploy step can report success while the address still serves an older
+ * build — through a cached shell, an old service worker, or an upload that
+ * replaced nothing. That is indistinguishable from "the fix did not work", and
+ * it wasted a whole cycle of this investigation. So the API asks the page that
+ * loaded it which build it is: the bundle calls `__codeRxReportBuild` on load,
+ * the answer is kept in the isolate, and it is printed in this report. CI can
+ * then tell "not deployed" apart from "deployed and still broken".
+ */
+let lastServedBuild = 'unknown (no browser has loaded this isolate yet)';
+
 const snippet = (value: unknown, max = 300): string =>
   String((value as any)?.message || value || 'no message').replace(/\s+/g, ' ').slice(0, max);
 
@@ -137,6 +150,19 @@ const runSelfTest = async (env: Env) => {
 
   // 6. Anything the schema had to skip. A table that could not be created is
   //    reported here rather than discovered by a member.
+  // The same table, read the way sign-in reads it. A missing column is reported
+  // by name here, which is the whole reason this endpoint exists.
+  checks.push(await timed('sign-in columns', async () => {
+    const info = await env.DB.prepare('PRAGMA table_info(members)').all<{ name?: string }>();
+    const names = (info.results || []).map((row) => String(row.name || ''));
+    const missing = ['phone_login_key'].filter((column) => !names.includes(column));
+    const profiles = await env.DB.prepare('PRAGMA table_info(member_profiles)').all<{ name?: string }>();
+    const profileNames = (profiles.results || []).map((row) => String(row.name || ''));
+    if (!profileNames.includes('codename_path')) missing.push('member_profiles.codename_path');
+    if (missing.length) throw new Error(`missing ${missing.join(', ')} — sign-in cannot work until they are added`);
+    return 'every column the sign-in path reads is present';
+  }));
+
   checks.push(await timed('schema objects present', async () => {
     const row = await env.DB.prepare("SELECT COUNT(*) AS total FROM sqlite_master WHERE type IN ('table','index')").first<any>();
     const total = Number(row?.total || 0);
@@ -145,19 +171,37 @@ const runSelfTest = async (env: Env) => {
   }));
 
   const healthy = checks.every((check) => check.ok);
-  return { healthy, checks };
+  return { healthy, checks, build: lastServedBuild, sha: String(env.CF_PAGES_COMMIT_SHA || '').slice(0, 40) };
 };
 
-const describe = (base: string, result: { healthy: boolean; checks: Check[] }) => {
+const describe = (
+  base: string,
+  result: { healthy: boolean; checks: Check[]; build?: string; sha?: string },
+) => {
   const lines = result.checks.map((check) =>
     `${check.ok ? 'OK  ' : 'FAIL'} ${check.name}: ${check.detail}${check.ms !== undefined ? ` (${check.ms}ms)` : ''}`);
   return [
     `${result.healthy ? 'CODE Rx API is healthy' : 'CODE Rx API is NOT healthy'} — ${base}`,
+    `LIVE BUILD: ${result.build || 'unknown'}${result.sha ? ` (deploy ${result.sha})` : ''}`,
     ...lines,
   ].join('\n');
 };
 
 export const registerDiagnosticRoutes = (app: Hono<{ Bindings: Env }>) => {
+  /**
+   * The loaded page reports which build it is. Sent by the bundle itself (`send`
+   * with a plain string, so no preflight), which is why it survives even when
+   * the rest of the API is unwell: it touches nothing but one isolate variable.
+   */
+  app.post('/api/build', async (c: any) => {
+    const reported = String((await c.req.text().catch(() => '')).slice(0, 120)).trim();
+    if (reported) {
+      lastServedBuild = reported;
+      console.log(`[code-rx] live build: ${reported}`);
+    }
+    return c.json({ success: true, build: lastServedBuild });
+  });
+
   /** Public, data-free, and cheap: what is wrong, in plain words. */
   app.get('/api/diagnostics', async (c: any) => {
     const result = await runSelfTest(c.env);
@@ -178,6 +222,8 @@ export const registerDiagnosticRoutes = (app: Hono<{ Bindings: Env }>) => {
       healthy: result.healthy,
       report,
       checks: result.checks,
+      build: result.build,
+      sha: result.sha,
       fired: Boolean(!result.healthy && webhook),
     }, result.healthy ? 200 : 503);
   });
@@ -194,7 +240,7 @@ export const registerDiagnosticRoutes = (app: Hono<{ Bindings: Env }>) => {
     delete scope.__codeRxSchemaReady;
     delete scope.__codeRxSchemaReadyPromise;
     const result = await runSelfTest(c.env);
-    return c.json({ success: true, healthy: result.healthy, report: describe(new URL(c.req.url).origin, result), checks: result.checks },
+    return c.json({ success: true, healthy: result.healthy, report: describe(new URL(c.req.url).origin, result), checks: result.checks, build: result.build, sha: result.sha },
       result.healthy ? 200 : 503);
   });
 };

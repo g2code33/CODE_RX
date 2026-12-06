@@ -135,7 +135,16 @@ const boot = async (address, { token = null, storedUser = null } = {}) => {
 
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const body = () => window.document.body.textContent.replace(/\s+/g, ' ').trim();
-  for (let attempt = 0; attempt < 60 && body().length < 40; attempt += 1) await wait(250);
+  // Ready means REACT HAS PAINTED, not "the body has text": the boot splash
+  // carries its own <style> block, so a length test on body text passes before
+  // the app has done anything at all. That race made this check report a
+  // healthy app as broken — twice.
+  const painted = () => {
+    const root = window.document.getElementById('root');
+    return Boolean(root && root.childElementCount > 0)
+      && !window.document.getElementById('boot-splash');
+  };
+  for (let attempt = 0; attempt < 120 && !painted(); attempt += 1) await wait(250);
   const waitFor = async (pattern, timeoutMs = 20_000) => {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
@@ -254,6 +263,49 @@ const dialogText = (page) => (page.window.document.querySelector('[role="dialog"
 // Close every window this check opened, so nothing is left running.
 for (const dom of opened) {
   try { dom.window.close(); } catch { /* already closed */ }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Signing in from a public page stays on that page.
+// The report: an administrator signs in on https://coderxsociety.pages.dev/
+// #leadership and is thrown into Admin Core — so the link "leads to home",
+// and the leadership page is never seen.
+// ---------------------------------------------------------------------------
+{
+  const page = await boot('#leadership');
+  check('the leadership page is open before signing in',
+    await page.waitFor(/FOUNDING SEAT|Six seats/i, 20_000), page.body().slice(0, 160));
+  const dialog = await openSignIn(page);
+  check('the sign-in form opens from the leadership page', Boolean(dialog));
+  if (dialog) {
+    await submitCredentials(page, dialog, EMAIL, PASSWORD);
+    const closed = await page.waitForCondition(
+      () => !page.window.document.querySelector('[role="dialog"]'), 25_000);
+    check('signing in from #leadership succeeds', closed, dialogText(page).slice(0, 200));
+    check('the address is still #leadership after signing in',
+      page.window.location.hash === '#leadership', page.window.location.hash || '(no hash)');
+    const stillOnSite = await page.waitFor(/FOUNDING SEAT|Six seats/i, 15_000);
+    check('and the page is still the leadership page, not the console', stillOnSite, page.body().slice(0, 220));
+    check('Admin Core did not take over the screen', !/PHANTOM CONTROL|Admin Core/i.test(page.body()),
+      page.body().slice(0, 220));
+    const seats = page.window.document.querySelectorAll('a[href^="#founders/"]');
+    check('the six seats are there, signed in', seats.length === 6, `${seats.length} links`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Nothing a visitor lands on is blank: the boot splash is gone and the page
+// has real content. A splash left on screen is indistinguishable from a crash.
+// ---------------------------------------------------------------------------
+{
+  const page = await boot('#leadership');
+  await page.waitFor(/FOUNDING SEAT|Six seats/i, 20_000);
+  check('the boot splash is removed once the app paints',
+    !page.window.document.getElementById('boot-splash'),
+    page.window.document.getElementById('boot-splash') ? 'splash still present' : '');
+  check('a failed boot would show a readable panel, not a blank page',
+    /This page did not finish opening/.test(
+      (await (await fetch(`${BASE}/`)).text())));
 }
 
 console.log(`\nLOGIN JOURNEY CHECK: ${passed} passed, ${failures.length} failed`);
