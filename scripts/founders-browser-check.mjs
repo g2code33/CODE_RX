@@ -454,6 +454,28 @@ const boot = async (address, { memberToken = null, memberUser = null } = {}) => 
 
   check('a visitor gets no owner bar', !doc.querySelector('[data-founder-owner-bar]'));
   check('a visitor gets no editor', !/Edit my page/.test(visitor.body()));
+
+  // The report took the form of cards cut off at the right edge. The cause was a
+  // one-column grid whose track was `auto`, so the QR block's own width set the
+  // column and pushed both cards past a 364px screen.
+  check('the page column may not be widened by its contents',
+    /grid-cols-\[minmax\(0,1fr\)\]/.test(pageSection.querySelector('div[class*="grid"]')?.className || ''),
+    pageSection.querySelector('div[class*="grid"]')?.className?.slice(0, 120));
+  check('the card column is allowed to shrink', /min-w-0/.test(aside?.className || ''), aside?.className);
+  check('the QR card may not exceed its column', /min-w-0/.test(doc.querySelector('[data-founder-share]')?.className || ''));
+  const qr = doc.querySelector('[data-founder-share] svg[role="img"]');
+  check('the QR scales instead of dictating a width',
+    /max-w-\[10rem\]/.test(qr?.getAttribute('class') || ''), qr?.getAttribute('class') || '(no QR svg)');
+
+  // Whatever a seat has published, there is something to do beside the name.
+  const quick = doc.querySelector('[data-founder-quick-actions]');
+  check('the header always offers a way to act', Boolean(quick && quick.querySelector('a[href]')));
+  check('each action is a real link with a 44px target',
+    [...(quick?.querySelectorAll('a') || [])].every((a) => /min-h-11/.test(a.className)),
+    quick?.innerHTML?.slice(0, 80));
+  check('the page never tells the visitor to go and find another page',
+    !/main contact page|has not published contact details\./i.test(visitor.body()),
+    visitor.body().slice(0, 0));
   visitor.window.close();
 
   // The seat holder on the same phone-sized page.

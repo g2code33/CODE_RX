@@ -161,7 +161,7 @@ export const FounderShare = ({
   }
 
   return (
-    <div className="brand-card p-6 sm:p-7" data-founder-share={seat}>
+    <div className="brand-card min-w-0 p-5 sm:p-7" data-founder-share={seat}>
       <div className="flex items-center gap-2">
         <ScanLine className="h-3.5 w-3.5 text-[#15803d]" />
         <span className="text-[0.65rem] font-black uppercase tracking-[0.18em] text-[#15803d]">This page, as a link &amp; QR</span>
@@ -169,7 +169,7 @@ export const FounderShare = ({
 
       <svg
         viewBox={`0 0 ${dim} ${dim}`}
-        className="mx-auto mt-5 h-40 w-40 rounded-xl border border-[#16a34a]/20 bg-white p-2"
+        className="mx-auto mt-5 block aspect-square h-auto w-full max-w-[10rem] rounded-xl border border-[#16a34a]/20 bg-white p-2"
         shapeRendering="crispEdges"
         role="img"
         aria-label={`QR code that opens ${label}'s founding page`}
