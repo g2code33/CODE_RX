@@ -260,6 +260,42 @@ const dialogText = (page) => (page.window.document.querySelector('[role="dialog"
   }
 }
 
+// ---------------------------------------------------------------------------
+// 4b. The Community tab opens the Community Hub — signed in too.
+// The report: with the site open and signed in, the Community tab showed the
+// promo section ("COMMUNITY HUB / Find your people") instead of the hub. An
+// administrator-only hash listener read `#community` as an ordinary page and
+// closed the hub on the very click that asked for it.
+// ---------------------------------------------------------------------------
+{
+  const signIn = await api('POST', '/api/auth/login', { identifier: EMAIL, password: PASSWORD });
+  const token = signIn.json?.token;
+  const user = signIn.json?.user;
+  if (token) {
+    // The address itself, opened cold.
+    const direct = await boot('#community', { token, storedUser: user });
+    check('a signed-in PHANTOM opening #community gets the Community Hub',
+      await direct.waitFor(/Connect\. Build\. Belong\./i, 25_000), direct.body().slice(0, 200));
+    check('#community is not left showing the promo section',
+      !/Find your people/i.test(direct.body()), direct.body().slice(0, 200));
+    check('#community does not open the console', !/Admin Core|PHANTOM CONTROL/i.test(direct.body()));
+
+    // And from the navigation, the way the report happened.
+    const page = await boot('#home', { token, storedUser: user });
+    await page.waitFor(/Coding the Future of Pharmacy/i, 25_000);
+    const communityLink = [...page.window.document.querySelectorAll('a')]
+      .find((anchor) => anchor.getAttribute('href') === '#community');
+    check('the header has a Community link while signed in', Boolean(communityLink));
+    if (communityLink) {
+      communityLink.dispatchEvent(new page.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+      check('the Community tab opens the hub, not the promo section',
+        await page.waitFor(/Connect\. Build\. Belong\./i, 25_000), page.body().slice(0, 220));
+      check('the hub keeps the address #community', page.window.location.hash === '#community',
+        page.window.location.hash || '(no hash)');
+    }
+  }
+}
+
 // Close every window this check opened, so nothing is left running.
 for (const dom of opened) {
   try { dom.window.close(); } catch { /* already closed */ }

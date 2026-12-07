@@ -811,6 +811,18 @@ function App() {
       if (hash.startsWith('#builder')) return;
       setConsoleWorkspace(null);
       setIsDashboard(false);
+      // `#community` is the Community Hub — the same destination a visitor gets
+      // — not a section of the public site that happens to be called Community.
+      // Reading it as a plain page closed the hub on the very click that asked
+      // for it, leaving the promo section behind (reported from the nav: the
+      // Community tab "is not what was there earlier").
+      if (tabFromHash(hash) === 'community') {
+        setCommunityOrigin(communityOriginFor(current));
+        setIsMemberVault(false);
+        setIsCommunityWorkspace(true);
+        setActiveTab('community');
+        return;
+      }
       setIsCommunityWorkspace(false);
       setActiveTab(tabFromHash(hash));
     };
