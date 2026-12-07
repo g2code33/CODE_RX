@@ -67,7 +67,7 @@ try {
 // Anything a previous build left behind, dropped once. This is what makes
 // "reload and it is still broken" stop being true: an old cached shell or an
 // old worker is removed on the next visit, so a shipped fix actually lands.
-const FRESH_BUILD = "2026-11-17-home-phone";
+const FRESH_BUILD = "2026-11-17-community-hub";
 
 // The bundle is its own witness: the API asks the page that loaded it which
 // build it is, stores the answer, and reports it. That turns "is production
