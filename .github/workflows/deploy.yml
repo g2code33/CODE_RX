@@ -248,7 +248,7 @@ jobs:
               DEPLOYED=$(echo "$BODY" | python3 -c "import sys,json; print(json.load(sys.stdin).get('deployedBuild',''))" 2>/dev/null || echo '')
               if [ "$HEALTHY" = "yes" ]; then
                 case "$DEPLOYED" in
-                  2026-11-17-community-hub*|*community-hub*)
+                  2026-11-17-mobile-fit*|*mobile-fit*)
                     echo "PRODUCTION OK: healthy and serving bundle '$DEPLOYED'."
                     exit 0 ;;
                   *)

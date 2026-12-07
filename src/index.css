@@ -159,6 +159,42 @@ section[id] {
   box-shadow: 0 0 8px currentColor;
 }
 
+/* A founding seat's eyebrow. The brand treatment (a 1.9rem rule and 0.22em
+   tracking) is the widest thing in the header on a phone, where it shares the
+   row with the portrait — so below 640px it is compact and the rule is gone. */
+.founder-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--brand-green);
+  font-size: 0.62rem;
+  line-height: 1;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.founder-eyebrow::before {
+  content: none;
+}
+
+@media (min-width: 640px) {
+  .founder-eyebrow {
+    gap: 0.6rem;
+    font-size: 0.72rem;
+    letter-spacing: 0.22em;
+  }
+
+  .founder-eyebrow::before {
+    content: "";
+    display: block;
+    width: 1.9rem;
+    height: 1px;
+    background: currentColor;
+    box-shadow: 0 0 8px currentColor;
+  }
+}
+
 .brand-title {
   color: var(--brand-text);
   font-weight: 950;
