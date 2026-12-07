@@ -24,8 +24,15 @@ export const CommunityHub = ({
   initialArea = 'all',
   standalone = false,
   backLabel = 'Back',
+  onOpenPortal,
 }: {
   user: AuthUser | null;
+  /**
+   * The Member Portal. This workspace has its own header and no site navbar, so
+   * without this a visitor reading the public forum had no way to sign in —
+   * "clicking Member Portal anywhere" has to include here.
+   */
+  onOpenPortal?: () => void;
   onLogin: () => void;
   onBack?: () => void;
   onHome?: () => void;
@@ -34,6 +41,9 @@ export const CommunityHub = ({
   backLabel?: string;
 }) => {
   const [area, setArea] = useState<'all' | 'public' | 'private'>((initialArea as any) || 'all');
+  // Kept in sync with the prop: signing in from this very button must move the
+  // workspace into its private area without a reload.
+  useEffect(() => { if (user) setArea((current) => (current === 'public' ? 'private' : current)); }, [user]);
   const [publicView, setPublicView] = useState<PublicView>('threads');
   const [guest, setGuest] = useState<PublicGuest | null>(() => loadGuest());
   const [email, setEmail] = useState('');
@@ -335,6 +345,15 @@ export const CommunityHub = ({
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {user?.isPhantom && <span className="hidden rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[9px] font-black uppercase tracking-wider text-amber-800 sm:inline">PHANTOM</span>}
+          {!user && onOpenPortal && (
+            <button
+              onClick={onOpenPortal}
+              data-testid="community-member-portal"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2.5 text-[11px] font-black uppercase tracking-wide text-white transition hover:bg-emerald-700"
+            >
+              Member Portal
+            </button>
+          )}
           <button onClick={() => setMenuOpen((current) => !current)} className="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-emerald-800" aria-label={menuOpen ? 'Close Community navigation' : 'Open Community navigation'} aria-expanded={menuOpen}><Menu className="h-5 w-5" /></button>
         </div>
       </div>
