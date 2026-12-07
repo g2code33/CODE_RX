@@ -719,10 +719,27 @@ function App() {
     // page — is the destination, whoever just signed in.
     if (!hash || hash === '#' || isPublicSiteHash(hash)) {
       const seat = hash.match(/^#\/?founders\/([a-z]+)/i);
+      // `#founders/<seat>` is a page of its own; landing on the roster instead
+      // of the page the person was reading is the same bug in another costume.
+      if (seat) {
+        setFounderSeat(seat[1].toLowerCase());
+        setIsCommunityWorkspace(false);
+        setIsMemberVault(false);
+        setActiveTab('about');
+        if (isAdminUser(authenticatedUser)) {
+          setIsAdmin(true);
+          setIsDashboard(false);
+          setConsoleWorkspace(null);
+        } else {
+          setIsAdmin(false);
+          setIsDashboard(false);
+        }
+        return true;
+      }
       setIsCommunityWorkspace(false);
       setIsMemberVault(false);
-      setFounderSeat(seat ? seat[1].toLowerCase() : null);
-      setActiveTab(seat ? 'about' : tabFromHash(hash));
+      setFounderSeat(null);
+      setActiveTab(tabFromHash(hash));
       if (isAdminUser(authenticatedUser)) {
         // The console is still one click away; it is not the destination.
         setIsAdmin(true);
@@ -830,6 +847,13 @@ function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
+  /**
+   * The Member Portal, from anywhere.
+   *
+   * It always means the login page for someone who is not signed in, whichever
+   * page they are on — including the Community Hub, which is its own workspace
+   * with no site navbar. Signing in then resumes what they were reading.
+   */
   const requestCommunityLogin = () => {
     setResumeCommunityAfterLogin(true);
     setAuthMode('login');
@@ -930,10 +954,22 @@ function App() {
 
   // A founding seat's page renders inside the public site shell (same navbar,
   // same footer), so it feels like part of the website rather than an app.
+  //
+  // It returns from here, which is why it needs its own <AuthModal>: the
+  // navbar's Member Portal button opened nothing on this page, because the one
+  // dialog in the app is mounted in the shell further down. Every page that
+  // carries the navbar has to be able to sign someone in.
   if (founderSeat) {
     return (
       <div className="brand-app min-h-screen">
         <Navbar onDashboardToggle={isAdmin ? goToPostLoginHome : toggleDashboard} onSignOut={isAdmin ? signOut : undefined} isDashboard={isDashboard} isAdmin={isAdmin} activeTab={activeTab} setActiveTab={handleTabChange} copy={siteContent.copy} media={siteContent.media} />
+        <AuthModal
+          isOpen={isAuthOpen}
+          onClose={() => setIsAuthOpen(false)}
+          onLoginSuccess={handleLoginSuccess}
+          onGoToTerms={() => { setIsAuthOpen(false); handleTabChange('terms'); }}
+          defaultMode={authMode}
+        />
         <main>
           <ErrorBoundary label="This founder page" onReset={() => { window.location.hash = 'leadership'; }}>
             <FounderPage seat={founderSeat} />
@@ -994,7 +1030,7 @@ function App() {
 
   const inImmersiveWorkspace = isCommunityWorkspace || (isAdmin && Boolean(consoleWorkspace)) || (!isAdmin && isDashboard);
   const mainContent = isCommunityWorkspace
-    ? <CommunityHub user={user} onLogin={requestCommunityLogin} onBack={returnFromCommunity} onHome={goToPostLoginHome} initialArea={user ? 'private' : 'public'} standalone backLabel={communityOrigin === 'phantom' ? 'PHANTOM' : communityOrigin === 'member' ? 'Portal' : communityOrigin === 'admin' ? 'Admin' : 'Back'} />
+    ? <CommunityHub user={user} onLogin={requestCommunityLogin} onOpenPortal={user ? undefined : requestCommunityLogin} onBack={returnFromCommunity} onHome={goToPostLoginHome} initialArea={user ? 'private' : 'public'} standalone backLabel={communityOrigin === 'phantom' ? 'PHANTOM' : communityOrigin === 'member' ? 'Portal' : communityOrigin === 'admin' ? 'Admin' : 'Back'} />
     : isAdmin && consoleWorkspace
       ? <AdminPanel siteContent={siteContent} setSiteContent={handleSetSiteContent} workspace={consoleWorkspace} onWorkspaceChange={setConsoleWorkspace} activeTab={activeTab} onNavigate={handleTabChange} onJoin={handleOpenJoin} onOpenCommunity={() => openCommunityHub(user?.isPhantom ? 'phantom' : 'admin')} onHome={goToPostLoginHome} onViewSite={returnToPublicSite} user={user} />
       : isDashboard

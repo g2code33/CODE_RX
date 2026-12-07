@@ -123,7 +123,14 @@ const boot = async (address, { token = null, storedUser = null } = {}) => {
   window.matchMedia = window.matchMedia || (() => ({ matches: false, media: '', onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return false; } }));
   window.ResizeObserver = window.ResizeObserver || class { observe() {} unobserve() {} disconnect() {} };
   window.IntersectionObserver = window.IntersectionObserver || class { observe() {} unobserve() {} disconnect() {} };
+  // jsdom puts these on `window` but not on the global the bundle runs in, and
+  // the bundle reaches for the bare identifier. Without this a page that reveals
+  // sections on scroll (Terms) threw ReferenceError and showed the boot-failure
+  // panel — a harness gap that looked exactly like a broken page.
+  globalThis.ResizeObserver = globalThis.ResizeObserver || window.ResizeObserver;
+  globalThis.IntersectionObserver = globalThis.IntersectionObserver || window.IntersectionObserver;
   window.scrollTo = () => {};
+  globalThis.scrollTo = globalThis.scrollTo || (() => {});
   window.alert = () => {};
   if (token) window.localStorage.setItem('codeRx_token', token);
   if (storedUser) window.localStorage.setItem('codeRx_user', JSON.stringify(storedUser));
@@ -257,6 +264,42 @@ const dialogText = (page) => (page.window.document.querySelector('[role="dialog"
       const links = page.window.document.querySelectorAll('a[href^="#founders/"]');
       check(`${address} publishes all six seats`, links.length === 6, `${links.length} links`);
     }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 4a. The Member Portal opens the login page from EVERY page of the site.
+// The report: "clicking members portal anywhere must bring the login page to
+// continue". A founding page renders its own shell and returns before the one
+// <AuthModal> in the app, so its Member Portal button opened nothing at all.
+// ---------------------------------------------------------------------------
+{
+  const routes = ['#home', '#about', '#learn', '#projects', '#terms', '#resources',
+    '#community', '#leadership', '#founders/phantom'];
+  for (const route of routes) {
+    const page = await boot(route);
+    // jsdom is slow; a heavy page (Terms) can briefly show the boot panel that
+    // the real bundle paints when the first route has not finished. Wait for the
+    // page itself rather than reading the panel as the page.
+    await page.waitForCondition(
+      () => !/did not finish opening/i.test(page.window.document.body.textContent || ''), 30_000);
+    if (route === '#community') await page.waitFor(/Connect\. Build\. Belong\./i, 25_000);
+    else await page.waitFor(/CODE Rx/i, 20_000);
+    // The member door is the navbar's Member Portal anywhere on the website; the
+    // Community Hub is its own workspace with no navbar, and carries the same
+    // door in its own header.
+    const portal = page.window.document.querySelector('[data-testid="nav-console-door"], [data-testid="community-member-portal"], [data-testid="nav-sign-in"]')
+      || [...page.window.document.querySelectorAll('button, a')]
+        .find((el) => /^\s*(member portal|sign in|log ?in|login required)\s*$/i.test(el.textContent || ''));
+    check(`${route}: the Member Portal control is on the page`, Boolean(portal),
+      page.body().slice(0, 120));
+    if (!portal) continue;
+    portal.dispatchEvent(new page.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    const dialog = await page.waitForCondition(() => Boolean(page.window.document.querySelector('[role="dialog"]')), 20_000);
+    check(`${route}: it opens the login page`, dialog, page.body().slice(0, 140));
+    const form = page.window.document.querySelector('[role="dialog"]');
+    check(`${route}: the login page asks for a password`, Boolean(form?.querySelector('input[type="password"]')),
+      (form?.textContent || '').slice(0, 100));
   }
 }
 

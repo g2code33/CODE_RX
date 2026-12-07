@@ -105,6 +105,10 @@ globalThis.fetch = localFetch;
 window.matchMedia = window.matchMedia || (() => ({ matches: false, media: '', onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return false; } }));
 window.ResizeObserver = window.ResizeObserver || class { observe() {} unobserve() {} disconnect() {} };
 window.IntersectionObserver = window.IntersectionObserver || class { observe() {} unobserve() {} disconnect() {} };
+// jsdom defines these on `window`, but the bundle reaches for the bare
+// identifier; without a global, a section that reveals on scroll throws.
+globalThis.IntersectionObserver = globalThis.IntersectionObserver || window.IntersectionObserver;
+globalThis.ResizeObserver = globalThis.ResizeObserver || window.ResizeObserver;
 window.scrollTo = () => {};
 window.alert = () => {};
 globalThis.window = window;
