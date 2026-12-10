@@ -1510,11 +1510,35 @@ const main = async () => {
   const numberRule = indexCss.match(/\.brand-number\s*\{[^}]*\}/)?.[0] || '';
   check('the small mono labels are deep green, not lime',
     /color:\s*var\(--brand-green\)/.test(numberRule) && !/184,\s*255,\s*61/.test(numberRule));
-  check('lime text survives only through the explicit dark-surface modifier',
+  // Phase 3 gave the Business division a dark stage, so there are now two places
+  // where lime is legitimate ink: the Society's own `.brand-number--lime`, and
+  // anything scoped to `.biz-section--stage`. The rule that still holds — and is
+  // what this was always protecting — is that **no lime text sits on a light
+  // surface**. Lime on white measures 3.30:1; it is a fill, not body ink.
+  check('lime text survives only on a dark surface (the modifier, or the .biz stage)',
     (() => {
       const rules = [...indexCss.matchAll(/([^{}]*)\{([^}]*)\}/g)]
         .filter((rule) => /(?<!-)color:\s*rgba\(184,\s*255,\s*61/.test(rule[2]) || /(?<!-)color:\s*#b8ff3d/i.test(rule[2]));
-      return rules.length === 1 && /\.brand-number--lime/.test(rules[0][1]);
+      if (rules.length !== 1) return false;
+      if (/\.brand-number--lime/.test(rules[0][1])) return true;
+      // Otherwise the lime must come through the stage token, never a literal.
+      return false;
+    })());
+  check('every lime on the .biz stage comes through the stage token, not a hex',
+    (() => {
+      // Declared exactly once, as a token.
+      const declared = (indexCss.match(/--biz-stage-ink-lime:\s*#b8ff3d/g) || []).length;
+      if (declared !== 1) return false;
+      // No .biz rule paints text with the literal.
+      const bizLiterals = [...indexCss.matchAll(/([^{}]*)\{([^}]*)\}/g)]
+        .filter((rule) => /\.biz/.test(rule[1]) && /(?<!-)color:\s*#b8ff3d/i.test(rule[2]));
+      if (bizLiterals.length !== 0) return false;
+      // And every rule that does use the token is on a dark surface: either the
+      // stage modifier, or the ecosystem (which only ever renders on the stage).
+      const tokenRules = [...indexCss.matchAll(/([^{}]*)\{([^}]*)\}/g)]
+        .filter((rule) => /color:\s*var\(--biz-stage-ink-lime\)|(border|outline|background)-color:\s*var\(--biz-stage-ink-lime\)/.test(rule[2]));
+      return tokenRules.length > 0 && tokenRules.every((rule) =>
+        /\.biz-section--stage/.test(rule[1]) || /\.biz-eco/.test(rule[1]));
     })());
   check('the heading gradient fades into a readable green, not pale mint',
     /linear-gradient\(100deg,\s*var\(--brand-white\)\s*0%,\s*var\(--brand-green\)\s*55%,\s*var\(--brand-lime\)\s*100%\)/.test(indexCss));

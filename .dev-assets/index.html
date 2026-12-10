@@ -1,0 +1,17 @@
+<!doctype html>
+<!--
+  Placeholder asset directory for `npm run dev:api`.
+
+  `wrangler pages dev <dir>` needs *some* asset directory to exist. In this
+  development setup the page itself is served by Vite on 5173; the Worker is only
+  providing /api, which Vite proxies to it. This file is therefore reached only if
+  someone opens :8788 directly, and it says so rather than showing a stale build.
+-->
+<html lang="en">
+  <head><meta charset="utf-8" /><title>CodeRx API (dev)</title></head>
+  <body style="font: 15px system-ui; padding: 2rem; color: #06251c">
+    <h1 style="margin:0 0 .5rem">CodeRx API — development</h1>
+    <p>This port serves <code>/api/*</code> only.</p>
+    <p>Open the site itself at <a href="http://localhost:5173">http://localhost:5173</a>.</p>
+  </body>
+</html>

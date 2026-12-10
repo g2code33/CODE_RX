@@ -23,6 +23,7 @@ import { FounderPage } from './components/FounderPage';
 import { ConnectCardPage } from './components/ConnectCardPage';
 import { Footer } from './components/Footer';
 import { CommunityHub } from './components/CommunityHub';
+import { BusinessShell, isBusinessEntryAddress } from './components/Business/BusinessShell';
 import { VisualEditorProvider } from './components/VisualEditorContext';
 import { SiteEmojiProvider } from './components/SiteEmoji';
 import { SECTION_MAP } from './data/mockData';
@@ -909,6 +910,57 @@ function App() {
   // appDialog prompt or confirmation inside them therefore waited forever and
   // the buttons looked dead. Each standalone view mounts the dialog host too.
   const withDialogs = (node: React.ReactNode) => (<>{node}<AppDialogHost /></>);
+
+  // CodeRx Business Solutions — the division's own addresses (`/business`,
+  // `/business/solutions`, …).
+  //
+  // Placed first, because it is a PATH and every other branch below reads the
+  // hash: without returning here, `/business` would fall through to whatever
+  // `tabFromHash('')` decided and render the Society home page instead.
+  //
+  // Two things this branch must get right, and both have bitten this file
+  // before:
+  //
+  //   1. It renders its own scaffold — header, footer, dialogs. It therefore
+  //      mounts <AppDialogHost/> and its own <AuthModal> here, because this
+  //      branch returns before `shell` is built. There is exactly ONE login
+  //      dialog in the app; the division does not define a second one.
+  //   2. The Member Portal must still open the login page from a business
+  //      address. The division gets the very same two handlers the Society
+  //      navbar's Member Portal uses — `goToPostLoginHome` for an
+  //      administrator, `toggleDashboard` for everyone — so there is no second
+  //      handler to drift out of step.
+  if (isBusinessEntryAddress(window.location.pathname)) {
+    return withDialogs(
+      <>
+        <BusinessShell
+          links={siteContent.links}
+          // The same two handlers the Society navbar uses for its Member Portal
+          // control: an administrator still reaches the console, and anyone else
+          // gets the portal — or the login dialog when they are not signed in.
+          // Reusing them is the whole point; a second handler would be a second
+          // behaviour to keep in step.
+          onOpenPortal={isAdmin ? goToPostLoginHome : toggleDashboard}
+          portalLabel={isAdmin ? 'Console' : isDashboard ? 'Exit Portal' : 'Member Portal'}
+          // Read-only: does an existing CodeRx session exist? This only decides
+          // whether the *optional* cross-device controls appear. The selection
+          // itself never requires an account.
+          signedIn={Boolean(user)}
+        />
+        {/* The app's single sign-in dialog, in the same configuration the rest
+            of App uses. Mounted here because this branch returns before
+            `shell` exists — an early return without it would leave the
+            division's Member Portal button looking dead. */}
+        <AuthModal
+          isOpen={isAuthOpen}
+          onClose={() => setIsAuthOpen(false)}
+          onLoginSuccess={handleLoginSuccess}
+          onGoToTerms={() => { setIsAuthOpen(false); handleTabChange('terms'); }}
+          defaultMode={authMode}
+        />
+      </>,
+    );
+  }
 
   // A one-time passkey link stands alone: no member shell, no sign-in.
   if (passkeyLinkCode) {

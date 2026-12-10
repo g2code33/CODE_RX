@@ -34,6 +34,7 @@ import {
 import { registerClientRoutes } from './client-routes';
 import { registerClassGroupRoutes } from './class-group-routes';
 import { registerFounderRoutes } from './founder-routes';
+import { registerBusinessRoutes } from './business-routes';
 import { registerDiagnosticRoutes } from './diagnostic-routes';
 import { moveToRecycleBin } from './lib/recycle';
 import { CLIENT_ARTIFACT_PREFIX } from './lib/client-document-delivery';
@@ -1183,6 +1184,7 @@ registerClientRoutes(app);
 // Class & Group Management module (additive).
 registerClassGroupRoutes(app);
 registerFounderRoutes(app);
+registerBusinessRoutes(app);
 // The self-test. Registered before everything else so it answers even when the
 // rest of the API is unwell — that is the whole point of it.
 registerDiagnosticRoutes(app);
@@ -6408,11 +6410,83 @@ const recordClientInboxItemForTest = recordPhantomInboxItem;
 // Pages entrypoint: /api/* -> Hono app.
 // Everything else -> static assets (with SPA fallback to index.html).
 // ============================================
+/**
+ * Response hardening, applied at the single doorway every request passes through.
+ *
+ * Added in Phase 11. Before it, the site sent `x-content-type-options` and a
+ * referrer policy for static assets but **no framing protection anywhere** — not on
+ * the HTML shell and not on the API. Two consequences, both real:
+ *
+ *  · **Clickjacking.** The PHANTOM Control Center and the Business Centre are ordinary
+ *    pages in an ordinary document. Without `frame-ancestors` any third-party site can
+ *    frame them invisibly and overlay decoys, and a signed-in administrator's clicks
+ *    land on the real controls. That is the whole attack, and no amount of server-side
+ *    authorisation prevents it, because the request is genuinely authenticated — it is
+ *    the *intent* that was hijacked.
+ *  · **Protocol downgrade / MIME confusion.** `X-Content-Type-Options` was set on the
+ *    API but not the shell, and there was no HSTS.
+ *
+ * `frame-ancestors 'none'` rather than `SAMEORIGIN`: nothing in this product embeds its
+ * own pages, so the strictest value costs nothing.
+ *
+ * The CSP is deliberately conservative and honest about the build. The site ships as one
+ * inlined HTML file, so `script-src`/`style-src` must allow `'unsafe-inline'` — the bundle
+ * is an inline `<script type="module">` and the stylesheet an inline `<style>`. Claiming
+ * otherwise would break the entire app. What it still buys is real: no remote script may
+ * load, no `eval`, no plugin content, no form may post off-site, and the page cannot be
+ * framed. `connect-src 'self'` is what stops an injected script exfiltrating to its own
+ * origin.
+ *
+ * R2 media is served from this same origin by its own route, which already sets
+ * `sandbox` + `nosniff`; `img-src 'self'` keeps that path working.
+ */
+const SECURITY_HEADERS: Record<string, string> = {
+  // The two that stop clickjacking outright.
+  'content-security-policy':
+    "default-src 'self'; "
+    + "script-src 'self' 'unsafe-inline'; "
+    + "style-src 'self' 'unsafe-inline'; "
+    + "img-src 'self' data: blob:; "
+    + "font-src 'self' data:; "
+    + "connect-src 'self'; "
+    + "object-src 'none'; "
+    + "base-uri 'self'; "
+    + "form-action 'self'; "
+    + "frame-ancestors 'none'",
+  'x-frame-options': 'DENY',
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'strict-origin-when-cross-origin',
+  // Nothing in this product uses these; denying them removes a class of injection.
+  'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+  'strict-transport-security': 'max-age=31536000; includeSubDomains',
+};
+
+/**
+ * Apply the headers to a response without disturbing what it already set.
+ *
+ * A route's own header wins: the media route sets a deliberately narrow
+ * `Content-Security-Policy: default-src 'none'; sandbox` for an image, and overwriting
+ * that with the page policy would *loosen* it. Likewise `x-content-type-options` may
+ * already be present. Copying into a new Response is required because a fetched
+ * Response's headers are immutable.
+ */
+const harden = (response: Response): Response => {
+  const headers = new Headers(response.headers);
+  for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+    if (!headers.has(name)) headers.set(name, value);
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+};
+
 export const onRequest: PagesFunction<Env> = async (context) => {
   const url = new URL(context.request.url);
 
   if (url.pathname.startsWith('/api/')) {
-    return app.fetch(context.request, context.env, context);
+    return harden(await app.fetch(context.request, context.env, context));
   }
 
   const res = await context.next();
@@ -6422,15 +6496,15 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     try {
       const index = await context.env.ASSETS?.fetch(new URL('/', url));
       if (index && index.ok) {
-        return new Response(index.body, {
+        return harden(new Response(index.body, {
           status: 200,
           headers: { 'Content-Type': 'text/html; charset=utf-8' },
-        });
+        }));
       }
     } catch { /* fall through to the 404 */ }
   }
 
-  return res;
+  return harden(res);
 };
 
 // Test seam: the harness seeds the unified inbox by running the very same

@@ -133,6 +133,120 @@ check('no seeding step can throw out of the boot',
   (lib.match(/await db\.batch\(\[/g) || []).length === 0,
   `${(lib.match(/await db\.batch\(\[/g) || []).length} direct batch call(s) left`);
 
+/**
+ * Section 6 — a view that does not resolve must not lie dormant.
+ *
+ * Phase 10 shipped `CREATE VIEW business_product_cost_basis` referencing
+ * `gr.created_at`, but `business_goods_receipts` has `received_at`. SQLite accepts the
+ * view without complaint; it only validates it when something re-parses the schema, and
+ * then *any* unrelated statement fails — `ALTER TABLE members DROP COLUMN ...` died with
+ * "error in view business_product_cost_basis: no such column". Nothing queried the view,
+ * so no functional test caught it, and the API was fine until the first real migration.
+ *
+ * So this section builds a real database from the shipped DDL and forces SQLite to
+ * resolve every view and trigger by touching sqlite_schema, then proves an unrelated
+ * ALTER TABLE still succeeds. A broken view is caught here instead of in production.
+ */
+section('6. Every view and trigger in the shipped schema actually resolves');
+{
+  // Import the module rather than pattern-matching its template literal: the file's own
+  // header comment contains backticks, so a regex over the source silently grabbed the
+  // wrong span. Reading the exported constant is the same string the application uses.
+  const businessBundle = path.join(work, 'business-schema.mjs');
+  let ddl = '';
+  try {
+    execFileSync(path.join(ROOT, 'node_modules/.bin/esbuild'), [
+      path.join(ROOT, 'functions/lib/business/schema.ts'),
+      '--bundle', '--format=esm', '--platform=node', `--outfile=${businessBundle}`,
+      '--external:node:*',
+    ], { stdio: 'pipe' });
+    const mod = await import(pathToFileURL(businessBundle).href);
+    ddl = String(mod.BUSINESS_SCHEMA || '');
+  } catch (error) {
+    check('the business schema module could be loaded', false, String(error?.message || error).slice(0, 300));
+  }
+  check('the business schema DDL was extracted', ddl.length > 10000, `${ddl.length} chars`);
+
+  let db = null;
+  try {
+    const { DatabaseSync } = await import('node:sqlite');
+    db = new DatabaseSync(':memory:');
+  } catch (error) {
+    // node:sqlite is experimental and may be absent; that is not a schema failure.
+    check('node:sqlite is available for the schema check', false, String(error?.message || error));
+  }
+
+  if (db) {
+    // Split exactly the way the application does (functions/lib/business/catalogue.ts):
+    // comment lines are removed before splitting on ';', because a comment containing a
+    // semicolon would otherwise cut a statement in half and produce a phantom syntax error.
+    const statements = ddl
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n')
+      .split(';')
+      .map((statement) => statement.trim())
+      .filter(Boolean);
+    // Statements are applied individually and tolerantly, exactly as the production runner
+    // does (functions/lib/business/catalogue.ts), because the shipped schema declares a few
+    // indexes before the table they belong to — a real dependency the runner absorbs. What
+    // must not be tolerated is a *table*, *view* or *trigger* being skipped: that is a
+    // broken schema, not an ordering quirk.
+    let created = 0;
+    const skipped = [];
+    for (const statement of statements) {
+      try { db.exec(statement); created += 1; }
+      catch (error) { skipped.push({ statement, message: String(error?.message || error) }); }
+    }
+    check('the whole shipped schema applies to a real database, allowing the known index ordering',
+      skipped.length === skipped.filter((item) => /^CREATE INDEX/i.test(item.statement)).length,
+      skipped.filter((item) => !/^CREATE INDEX/i.test(item.statement))
+        .map((item) => `${item.statement.slice(0, 40)} → ${item.message}`).join(' | ') || `${created} applied`);
+    check('the schema created a substantial number of statements', created > 100, `${created} applied`);
+
+    const views = db.prepare(
+      "SELECT name FROM sqlite_schema WHERE type = 'view' ORDER BY name").all();
+    const triggers = db.prepare(
+      "SELECT name FROM sqlite_schema WHERE type = 'trigger' ORDER BY name").all();
+
+    // SELECT * FROM a view compiles it. A view naming a column that does not exist
+    // fails here rather than silently waiting to break an unrelated migration.
+    let unresolved = [];
+    for (const view of views) {
+      try { db.prepare(`SELECT * FROM "${view.name}" LIMIT 0`).all(); }
+      catch (error) { unresolved.push(`${view.name}: ${error.message}`); }
+    }
+    check('every view resolves against the tables it names', unresolved.length === 0,
+      unresolved.join(' | '));
+    // Not "there must be a view" — the point is that any view which *does* exist resolves.
+    // Phase 10 shipped one broken view and has none now; asserting a count would have made
+    // removing the bad view look like a regression and quietly pushed someone to add one back.
+    console.log(`  · ${views.length} view(s), ${triggers.length} trigger(s) in the shipped schema`);
+
+    // Triggers are validated on write paths; forcing sqlite_schema to re-parse with
+    // writable_schema is how SQLite itself surfaces a malformed trigger.
+    let badTrigger = null;
+    try {
+      db.exec('PRAGMA writable_schema = ON');
+      for (const trigger of triggers) db.prepare('SELECT * FROM sqlite_schema WHERE name = ?').all(trigger.name);
+      db.exec('PRAGMA writable_schema = OFF');
+    } catch (error) { badTrigger = String(error?.message || error); }
+    check('every trigger parses', badTrigger === null, String(badTrigger || ''));
+
+    // The specific regression: an unrelated ALTER TABLE must not be blocked by a view.
+    let alterError = null;
+    try {
+      db.exec('CREATE TABLE _migration_probe (id INTEGER PRIMARY KEY, doomed TEXT)');
+      db.exec('ALTER TABLE _migration_probe ADD COLUMN added TEXT');
+      db.exec('ALTER TABLE _migration_probe DROP COLUMN doomed');
+    } catch (error) { alterError = String(error?.message || error); }
+    check('an unrelated ALTER TABLE succeeds, so no dormant view blocks a migration',
+      alterError === null, String(alterError || ''));
+
+    db.close();
+  }
+}
+
 rmSync(work, { recursive: true, force: true });
 console.log(`\nSCHEMA RESILIENCE TESTS: ${passed} passed, ${failures.length} failed`);
 if (failures.length) {

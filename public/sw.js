@@ -9,7 +9,7 @@
 //
 // Bump CACHE on every release: an old worker with a different cache name
 // purges its stale shell on activate.
-const CACHE = 'code-rx-v17';
+const CACHE = 'code-rx-v18';
 const CORE = [
   '/',
   '/index.html',

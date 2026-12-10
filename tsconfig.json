@@ -26,5 +26,11 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src", "vite.config.ts"]
+  /*
+   * `shared` is listed so the business modules used by *both* the browser bundle and
+   * the Worker are typechecked by the app build too. They were invisible to `tsc` until
+   * Phase 6, which meant a break in `shared/business/*` only surfaced where it was
+   * imported — or, for a module imported nowhere yet, not at all.
+   */
+  "include": ["src", "shared", "vite.config.ts"]
 }

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useOutsideDismiss } from '../lib/useOutsideDismiss';
-import { ArrowLeft, ArrowUpRight, Home, Menu, Users, X } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, Briefcase, Home, Menu, Users, X } from 'lucide-react';
 import { NAV_LINKS } from '../data/mockData';
 import { MediaAsset } from '../data/editorSchema';
 import { getCopy, getMedia } from '../data/editorSchema';
@@ -93,6 +93,19 @@ export const Navbar = ({
               question — where do I type it — so on wide screens the header says
               the words, and the key icon stays on narrow ones. */}
           {!isDashboard && <span className="ml-3"><ClientPortalEntry variant="icon" /></span>}
+          {/* CodeRx Business Solutions — the commercial division's door.
+              A plain path link, not a hash: the division has its own addresses
+              (`/business`), which survive a refresh and can be shared. */}
+          {!isDashboard && (
+            <a
+              href="/business"
+              data-testid="nav-business-solutions"
+              className="ml-3 hidden rounded-lg px-2.5 py-2 text-[0.72rem] font-black uppercase tracking-[0.1em] text-[#244f31] transition hover:bg-[#0f2a17]/5 xl:inline-flex"
+              title="CodeRx Business Solutions — business technology, supplied and supported"
+            >
+              Business
+            </a>
+          )}
           <button
             type="button"
             onClick={onDashboardToggle}
@@ -168,6 +181,17 @@ export const Navbar = ({
               <Users className="h-4 w-4" />
               Classes &amp; Groups
             </a>
+            {!isDashboard && (
+              <a
+                href="/business"
+                onClick={() => setIsOpen(false)}
+                className="brand-nav-link flex items-center gap-2 rounded-xl px-4 py-3.5"
+                title="CodeRx Business Solutions — business technology, supplied and supported"
+              >
+                <Briefcase className="h-4 w-4" />
+                Business Solutions
+              </a>
+            )}
             <button
               type="button"
               onClick={() => {

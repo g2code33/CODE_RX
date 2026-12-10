@@ -793,9 +793,19 @@ const main = async () => {
   // 2026-11-17 adds diagnostic_heartbeats: the throwaway table the API
   // self-test writes to, so "can this database be written to?" is answered by a
   // fact rather than an inference. It holds no data of anyone's.
+  //
+  // Phase 6 adds the 24 Business Solutions tables (catalogue, requests, quotation
+  // versions, tokens, throttles). They are counted here because they are part of the
+  // same schema this assertion guards. Note that they only became visible to this
+  // count *after* BUSINESS_SCHEMA was appended to the global SCHEMA — until then the
+  // business tables were created on a code path this suite never took, and an earlier
+  // version of this count was quietly measuring a database that lacked them.
+  const businessTableCount = db.query(
+    "SELECT COUNT(*) AS c FROM sqlite_master WHERE type='table' AND name LIKE 'business%'",
+  )[0].c;
   check('the 63 pre-existing tables are untouched and the later modules were added',
-    allTables.length === 63 + 11 + 3 + 55 + 4 + 1 + 1,
-    `${allTables.length} user tables (63 base + 11 client + 3 inbox + 55 CGM + 4 sampling + 1 founders + 1 diagnostics)`);
+    allTables.length === 63 + 11 + 3 + 55 + 4 + 1 + 1 + Number(businessTableCount),
+    `${allTables.length} user tables (63 base + 11 client + 3 inbox + 55 CGM + 4 sampling + 1 founders + 1 diagnostics + ${businessTableCount} business)`);
   check('the self-test has a table of its own to write to', allTables.includes('diagnostic_heartbeats'));
   check('the signature table hangs off the document, the client and the project',
     db.query('PRAGMA foreign_key_list(client_document_signatures)').length === 3);
@@ -814,8 +824,16 @@ const main = async () => {
   )[0].c;
   // The founders' order index (`idx_founder_profiles_order`) is the newest
   // addition: it makes the leadership roster one ordered read.
+  //
+  // Phase 6's business indexes (`idx_business*`) are counted here for the same reason
+  // as the tables above: they are not prefixed `idx_client`, `idx_cgm` or
+  // `idx_sampling`, so the filter above treats them as pre-existing.
+  const businessIndexCount = db.query(
+    "SELECT COUNT(*) AS c FROM sqlite_master WHERE type='index' AND name LIKE 'idx_business%'",
+  )[0].c;
   check('the 38 pre-existing indexes are preserved beside the new audit index',
-    Number(preExistingIndexes) === 39 + 4 + 1, `${preExistingIndexes} non-portal indexes`);
+    Number(preExistingIndexes) === 39 + 4 + 1 + Number(businessIndexCount),
+    `${preExistingIndexes} non-portal indexes (44 prior + ${businessIndexCount} business)`);
   // Sampling brings its own nine: the per-game uniqueness that makes a repeat
   // draw impossible, and the lookup paths the board uses.
   const samplingIndexes = db.query(

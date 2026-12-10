@@ -1,0 +1,15 @@
+# Copy to `.dev.vars` for local development:  cp .dev.vars.example .dev.vars
+#
+# `.dev.vars` is gitignored. Never commit real values.
+
+# Signs the PHANTOM administrator into a FRESH local database.
+# This is read once, on the first boot that creates the database, to seed the
+# PHANTOM account (functions/lib/schema.ts -> ensurePhantom). If a local D1
+# already exists without it, the account will not be created later — that is by
+# design (the seed is behind the schema version gate). To start over:
+#     rm -rf .wrangler/state
+# Any local-only value will do.
+ADMIN_PASSWORD=local-dev-password
+
+# Signs local session tokens. Local value only.
+JWT_SECRET=local-dev-secret-not-a-production-value

@@ -8,8 +8,24 @@ import { allocateMemberCode, FOUNDING_CODENAMES, VAULT_SECTION_SEEDS } from './v
 import { DEFAULT_CAL_LEVELS, SCORE_RULE_SEEDS, readCalLevels, resolveCalcitoninLevel } from './score';
 import { CGM_INDEXES, CGM_SCHEMA } from './cgm/schema';
 import { SAMPLING_INDEXES, SAMPLING_SCHEMA } from './sampling/schema';
+import { BUSINESS_SCHEMA } from './business/schema';
 
-const SCHEMA = `${CGM_SCHEMA}${SAMPLING_SCHEMA}
+/**
+ * The business division's tables are appended here, exactly as
+ * `SYSTEM_ARCHITECTURE.md` §2 specifies, so that one idempotent `ensureSchema` on
+ * every cold start creates the whole platform's schema including `/business`.
+ *
+ * This was missing until Phase 6. Its absence was not visible through the catalogue
+ * (whose own `ensureBusinessCatalogue` applied the same DDL lazily) but it made every
+ * other business table invisible to `wrangler d1 execute` and to any handler that
+ * touched the database before the catalogue route had run. Phase 6's quotation
+ * requests are such a handler, which is how the gap surfaced: the sequence table did
+ * not exist at the moment the first reference was allocated.
+ *
+ * The DDL is deliberately the same constant the catalogue seeds from, so there is one
+ * definition of the business schema rather than two that could drift.
+ */
+const SCHEMA = `${CGM_SCHEMA}${SAMPLING_SCHEMA}${BUSINESS_SCHEMA}
 CREATE TABLE IF NOT EXISTS applications (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,

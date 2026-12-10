@@ -89,8 +89,10 @@ const opened = [];
 const bundle = /<script type="module"[^>]*>([\s\S]*?)<\/script>/.exec(html);
 if (!bundle) { console.log('FAIL — the shipped page carries no application bundle'); process.exit(1); }
 
-const boot = async (address, { token = null, storedUser = null } = {}) => {
-  const pageUrl = `${BASE}/${address}`;
+const boot = async (address, { token = null, storedUser = null, reducedMotion = false } = {}) => {
+  // Two address families: hash routes (`#about`) and real paths (`/business`).
+  // A path is already absolute from the origin, a hash is not.
+  const pageUrl = address.startsWith('/') ? `${BASE}${address}` : `${BASE}/${address}`;
   const appFile = path.join(os.tmpdir(), `code-rx-login-${Date.now()}-${Math.random().toString(36).slice(2)}.mjs`);
   fs.writeFileSync(appFile, bundle[1]);
 
@@ -120,7 +122,19 @@ const boot = async (address, { token = null, storedUser = null } = {}) => {
   };
   window.fetch = localFetch;
   globalThis.fetch = localFetch;
-  window.matchMedia = window.matchMedia || (() => ({ matches: false, media: '', onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return false; } }));
+  // `matchMedia` must answer the reduced-motion query truthfully, and BEFORE the
+  // bundle runs: framer-motion's `useReducedMotion` reads it during render, so a
+  // stub installed after boot would be answering a question nobody asks twice.
+  // Assigned, not `||`-defaulted: jsdom ships its own `matchMedia` that always
+  // answers false, so a fallback would silently ignore `reducedMotion`.
+  window.matchMedia = ((query) => ({
+    matches: reducedMotion && /prefers-reduced-motion/.test(String(query)),
+    media: String(query),
+    onchange: null,
+    addListener() {}, removeListener() {},
+    addEventListener() {}, removeEventListener() {},
+    dispatchEvent() { return false; },
+  }));
   window.ResizeObserver = window.ResizeObserver || class { observe() {} unobserve() {} disconnect() {} };
   window.IntersectionObserver = window.IntersectionObserver || class { observe() {} unobserve() {} disconnect() {} };
   // jsdom puts these on `window` but not on the global the bundle runs in, and
@@ -342,6 +356,206 @@ const dialogText = (page) => (page.window.document.querySelector('[role="dialog"
 // Close every window this check opened, so nothing is left running.
 for (const dom of opened) {
   try { dom.window.close(); } catch { /* already closed */ }
+}
+
+// ---------------------------------------------------------------------------
+// 4c. CodeRx Business Solutions: the Member Portal opens the login page from
+// every business address, and the division's own addresses resolve.
+//
+// The risk this exists to catch is structural. `App.tsx` returns early for
+// `/business` — it has to, because the division is a PATH while every other
+// branch reads the hash — and every early return in that file renders its own
+// scaffold. The Society navbar's Member Portal worked, the founding pages'
+// did not, and round 9 was spent fixing exactly that. So a new early return is
+// a regression candidate until this block passes.
+// ---------------------------------------------------------------------------
+{
+  const routes = ['/business', '/business/businesses', '/business/solutions',
+    '/business/services', '/business/about', '/business/contact', '/business/products'];
+  for (const route of routes) {
+    const page = await boot(route);
+    await page.waitForCondition(
+      () => !/did not finish opening/i.test(page.window.document.body.textContent || ''), 30_000);
+    // The division's own header, not the Society navbar.
+    const arrived = await page.waitFor(/Business Solutions/i, 25_000);
+    check(`${route}: the Business Solutions page renders`, arrived, page.body().slice(0, 160));
+    check(`${route}: it is not the Society home page`,
+      !/Coding the Future of Pharmacy/i.test(page.body()), page.body().slice(0, 160));
+    check(`${route}: document.title names the page`,
+      /CodeRx Business Solutions/.test(page.window.document.title), page.window.document.title);
+
+    // The door. `biz-member-portal` is the division's header control; it is
+    // wired to the same handler the Society navbar uses.
+    const portal = page.window.document.querySelector('[data-testid="biz-member-portal"]');
+    check(`${route}: the Member Portal control is on the page`, Boolean(portal), page.body().slice(0, 140));
+    if (!portal) continue;
+    portal.dispatchEvent(new page.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    const dialog = await page.waitForCondition(
+      () => Boolean(page.window.document.querySelector('[role="dialog"]')), 20_000);
+    check(`${route}: it opens the login page`, dialog, page.body().slice(0, 140));
+    const form = page.window.document.querySelector('[role="dialog"]');
+    check(`${route}: the login page asks for a password`,
+      Boolean(form?.querySelector('input[type="password"]')), (form?.textContent || '').slice(0, 100));
+  }
+
+  // The reserved presentation plate must not be a stock photograph: the phase
+  // forbids filling the hero with unrelated imagery, and the booklet's own image
+  // notes record that its photographs are not permission-cleared.
+  {
+    const page = await boot('/business');
+    await page.waitFor(/Start smart and simple/i, 25_000);
+    const heroImages = [...page.window.document.querySelectorAll('main img')];
+    check('/business: the hero has no stock photograph standing in for the ecosystem',
+      heroImages.length === 0, `${heroImages.length} images in main`);
+    // Phase 3 replaced the reserved plate with the working ecosystem. The
+    // composition layer is still decorative to a screen reader — the twelve
+    // objects are exposed through the real <ul> beside it.
+    check('/business: the ecosystem is present and its composition is decorative',
+      Boolean(page.window.document.querySelector('.biz-ecosystem'))
+        && page.window.document.querySelector('.biz-ecosystem-stage')?.getAttribute('aria-hidden') === 'true');
+    // 364px-class layout is checked in the real-browser sweep; here the contract
+    // is that no price is asserted anywhere on a page whose source is a draft.
+    const body = page.body();
+    check('/business: no cedi figure is printed', !/GH\u20B5\s*\d/i.test(body), (body.match(/GH\u20B5[^<]{0,20}/) || [''])[0]);
+  }
+
+  // The visual direction: the division is a section of the Society website, so
+  // it must adopt that website's own light language — not the printed booklet's
+  // green-and-gold. These assert the *computed* result, so a token rename that
+  // quietly reintroduced a dark page would fail here.
+  {
+    const page = await boot('/business');
+    await page.waitFor(/Start smart and simple/i, 25_000);
+    const win = page.window;
+    const sheet = win.document.createElement('style');
+    sheet.textContent = '.biz { color: rgb(1, 2, 3); }';
+    win.document.head.appendChild(sheet);
+    const bizRoot = win.document.querySelector('.biz');
+    check('/business: the division root exists', Boolean(bizRoot));
+    check('/business: the page ground is light, not forest',
+      Boolean(bizRoot) && !/rgb\(6, 37, 28\)|rgb\(4, 27, 20\)/.test(
+        (win.getComputedStyle(bizRoot).backgroundColor || '')), 
+      bizRoot ? win.getComputedStyle(bizRoot).backgroundColor : '');
+    // The single dark plate is allowed and expected — it is the ecosystem stage.
+    const stage = win.document.querySelector('.biz-plate');
+    check('/business: one dark stage survives for the ecosystem', Boolean(stage));
+    // And nothing anywhere may carry the old print palette as a class name.
+    const html = win.document.querySelector('.biz').outerHTML;
+    check('/business: no forest/gold/cream band classes remain',
+      !/biz-section--(forest|cream|deep|dark)\b/.test(html),
+      (html.match(/biz-section--[a-z]+/g) || []).slice(0, 6).join(' '));
+  }
+
+  // Reduced motion must not hide content. The division's reveals animate
+  // opacity from 0, which is safe only because `useBusinessMotion` returns
+  // `initial={false}` when the visitor has asked for reduced motion. If that
+  // ever regressed, a reduced-motion visitor would be shown a page of invisible
+  // sections — the exact failure the "motion never blocks content" rule names.
+  {
+    const page = await boot('/business', { reducedMotion: true });
+    await page.waitFor(/Start smart and simple/i, 25_000);
+    const hidden = page.window.document.querySelectorAll(
+      '.biz [style*="opacity: 0"], .biz [style*="opacity:0"]',
+    );
+    check('reduced motion: no section is left invisible waiting for an animation',
+      hidden.length === 0, `${hidden.length} element(s) at opacity 0`);
+    check('reduced motion: the headline is still rendered',
+      /Start smart and simple/i.test(page.body()));
+    // The promise the division repeats: this is a quotation, never an order.
+    check('reduced motion: the enquiry wording is present, not a cart',
+      /enquiry, not an order/i.test(page.body()), page.body().slice(0, 120));
+    // The risk is a *working* commerce affordance, not the word "checkout" —
+    // "a fast, reliable checkout counter" is the booklet's own wording for a
+    // POS till, so matching the bare word would fail on correct copy.
+    const commerce = page.window.document.querySelector(
+      '[data-testid*="cart"], [data-testid*="checkout"], .cart, .checkout, button[aria-label*="cart" i]',
+    );
+    check('reduced motion: no cart or checkout control exists', commerce === null,
+      commerce ? (commerce.outerHTML || '').slice(0, 100) : '');
+    check('reduced motion: nothing offers to add a product to a basket',
+      !/add to (cart|basket|bag)/i.test(page.body()));
+  }
+
+  // An unknown business address must say so rather than silently pretend.
+  {
+    const page = await boot('/business/does-not-exist');
+    await page.waitFor(/Business Solutions/i, 25_000);
+    check('/business/<unknown>: the visitor is told there is no page there',
+      /no page at that address/i.test(page.body()), page.body().slice(0, 200));
+  }
+
+  // A structural outline of the landing page. This is not decoration: it is
+  // the checkable form of "the page has the six bands, in order, with one h1",
+  // and it is what a reader of this file can inspect instead of a screenshot.
+  {
+    const page = await boot('/business');
+    await page.waitFor(/Start smart and simple/i, 25_000);
+    const doc = page.window.document;
+    const bands = [...doc.querySelectorAll('.biz section')]
+      .map((section) => [...section.classList].find((c) => c.startsWith('biz-section--')) || '');
+    // Phase 3 grew the page from six bands to seven: Featured products now sits
+    // between Solutions and the Setup Studio.
+    check('/business: the landing page is seven bands', bands.length === 7, bands.join(' '));
+    // The division now uses the Society website's own light language, which has
+    // exactly two band grounds (white and one shade deeper) plus the single
+    // dark stage. So the property that matters is not "many colours" but that
+    // **adjacent bands never share a ground** — otherwise two sections read as
+    // one, which is precisely what the bands exist to prevent.
+    const sameNeighbour = bands.filter((band, i) => i > 0 && band === bands[i - 1]);
+    check('/business: adjacent bands never share a ground',
+      sameNeighbour.length === 0, bands.join(' '));
+    check('/business: the light theme is in use, not the booklet palette',
+      bands.ok !== false && !bands.some((b) => /forest|cream/.test(b)), bands.join(' '));
+    check('/business: exactly one h1 on the page',
+      doc.querySelectorAll('.biz h1').length === 1,
+      String(doc.querySelectorAll('.biz h1').length));
+    // The slogan is still on the page, but as the eyebrow above the headline.
+    // Phase 3 gave the h1 the job of saying what the division actually is.
+    check('/business: the booklet slogan is kept, and the h1 states the scope',
+      /start smart and simple/i.test(doc.querySelector('.biz-eyebrow')?.textContent || '')
+        && /every piece of technology/i.test(doc.querySelector('.biz h1')?.textContent || ''),
+      doc.querySelector('.biz h1')?.textContent || 'no h1');
+
+    // Heading order: no level may be skipped going down the page.
+    const levels = [...doc.querySelectorAll('.biz h1, .biz h2, .biz h3, .biz h4')]
+      .map((h) => Number(h.tagName[1]));
+    const jumps = levels.filter((lv, i) => i > 0 && lv > levels[i - 1] + 1);
+    check('/business: the heading order never skips a level', jumps.length === 0,
+      levels.join(','));
+
+    // Every in-page link must resolve to a page that exists.
+    const hrefs = [...doc.querySelectorAll('.biz a[href^="/business"]')]
+      // Anchors are part of the design: "Pharmacy -> POS devices" links to
+      // /business/solutions#pos. The page is what has to exist; the fragment is
+      // checked against the rendered page by the Phase 3 suite.
+      .map((a) => a.getAttribute('href').split('?')[0].split('#')[0].replace(/\/$/, '') || '/business');
+    const known = new Set(['/business', '/business/businesses', '/business/solutions',
+      '/business/products', '/business/setup', '/business/services',
+      '/business/quotations', '/business/about', '/business/contact']);
+    const broken = [...new Set(hrefs)].filter((h) => !known.has(h));
+    check('/business: every division link points at a real page', broken.length === 0, broken.join(' '));
+
+    // The way back to the Society, from the header and the footer.
+    const back = [...doc.querySelectorAll('.biz a')]
+      .filter((a) => a.getAttribute('href') === '/' && /society/i.test(a.textContent || ''));
+    check('/business: there is a way back to Code Rx Society', back.length >= 1,
+      String(back.length));
+    check('/business: the division names its parent organisation',
+      /Code Rx Society/i.test(page.body()));
+  }
+
+  // The Society's own pages must still work, and must still carry the way in.
+  {
+    const page = await boot('#home');
+    await page.waitFor(/Coding the Future of Pharmacy/i, 25_000);
+    const door = page.window.document.querySelector('[data-testid="nav-business-solutions"]');
+    check('the Society navbar links into Business Solutions', Boolean(door),
+      page.body().slice(0, 140));
+    check('that link is a path, so it survives a refresh',
+      door?.getAttribute('href') === '/business', door?.getAttribute('href') || '(none)');
+    check('the Society home page did not become the division',
+      !/Start smart and simple/i.test(page.body()));
+  }
 }
 
 // ---------------------------------------------------------------------------

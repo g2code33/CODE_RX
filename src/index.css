@@ -3419,3 +3419,2134 @@ h3.vault-rich-text {
   .sampling-entry-button span { display: none; }
   .sampling-entry-button { padding: 0.42rem 0.55rem; }
 }
+
+/* ===========================================================================
+   CodeRx Business Solutions — scoped design system
+   ---------------------------------------------------------------------------
+   WHITE / LIGHT — the CodeRx Society website's own visual language.
+
+   This replaces an earlier forest-green / gold / cream block. That block took
+   its colours from the printed mini booklet; the division is a section of the
+   *website*, and the website is the visual authority. The booklet remains the
+   content and offering reference — see `src/data/business.ts`, where every list
+   names its booklet page — but its print palette is no longer the web theme.
+
+   Provenance
+   ----------
+   Every value below is either the parent site's own `:root` token (referenced,
+   never redefined) or one of the two literal greens the parent's components
+   already use. Nothing here is invented.
+
+       --brand-ink               #ffffff   the page
+       --brand-deep              #f8fafc   alternating band
+       --brand-panel             #ffffff   card surface
+       --brand-panel-strong      #f1f5f9   card surface, raised/hover
+       --brand-line              #e2e8f0   border
+       --brand-text              #0f172a   primary ink
+       --brand-text-secondary    #475569   secondary ink
+       --brand-muted             #64748b   muted ink
+       --brand-green             #15803d   emphasis green  (text-safe)
+       --brand-lime              #16a34a   bright green    (fill only)
+       --brand-white             #0f172a   (note: this token IS the ink, not white)
+
+   Contrast, measured against the real tokens (WCAG 2.1):
+       #0f172a on white ....... 17.85 AAA     #64748b on white ....... 4.76 AA
+       #0f172a on #f8fafc ..... 17.06 AAA     #64748b on #f8fafc ..... 4.55 AA
+       #475569 on white ....... 7.58 AAA      #15803d on white ....... 5.02 AA
+       #475569 on #f8fafc ..... 7.24 AAA      #15803d on #f8fafc ..... 4.79 AA
+       #03170a on #16a34a ..... 5.63 AA  (primary button, as the parent styles it)
+
+   THE ONE RULE THAT CARRIES OVER
+   -----------------------------
+   `--brand-lime` #16a34a is **3.30 on white** — it FAILS as small text, exactly
+   as the booklet's gold did. The parent already resolves this with
+   `.brand-number` / `.brand-eyebrow`, both of which use `--brand-green`
+   (#15803d, 5.02) for small labels and keep lime for fills, hairlines and
+   dark-ground accents. The division follows the same split: **green for text,
+   lime for fill.**
+
+   Scope
+   -----
+   Everything is under `.biz`. `:root` is referenced, never written. No bare
+   element selector appears, and no `brand-*` class is redefined — the division
+   borrows the parent's language without changing it.
+   =========================================================================== */
+
+.biz {
+  /* --- surfaces, straight from the parent ----------------------------- */
+  --biz-page: var(--brand-ink);            /* #ffffff */
+  --biz-band: var(--brand-deep);           /* #f8fafc */
+  --biz-surface: var(--brand-panel);       /* #ffffff */
+  --biz-surface-raised: var(--brand-panel-strong); /* #f1f5f9 */
+  --biz-line: var(--brand-line);           /* #e2e8f0 */
+
+  /* --- ink ------------------------------------------------------------ */
+  --biz-text: var(--brand-text);           /* #0f172a */
+  --biz-text-secondary: var(--brand-text-secondary); /* #475569 */
+  --biz-muted-text: var(--brand-muted);    /* #64748b */
+
+  /* --- the two greens, with the parent's own division of labour ------- */
+  --biz-accent: var(--brand-green);        /* #15803d — text-safe */
+  --biz-accent-bright: var(--brand-lime);  /* #16a34a — fill only */
+  --biz-accent-ink: #03170a;               /* on a lime fill */
+  --biz-accent-soft: rgba(21, 128, 61, 0.07);
+  --biz-accent-line: rgba(22, 163, 74, 0.22);
+  --biz-accent-ring: rgba(21, 128, 61, 0.35);
+
+  /* --- the one dark surface ------------------------------------------
+     The parent uses #040704 as the ground for exactly two things: the hero
+     brand panel and the Connect Card. The division uses it once, for the
+     floating-ecosystem stage, and nowhere else. It is not a theme. */
+  --biz-stage: #040704;
+  /* Lime is a *fill and stage-ink* colour only: 3.30:1 on white is too low for
+     text. Declared once here so the stage rules below never repeat the hex. */
+  --biz-stage-ink-lime: #b8ff3d;
+  --biz-on-stage: #f2f8ed;
+  --biz-on-stage-muted: #9db3a8;
+  --biz-stage-line: rgba(22, 163, 74, 0.25);
+
+  /* --- semantic tokens the phase requires ----------------------------- */
+  --biz-primary: var(--brand-green);
+  --biz-primary-foreground: #ffffff;
+  --biz-border: var(--brand-line);
+  --biz-focus-ring: var(--brand-green);
+  --biz-success: #15803d;
+  --biz-warning: #b45309;
+  --biz-error: #b91c1c;
+
+  /* --- shadows: the parent's card shadow, at three weights ------------- */
+  --biz-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --biz-shadow-card: 0 1px 3px rgba(15, 23, 42, 0.08), 0 14px 30px -16px rgba(15, 23, 42, 0.18);
+  --biz-shadow-lift: 0 2px 6px rgba(15, 23, 42, 0.08), 0 24px 48px -20px rgba(15, 23, 42, 0.22);
+
+  /* --- geometry ------------------------------------------------------- */
+  --biz-radius-sm: 0.6rem;
+  --biz-radius-md: 0.9rem;
+  --biz-radius-lg: 1.35rem;
+  --biz-radius-xl: 1.75rem;
+  --biz-nav-height: 4.25rem;
+
+  /* --- motion --------------------------------------------------------- */
+  --biz-dur-instant: 80ms;
+  --biz-dur-fast: 160ms;
+  --biz-dur-base: 240ms;
+  --biz-dur-slow: 400ms;
+  --biz-dur-cinema: 700ms;
+  --biz-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --biz-ease-inout: cubic-bezier(0.65, 0, 0.35, 1);
+  --biz-ease-soft: cubic-bezier(0.4, 0, 0.2, 1);
+
+  background: var(--biz-page);
+  color: var(--biz-text);
+  isolation: isolate;
+  overflow-x: hidden;
+}
+
+/* --- layout ------------------------------------------------------------- */
+
+.biz-container {
+  width: 100%;
+  max-width: 1180px;
+  margin-inline: auto;
+  padding-inline: 1.25rem;
+}
+
+@media (min-width: 640px) {
+  .biz-container { padding-inline: 2rem; }
+}
+
+@media (min-width: 1024px) {
+  .biz-container { padding-inline: 2.5rem; }
+}
+
+.biz-section {
+  position: relative;
+  padding-block: 3.5rem;
+  scroll-margin-top: 5rem;
+}
+
+@media (min-width: 768px) {
+  .biz-section { padding-block: 5.5rem; }
+}
+
+/* Bands, not blocks of colour. The parent separates sections with a 1px line on
+   a white page (`--brand-line`) and alternates to `--brand-deep`. */
+.biz-section--white { background: var(--biz-page); color: var(--biz-text); }
+.biz-section--light { background: var(--biz-band); color: var(--biz-text); }
+
+.biz-section--white + .biz-section--white,
+.biz-section--light + .biz-section--light {
+  border-top: 1px solid var(--biz-line);
+}
+
+/* The single dark band: the hero's ecosystem stage. */
+.biz-section--stage {
+  background: var(--biz-stage);
+  color: var(--biz-on-stage);
+}
+
+/* A faint green wash, the parent's own trick, as a *static* layer. */
+.biz-wash {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(52rem 26rem at 18% -10%, rgba(22, 163, 74, 0.07), transparent 62%);
+}
+
+.biz-section--stage .biz-wash {
+  background: radial-gradient(34rem 20rem at 50% 30%, rgba(22, 163, 74, 0.16), transparent 66%);
+}
+
+/* --- type --------------------------------------------------------------- */
+
+/* Matches `.brand-eyebrow` exactly: green, 0.72rem, 0.22em, with a rule. */
+.biz-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0;
+  color: var(--biz-accent);
+  font-size: 0.72rem;
+  line-height: 1;
+  font-weight: 900;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+}
+
+.biz-eyebrow::before {
+  content: "";
+  width: 1.9rem;
+  height: 1px;
+  background: currentColor;
+}
+
+.biz-section--stage .biz-eyebrow { color: var(--biz-stage-ink-lime); }
+
+/* `.brand-title` weights: heavy, tightly tracked, tight leading. */
+.biz-display {
+  font-size: clamp(2.05rem, 5.2vw, 3.4rem);
+  line-height: 1.02;
+  letter-spacing: -0.045em;
+  font-weight: 900;
+  margin: 0;
+  text-wrap: balance;
+  color: var(--biz-text);
+}
+
+.biz-h2 {
+  font-size: clamp(1.5rem, 3.2vw, 2.15rem);
+  line-height: 1.1;
+  letter-spacing: -0.035em;
+  font-weight: 900;
+  margin: 0;
+  text-wrap: balance;
+  color: var(--biz-text);
+}
+
+.biz-h3 {
+  font-size: 1.0625rem;
+  line-height: 1.32;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  margin: 0;
+  color: var(--biz-text);
+}
+
+.biz-lead {
+  font-size: clamp(1rem, 1.5vw, 1.125rem);
+  line-height: 1.72;
+  margin: 0;
+  color: var(--biz-text-secondary);
+  max-width: 62ch;
+}
+
+.biz-body {
+  font-size: 0.9375rem;
+  line-height: 1.7;
+  margin: 0;
+  color: var(--biz-text-secondary);
+}
+
+.biz-small {
+  font-size: 0.8125rem;
+  line-height: 1.62;
+  margin: 0;
+  color: var(--biz-muted-text);
+}
+
+/* The dark stage keeps its own ink. */
+.biz-section--stage .biz-display,
+.biz-section--stage .biz-h2,
+.biz-section--stage .biz-h3 { color: #ffffff; }
+.biz-section--stage .biz-lead { color: #c8d5cf; }  /* a neutral light grey on the stage: 13.38 AAA */
+.biz-section--stage .biz-body { color: var(--biz-on-stage-muted); }
+.biz-section--stage .biz-small { color: var(--biz-on-stage-muted); }
+
+.biz-num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* --- surfaces ----------------------------------------------------------- */
+
+/* `.brand-card`'s construction: 1px line, 1.35rem radius, white panel, real
+   shadow. Hover lifts 3px and warms the border to the accent — the parent's
+   `.brand-card-hover`, at a lighter weight. */
+.biz-card {
+  position: relative;
+  border: 1px solid var(--biz-line);
+  border-radius: var(--biz-radius-lg);
+  background: var(--biz-surface);
+  box-shadow: var(--biz-shadow-sm);
+  color: var(--biz-text);
+  padding: 1.5rem;
+  transition: border-color var(--biz-dur-fast) var(--biz-ease-out),
+              box-shadow var(--biz-dur-fast) var(--biz-ease-out),
+              transform var(--biz-dur-fast) var(--biz-ease-out);
+}
+
+.biz-section--stage .biz-card {
+  background: rgba(4, 7, 4, 0.6);
+  border-color: var(--biz-stage-line);
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.biz-card--interactive:hover {
+  border-color: var(--biz-accent-line);
+  box-shadow: var(--biz-shadow-lift);
+  transform: translateY(-3px);
+}
+
+.biz-card--interactive:focus-within {
+  border-color: var(--biz-accent);
+}
+
+.biz-rule {
+  height: 1px;
+  border: 0;
+  background: var(--biz-line);
+  margin: 0;
+}
+
+.biz-section--stage .biz-rule { background: var(--biz-stage-line); }
+
+/* --- the ecosystem stage ------------------------------------------------
+   One dark plate on a white page: the hero's floating technology. It is the
+   parent's own #040704 panel treatment — the same ground the Society hero uses
+   for its brand card — with a fine green grid and a soft centre light. Static:
+   nothing animates here except the objects themselves. */
+
+.biz-plate {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--brand-line);
+  border-radius: var(--biz-radius-xl);
+  background: var(--biz-stage);
+  box-shadow: 0 24px 60px -28px rgba(15, 23, 42, 0.45), 0 2px 8px rgba(15, 23, 42, 0.10);
+  aspect-ratio: 4 / 3;
+  display: grid;
+  place-items: center;
+  isolation: isolate;
+}
+
+@media (min-width: 1024px) {
+  .biz-plate { aspect-ratio: 5 / 4; }
+}
+
+.biz-plate::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(184, 255, 61, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(184, 255, 61, 0.05) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: radial-gradient(circle at 50% 46%, #000 30%, transparent 76%);
+  -webkit-mask-image: radial-gradient(circle at 50% 46%, #000 30%, transparent 76%);
+}
+
+.biz-plate::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 42%, rgba(22, 163, 74, 0.20), transparent 58%);
+  pointer-events: none;
+}
+
+.biz-plate-inner {
+  position: relative;
+  z-index: 1;
+  text-align: center;
+  padding: 1.5rem;
+}
+
+/* --- buttons ------------------------------------------------------------ */
+
+/* `.brand-button`: pill, lime fill, near-black ink, uppercase, 900 weight. */
+.biz-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  min-height: 44px;
+  padding: 0.85rem 1.35rem;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 0.76rem;
+  font-weight: 900;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  line-height: 1;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background-color var(--biz-dur-fast) var(--biz-ease-out),
+              border-color var(--biz-dur-fast) var(--biz-ease-out),
+              color var(--biz-dur-fast) var(--biz-ease-out),
+              box-shadow var(--biz-dur-fast) var(--biz-ease-out),
+              transform var(--biz-dur-instant) var(--biz-ease-out);
+}
+
+.biz-btn:active { transform: translateY(1px); }
+
+.biz-btn--primary {
+  background: var(--biz-accent-bright);
+  border-color: var(--biz-accent-bright);
+  color: var(--biz-accent-ink);
+  box-shadow: 0 4px 14px -6px rgba(22, 163, 74, 0.55);
+}
+
+.biz-btn--primary:hover {
+  background: #16753a;
+  border-color: #16753a;
+  color: #f2f8ed;
+  box-shadow: 0 10px 22px -10px rgba(22, 163, 74, 0.6);
+  transform: translateY(-1px);
+}
+
+/* Secondary: the parent's outlined treatment on white. */
+.biz-btn--secondary {
+  background: #ffffff;
+  border-color: var(--biz-line);
+  color: var(--biz-text);
+  box-shadow: var(--biz-shadow-sm);
+}
+
+.biz-btn--secondary:hover {
+  border-color: var(--biz-accent);
+  color: var(--biz-accent);
+  box-shadow: var(--biz-shadow-card);
+}
+
+.biz-btn--quiet {
+  background: transparent;
+  border-color: transparent;
+  color: var(--biz-accent);
+  box-shadow: none;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.875rem;
+  font-weight: 700;
+  padding-inline: 0.4rem;
+}
+
+.biz-btn--quiet:hover { color: #0f5f2f; }
+
+/* On the dark stage the secondary inverts. */
+.biz-section--stage .biz-btn--secondary {
+  background: rgba(242, 248, 237, 0.06);
+  border-color: rgba(202, 255, 133, 0.4);
+  color: #f2f8ed;
+  box-shadow: none;
+}
+
+.biz-section--stage .biz-btn--secondary:hover {
+  border-color: var(--biz-stage-ink-lime);
+  color: var(--biz-stage-ink-lime);
+  background: rgba(184, 255, 61, 0.08);
+}
+
+.biz-btn[aria-disabled="true"],
+.biz-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+  box-shadow: none;
+}
+
+/* --- focus -------------------------------------------------------------- */
+
+.biz a:focus-visible,
+.biz button:focus-visible,
+.biz [tabindex]:focus-visible,
+.biz input:focus-visible,
+.biz select:focus-visible,
+.biz textarea:focus-visible {
+  outline: 2px solid var(--biz-focus-ring);
+  outline-offset: 3px;
+  border-radius: var(--biz-radius-sm);
+}
+
+.biz-section--stage a:focus-visible,
+.biz-section--stage button:focus-visible {
+  outline-color: var(--biz-stage-ink-lime);
+}
+
+/* --- navigation --------------------------------------------------------- */
+
+/* The parent's navbar: white, a hairline, and a soft shadow once scrolled. */
+.biz-nav {
+  position: sticky;
+  top: 0;
+  z-index: 60;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--biz-line);
+}
+
+.biz-nav-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  height: var(--biz-nav-height);
+}
+
+.biz-nav-link {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: 0.6rem;
+  color: var(--biz-text-secondary);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color var(--biz-dur-fast) var(--biz-ease-out);
+}
+
+.biz-nav-link:hover { color: var(--biz-text); }
+
+.biz-nav-link[aria-current="page"] { color: var(--biz-accent); }
+
+.biz-nav-link[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  left: 0.6rem;
+  right: 0.6rem;
+  bottom: 0.35rem;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--biz-accent-bright);
+}
+
+.biz-mobile-sheet {
+  border-top: 1px solid var(--biz-line);
+  background: #ffffff;
+  box-shadow: 0 16px 32px -20px rgba(15, 23, 42, 0.28);
+}
+
+.biz-mobile-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 48px;
+  padding: 0.75rem 0.25rem;
+  border-bottom: 1px solid var(--biz-line);
+  color: var(--biz-text);
+  font-size: 0.9375rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.biz-mobile-link[aria-current="page"] { color: var(--biz-accent); }
+
+/* --- footer ------------------------------------------------------------- */
+
+/* The parent's footer sits one shade below the page: `--brand-deep`. */
+.biz-footer {
+  background: var(--biz-band);
+  border-top: 1px solid var(--biz-line);
+  color: var(--biz-text-secondary);
+}
+
+.biz-footer-link {
+  color: var(--biz-text-secondary);
+  font-size: 0.875rem;
+  text-decoration: none;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  transition: color var(--biz-dur-fast) var(--biz-ease-out);
+}
+
+.biz-footer-link:hover { color: var(--biz-accent); }
+
+/* --- chips -------------------------------------------------------------- */
+
+/* A word and a rule, not colour alone: readable in greyscale and in print. */
+.biz-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.28rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid var(--biz-accent-line);
+  background: var(--biz-accent-soft);
+  font-size: 0.68rem;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--biz-accent);
+}
+
+.biz-section--stage .biz-chip {
+  border-color: rgba(202, 255, 133, 0.35);
+  background: rgba(184, 255, 61, 0.08);
+  color: var(--biz-stage-ink-lime);
+}
+
+/* --- loading and empty -------------------------------------------------- */
+
+.biz-skeleton {
+  border-radius: var(--biz-radius-md);
+  background: linear-gradient(
+    90deg,
+    rgba(15, 23, 42, 0.05) 25%,
+    rgba(15, 23, 42, 0.09) 37%,
+    rgba(15, 23, 42, 0.05) 63%
+  );
+  background-size: 400% 100%;
+  animation: biz-shimmer 1.4s var(--biz-ease-inout) infinite;
+}
+
+@keyframes biz-shimmer {
+  from { background-position: 100% 50%; }
+  to { background-position: 0 50%; }
+}
+
+.biz-spinner {
+  width: 1.15rem;
+  height: 1.15rem;
+  border-radius: 50%;
+  border: 2px solid rgba(15, 23, 42, 0.12);
+  border-top-color: var(--biz-accent);
+  animation: biz-spin 0.7s linear infinite;
+}
+
+@keyframes biz-spin {
+  to { transform: rotate(360deg); }
+}
+
+.biz-empty {
+  border: 1px dashed var(--brand-line);
+  border-radius: var(--biz-radius-lg);
+  padding: 2.5rem 1.5rem;
+  text-align: center;
+  background: var(--biz-band);
+}
+
+/* --- accessibility ------------------------------------------------------ */
+
+.biz-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.biz-skip {
+  position: absolute;
+  left: 1rem;
+  top: -4rem;
+  z-index: 100;
+  padding: 0.7rem 1.1rem;
+  border-radius: 999px;
+  background: var(--biz-accent-bright);
+  color: var(--biz-accent-ink);
+  font-size: 0.8rem;
+  font-weight: 900;
+  text-decoration: none;
+  transition: top var(--biz-dur-fast) var(--biz-ease-out);
+}
+
+.biz-skip:focus { top: 0.75rem; }
+
+/* --- reduced motion -----------------------------------------------------
+   The global rule at the top of this stylesheet already collapses transitions
+   and animations. This block keeps the division's own promise even if that rule
+   is ever changed, and it removes motion without removing information: the
+   shimmer and the spinner settle on a static, visible state. */
+
+@media (prefers-reduced-motion: reduce) {
+  .biz *,
+  .biz *::before,
+  .biz *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .biz-skeleton {
+    animation: none !important;
+    background: rgba(15, 23, 42, 0.06);
+  }
+
+  .biz-spinner {
+    animation: none !important;
+    border-top-color: var(--biz-accent);
+  }
+
+  .biz-card--interactive:hover { transform: none; }
+}
+
+/* --- portrait phones ----------------------------------------------------
+   364 px is the width this project's own browser sweeps test at. */
+
+@media (max-width: 400px) {
+  .biz-container { padding-inline: 1rem; }
+  .biz-section { padding-block: 2.75rem; }
+  .biz-card { padding: 1.15rem; }
+  .biz-btn { width: 100%; }
+  .biz-btn--inline { width: auto; }
+}
+
+/* ===========================================================================
+   The floating technology ecosystem (Phase 3)
+   ---------------------------------------------------------------------------
+   Layered visual inspection on the one dark surface. The depth is *stamped*:
+   each object carries a static blur, opacity and scale by band, and a slow
+   phase-offset float. Nothing here computes a camera or projects perspective.
+
+   All of it is transform/opacity, so the whole composition animates on the
+   compositor and never triggers layout.
+   =========================================================================== */
+
+.biz-ecosystem {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  min-width: 0;
+}
+
+.biz-ecosystem-plate {
+  /* Taller than wide: a counter with things stacked on it, which is the shape a
+     real setup has. The generic 4:3 plate is for the older, emptier region. */
+  aspect-ratio: 1 / 1;
+  border-radius: var(--biz-radius-xl);
+}
+
+@media (min-width: 640px) {
+  .biz-ecosystem-plate { aspect-ratio: 5 / 4; }
+}
+
+@media (min-width: 1024px) {
+  .biz-ecosystem-plate { aspect-ratio: 6 / 5; }
+}
+
+.biz-ecosystem-glow {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(22rem 15rem at 50% 38%, rgba(22, 163, 74, 0.22), transparent 68%),
+    radial-gradient(30rem 20rem at 50% 108%, rgba(184, 255, 61, 0.07), transparent 70%);
+}
+
+.biz-ecosystem-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+.biz-ecosystem-cluster {
+  position: absolute;
+  inset: 0;
+  /* A hint of perspective makes the depth bands read as depth; it is applied
+     once to the group, not per object, and it never animates. */
+  transform-style: preserve-3d;
+}
+
+.biz-eco-object {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  /* `--eco-size` is set inline per object from its `scale`. */
+  width: var(--eco-size, 3rem);
+}
+
+.biz-eco-button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  padding: 0;
+  border: 1px solid rgba(202, 255, 133, 0.22);
+  border-radius: 22%;
+  background:
+    linear-gradient(158deg, rgba(184, 255, 61, 0.10), rgba(4, 7, 4, 0.72));
+  color: #dff5e2;
+  cursor: grab;
+  will-change: transform;
+  transition: border-color var(--biz-dur-fast) var(--biz-ease-out),
+              background-color var(--biz-dur-fast) var(--biz-ease-out),
+              box-shadow var(--biz-dur-fast) var(--biz-ease-out);
+}
+
+.biz-eco-button:hover,
+.biz-eco-button:focus-visible {
+  border-color: rgba(184, 255, 61, 0.6);
+  box-shadow: 0 0 0 1px rgba(184, 255, 61, 0.18), 0 10px 24px -12px rgba(0, 0, 0, 0.8);
+}
+
+.biz-eco-object.is-active .biz-eco-button {
+  border-color: var(--biz-stage-ink-lime);
+  background: linear-gradient(158deg, rgba(184, 255, 61, 0.24), rgba(4, 7, 4, 0.8));
+  box-shadow: 0 0 0 1px rgba(184, 255, 61, 0.35), 0 12px 28px -12px rgba(0, 0, 0, 0.85);
+}
+
+.biz-eco-icon {
+  width: 52%;
+  height: 52%;
+  color: #eaffd8;
+}
+
+/* The label appears on hover/focus/active only — the composition must read as
+   objects first, and twelve permanent labels would be a legend, not a hero. */
+.biz-eco-label {
+  position: absolute;
+  bottom: calc(100% + 0.4rem);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0.2rem 0.45rem;
+  border-radius: 999px;
+  background: rgba(4, 7, 4, 0.92);
+  border: 1px solid rgba(202, 255, 133, 0.3);
+  color: #eaffd8;
+  font-size: 0.6rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--biz-dur-fast) var(--biz-ease-out);
+}
+
+.biz-eco-button:hover .biz-eco-label,
+.biz-eco-button:focus-visible .biz-eco-label,
+.biz-eco-object.is-active .biz-eco-label {
+  opacity: 1;
+}
+
+/* A small solid marker, so the selected object is identifiable without relying
+   on the border colour alone (colour-blind safety). */
+.biz-eco-marker {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--biz-stage-ink-lime);
+  box-shadow: 0 0 0 2px #040704;
+}
+
+/* The caption sits inside the plate, bottom-left, so the composition always
+   explains itself without a separate block of copy. */
+.biz-ecosystem-caption {
+  position: absolute;
+  z-index: 2;
+  left: 0.9rem;
+  right: 0.9rem;
+  bottom: 0.8rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: 0.7rem;
+  background: rgba(4, 7, 4, 0.72);
+  border: 1px solid rgba(202, 255, 133, 0.16);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.biz-ecosystem-caption-title {
+  margin: 0;
+  font-size: 0.66rem;
+  font-weight: 900;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--biz-stage-ink-lime);
+}
+
+.biz-ecosystem-caption-body {
+  margin: 0.15rem 0 0;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: #9db3a8;
+}
+
+/* --- the inspector ------------------------------------------------------- */
+
+.biz-ecosystem-inspector {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 4.25rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--biz-line);
+  border-radius: var(--biz-radius-md);
+  background: var(--biz-surface);
+  box-shadow: var(--biz-shadow-sm);
+}
+
+.biz-eco-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 0.4rem 0.7rem;
+  border: 1px solid var(--biz-line);
+  border-radius: 999px;
+  background: var(--biz-surface);
+  color: var(--biz-text-secondary);
+  font-size: 0.72rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: border-color var(--biz-dur-fast) var(--biz-ease-out),
+              color var(--biz-dur-fast) var(--biz-ease-out);
+}
+
+.biz-eco-reset:hover {
+  border-color: var(--biz-accent);
+  color: var(--biz-accent);
+}
+
+/* --- the accessible list ------------------------------------------------- */
+
+/* Visible, not `sr-only`: it is the keyboard and small-screen route into the
+   same twelve objects, and hiding it would make the composition mouse-only. */
+.biz-ecosystem-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.biz-ecosystem-list-item {
+  min-height: 32px;
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--biz-line);
+  border-radius: 999px;
+  background: var(--biz-surface);
+  color: var(--biz-text-secondary);
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color var(--biz-dur-fast) var(--biz-ease-out),
+              color var(--biz-dur-fast) var(--biz-ease-out),
+              background-color var(--biz-dur-fast) var(--biz-ease-out);
+}
+
+.biz-ecosystem-list-item:hover {
+  border-color: var(--biz-accent-line);
+  color: var(--biz-accent);
+}
+
+.biz-ecosystem-list-item[aria-pressed="true"] {
+  border-color: var(--biz-accent);
+  background: var(--biz-accent-soft);
+  color: var(--biz-accent);
+}
+
+/* Reduced motion: the objects settle. They are still all present and operable —
+   the composition loses its float, not its meaning. */
+@media (prefers-reduced-motion: reduce) {
+  .biz-eco-button { will-change: auto; }
+  .biz-ecosystem-glow { opacity: 0.85; }
+}
+
+/* Portrait phones: the composition scales down rather than reflowing, because
+   it is a picture of an arrangement — reflowing it would destroy the arrangement.
+   The visible chip list below is the small-screen route into each object. */
+@media (max-width: 400px) {
+  .biz-ecosystem-plate { aspect-ratio: 1 / 1; }
+  .biz-ecosystem-caption { left: 0.6rem; right: 0.6rem; bottom: 0.6rem; padding: 0.45rem 0.55rem; }
+  .biz-ecosystem-caption-body { font-size: 0.68rem; }
+  .biz-ecosystem-inspector { flex-direction: column; align-items: stretch; }
+  .biz-eco-reset { justify-content: center; }
+}
+
+/* --- segment chips (Section A) ------------------------------------------- */
+
+/* The category a sector draws on. A quiet outline at rest, so ten cards do not
+   turn into thirty competing pills; the accent only arrives on hover. */
+.biz-segment-chip {
+  display: inline-block;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid var(--biz-line);
+  border-radius: 999px;
+  background: var(--biz-band);
+  color: var(--biz-text-secondary);
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-decoration: none;
+  transition: border-color var(--biz-dur-fast) var(--biz-ease-out),
+              color var(--biz-dur-fast) var(--biz-ease-out),
+              background-color var(--biz-dur-fast) var(--biz-ease-out);
+}
+
+.biz-segment-chip:hover {
+  border-color: var(--biz-accent-line);
+  background: var(--biz-accent-soft);
+  color: var(--biz-accent);
+}
+
+/* --- product plates (Section C) ------------------------------------------ */
+
+/* A drawn placeholder, not a photograph and not pretending to be one. The
+   hairline grid reads as an engineering drawing; the note names the gap. */
+.biz-product-plate {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border: 1px solid var(--biz-line);
+  border-radius: var(--biz-radius-md);
+  background: var(--biz-band);
+}
+
+.biz-product-plate-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, var(--biz-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--biz-line) 1px, transparent 1px);
+  background-size: 22px 22px;
+  opacity: 0.55;
+  /* Fades the grid out towards the middle, so the glyph sits on clean space. */
+  mask-image: radial-gradient(circle at 50% 50%, transparent 20%, #000 78%);
+  -webkit-mask-image: radial-gradient(circle at 50% 50%, transparent 20%, #000 78%);
+}
+
+.biz-product-plate-glyph {
+  position: relative;
+  width: 2.6rem;
+  height: 2.6rem;
+  color: var(--biz-accent);
+  opacity: 0.72;
+  stroke-width: 1.4;
+}
+
+.biz-product-plate-note {
+  position: absolute;
+  right: 0.5rem;
+  bottom: 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.15rem 0.4rem;
+  border-radius: 999px;
+  border: 1px solid var(--biz-line);
+  background: var(--biz-surface);
+  color: var(--biz-muted-text);
+  font-size: 0.625rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* Deliberately *not* an accent colour and *not* a number with a currency
+   symbol: "price on request" is a state, not a quotation. */
+.biz-product-price {
+  font-size: 0.875rem;
+  font-weight: 800;
+  color: var(--biz-text);
+}
+
+/* The enquiry-not-purchase note. It sits directly under the four steps because
+   that is the moment a reader is most likely to assume choosing is buying. */
+.biz-enquiry-note {
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--biz-accent-line);
+  border-left: 3px solid var(--biz-accent);
+  border-radius: 0 var(--biz-radius-md) var(--biz-radius-md) 0;
+  background: var(--biz-accent-soft);
+  font-size: 0.875rem;
+  line-height: 1.6;
+  color: var(--biz-text-secondary);
+}
+
+.biz-enquiry-note strong {
+  color: var(--biz-text);
+  font-weight: 800;
+}
+
+/* ===========================================================================
+   Catalogue and product detail (Phase 4)
+   ---------------------------------------------------------------------------
+   All of it inside `.biz`. Nothing here touches :root, and every colour is a
+   .biz token or a literal already used by the division's stage.
+   =========================================================================== */
+
+.biz-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.25rem 0;
+}
+
+.biz-skeleton-line {
+  height: 0.7rem;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--biz-surface-raised) 0%, var(--biz-band) 50%, var(--biz-surface-raised) 100%);
+  background-size: 200% 100%;
+  animation: biz-skeleton-shimmer 1.4s linear infinite;
+}
+
+@keyframes biz-skeleton-shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .biz-skeleton-line { animation: none; }
+}
+
+/* --- the catalogue bar ---------------------------------------------------- */
+
+.biz-catalogue-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.biz-search {
+  position: relative;
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.biz-search-icon {
+  position: absolute;
+  left: 0.75rem;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--biz-muted-text);
+  pointer-events: none;
+}
+
+.biz-search-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 0.55rem 2.2rem 0.55rem 2.35rem;
+  border: 1px solid var(--biz-line);
+  border-radius: var(--biz-radius-md);
+  background: var(--biz-surface);
+  color: var(--biz-text);
+  font-size: 0.9375rem;
+}
+
+.biz-search-input::placeholder { color: var(--biz-muted-text); }
+
+.biz-search-input:focus-visible {
+  outline: 2px solid var(--biz-accent);
+  outline-offset: 2px;
+  border-color: var(--biz-accent);
+}
+
+/* The browser's own clear button would duplicate ours. */
+.biz-search-input::-webkit-search-cancel-button { display: none; }
+
+.biz-search-clear {
+  position: absolute;
+  right: 0.5rem;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--biz-surface-raised);
+  color: var(--biz-text-secondary);
+  cursor: pointer;
+}
+
+.biz-filter-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 44px;
+  padding: 0.5rem 0.85rem;
+  border: 1px solid var(--biz-line);
+  border-radius: var(--biz-radius-md);
+  background: var(--biz-surface);
+  color: var(--biz-text-secondary);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.biz-filter-toggle[aria-expanded="true"] {
+  border-color: var(--biz-accent);
+  color: var(--biz-accent);
+}
+
+.biz-filter-count {
+  display: grid;
+  place-items: center;
+  min-width: 1.15rem;
+  height: 1.15rem;
+  padding: 0 0.25rem;
+  border-radius: 999px;
+  background: var(--biz-accent);
+  color: #fff;
+  font-size: 0.65rem;
+  font-weight: 900;
+}
+
+.biz-sort-select {
+  min-height: 44px;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--biz-line);
+  border-radius: var(--biz-radius-md);
+  background: var(--biz-surface);
+  color: var(--biz-text);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.biz-filters {
+  display: none;
+  flex-direction: column;
+  gap: 1rem;
+  margin-top: 1rem;
+  padding: 1rem;
+  border: 1px solid var(--biz-line);
+  border-radius: var(--biz-radius-md);
+  background: var(--biz-band);
+}
+
+.biz-filters.is-open { display: flex; }
+
+@media (min-width: 1024px) {
+  /* On a wide screen the filters are always visible: hiding them behind a
+     toggle there would be a needless tap for a desktop user. */
+  .biz-filters { display: flex; }
+  .biz-filter-toggle { display: none; }
+}
+
+.biz-chip-btn {
+  min-height: 34px;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--biz-line);
+  border-radius: 999px;
+  background: var(--biz-surface);
+  color: var(--biz-text-secondary);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color var(--biz-dur-fast) var(--biz-ease-out),
+              color var(--biz-dur-fast) var(--biz-ease-out),
+              background-color var(--biz-dur-fast) var(--biz-ease-out);
+}
+
+.biz-chip-btn:hover { border-color: var(--biz-accent-line); color: var(--biz-accent); }
+
+.biz-chip-btn[aria-pressed="true"] {
+  border-color: var(--biz-accent);
+  background: var(--biz-accent-soft);
+  color: var(--biz-accent);
+}
+
+.biz-clear-filters {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  align-self: flex-start;
+  min-height: 34px;
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--biz-line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--biz-text-secondary);
+  font-size: 0.72rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.biz-clear-filters:hover { border-color: var(--biz-accent); color: var(--biz-accent); }
+
+/* --- empty states -------------------------------------------------------- */
+
+.biz-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  max-width: 34rem;
+  margin: 0 auto;
+  padding: 2.5rem 1.5rem;
+  border: 1px solid var(--biz-line);
+  border-radius: var(--biz-radius-lg);
+  background: var(--biz-surface);
+  text-align: center;
+}
+
+/* --- category link + considerations -------------------------------------- */
+
+.biz-cat-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--biz-accent);
+  font-size: 0.8125rem;
+  font-weight: 800;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.biz-cat-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+.biz-considerations {
+  padding: 1rem;
+  border: 1px solid var(--biz-line);
+  border-left: 3px solid var(--biz-accent);
+  border-radius: 0 var(--biz-radius-md) var(--biz-radius-md) 0;
+  background: var(--biz-band);
+}
+
+/* --- product detail ------------------------------------------------------ */
+
+.biz-detail-gallery { min-width: 0; }
+
+.biz-detail-plate {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  border: 1px solid var(--biz-line);
+  border-radius: var(--biz-radius-xl);
+  background: var(--biz-band);
+}
+
+.biz-detail-plate.is-zoomed { cursor: zoom-out; }
+
+.biz-detail-plate-glyph {
+  position: relative;
+  width: 4.5rem;
+  height: 4.5rem;
+  color: var(--biz-accent);
+  opacity: 0.72;
+  stroke-width: 1.2;
+}
+
+.biz-detail-zoom {
+  position: absolute;
+  right: 0.6rem;
+  top: 0.6rem;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--biz-line);
+  border-radius: 50%;
+  background: var(--biz-surface);
+  color: var(--biz-text-secondary);
+  cursor: pointer;
+}
+
+.biz-detail-thumbs {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  margin-top: 0.65rem;
+}
+
+.biz-detail-thumb {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border: 1px solid var(--biz-line);
+  border-radius: var(--biz-radius-sm);
+  background: var(--biz-band);
+  color: var(--biz-muted-text);
+}
+
+.biz-detail-thumb.is-active {
+  border-color: var(--biz-accent);
+  color: var(--biz-accent);
+}
+
+.biz-detail-price {
+  font-size: 1.25rem;
+  font-weight: 900;
+  color: var(--biz-text);
+}
+
+/* A request-price state, not a number with a currency: it is styled as an
+   instruction rather than as an amount, so it cannot be misread as a price. */
+.biz-detail-price--request {
+  font-size: 1.0625rem;
+  font-weight: 800;
+  color: var(--biz-accent);
+}
+
+.biz-product-price--request {
+  font-weight: 800;
+  color: var(--biz-accent);
+}
+
+.biz-detail-prose { min-width: 0; }
+
+/* --- the specification table -------------------------------------------- */
+
+.biz-spec-table table {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid var(--biz-line);
+  border-radius: var(--biz-radius-md);
+  overflow: hidden;
+}
+
+.biz-spec-table th,
+.biz-spec-table td {
+  padding: 0.6rem 0.75rem;
+  border-bottom: 1px solid var(--biz-line);
+  text-align: left;
+  vertical-align: top;
+  font-size: 0.875rem;
+}
+
+.biz-spec-table tr:last-child th,
+.biz-spec-table tr:last-child td { border-bottom: 0; }
+
+.biz-spec-table th {
+  width: 42%;
+  background: var(--biz-band);
+  color: var(--biz-text-secondary);
+  font-weight: 700;
+}
+
+.biz-spec-table td { color: var(--biz-text); }
+
+/* The honest state: a panel that explains the absence rather than a blank box. */
+.biz-spec-pending {
+  padding: 1rem;
+  border: 1px dashed var(--biz-line);
+  border-radius: var(--biz-radius-md);
+  background: var(--biz-band);
+}
+
+/* --- compatibility ------------------------------------------------------- */
+
+.biz-compat {
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--biz-line);
+  border-left-width: 3px;
+  border-radius: 0 var(--biz-radius-md) var(--biz-radius-md) 0;
+  background: var(--biz-surface);
+}
+
+/* Shape and text carry the state; colour only reinforces it. `confirmed` gets
+   the solid accent edge, `recommended` a lighter one, and `needs_verification`
+   a neutral edge — deliberately NOT red, because "not verified" is not "wrong". */
+.biz-compat--confirmed { border-left-color: var(--biz-accent); }
+.biz-compat--confirmed svg { color: var(--biz-accent); }
+
+.biz-compat--recommended { border-left-color: var(--biz-accent-bright); }
+.biz-compat--recommended svg { color: var(--biz-accent); }
+
+.biz-compat--needs_verification { border-left-color: var(--biz-muted-text); }
+.biz-compat--needs_verification svg { color: var(--biz-muted-text); }
+
+/* --- a disabled action that explains itself ----------------------------- */
+
+.biz-btn--disabled,
+.biz-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.biz-btn:disabled:hover { transform: none; }
+
+@media (max-width: 400px) {
+  .biz-catalogue-bar { flex-direction: column; align-items: stretch; }
+  .biz-detail-plate { aspect-ratio: 4 / 3; }
+}
+
+/* ============================================================================
+   PHASE 5 — THE CUSTOMER SELECTION EXPERIENCE
+   ----------------------------------------------------------------------------
+   Appended, never inserted. Nothing above this line is edited, `:root` is
+   untouched, and every value below is an existing `--biz-*` token.
+
+   Vocabulary: this is a *selection*, never a cart and never a checkout. There is
+   no payment affordance in this block because there is no payment step in the
+   product.
+
+   The price treatments are deliberately distinct, because the difference
+   between "confirmed" and "on request" is the whole point of the subtotal:
+     .biz-sel-price            a confirmed public price
+     .biz-sel-price--request   no confirmed price; excluded from the subtotal
+   ========================================================================= */
+
+/* --- the trigger ---------------------------------------------------------- */
+.biz-sel-trigger {
+  position: fixed;
+  right: max(1rem, env(safe-area-inset-right));
+  bottom: max(1rem, env(safe-area-inset-bottom));
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px; /* touch target */
+  padding: 0.5rem 0.9rem 0.5rem 0.55rem;
+  border: 1px solid var(--biz-border);
+  border-radius: 999px;
+  background: var(--biz-surface-raised);
+  color: var(--biz-text);
+  box-shadow: var(--biz-shadow-lift);
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  transition: transform var(--biz-dur-fast) var(--biz-ease-out),
+              box-shadow var(--biz-dur-fast) var(--biz-ease-out);
+}
+.biz-sel-trigger:hover { transform: translateY(-1px); }
+.biz-sel-trigger:focus-visible {
+  outline: none;
+  box-shadow: var(--biz-shadow-lift), var(--biz-focus-ring);
+}
+.biz-sel-trigger-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.9rem;
+  height: 1.9rem;
+  border-radius: 999px;
+  background: var(--biz-accent-soft);
+  color: var(--biz-accent-ink);
+}
+.biz-sel-trigger-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding: 0 0.3rem;
+  border-radius: 999px;
+  background: var(--biz-primary);
+  color: var(--biz-primary-foreground);
+  font-size: 0.66rem;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 480px) {
+  .biz-sel-trigger-text { display: none; }
+  .biz-sel-trigger { padding: 0.5rem; }
+}
+
+/* --- the scrim and the panel ---------------------------------------------- */
+.biz-sel-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: rgb(8 14 20 / 0.42);
+  backdrop-filter: blur(2px);
+}
+.biz-sel-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 71;
+  display: flex;
+  flex-direction: column;
+  width: min(27rem, 100vw);
+  background: var(--biz-surface-raised);
+  border-left: 1px solid var(--biz-border);
+  box-shadow: var(--biz-shadow-lift);
+}
+/* Wide screens: the panel is a companion column, not a modal, so the catalogue
+   stays usable while the customer reads their list. */
+@media (min-width: 1024px) {
+  .biz-sel-scrim { display: none; }
+  .biz-sel-panel { width: 25rem; }
+}
+
+.biz-sel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1rem 1rem 0.75rem;
+  border-bottom: 1px solid var(--biz-line);
+}
+.biz-sel-count {
+  margin-top: 0.15rem;
+  font-size: 0.82rem;
+  color: var(--biz-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.biz-sel-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  border: 1px solid var(--biz-border);
+  border-radius: var(--biz-radius-sm);
+  background: transparent;
+  color: var(--biz-text-secondary);
+  cursor: pointer;
+}
+.biz-sel-close:hover { color: var(--biz-text); border-color: var(--biz-accent-line); }
+.biz-sel-close:focus-visible { outline: none; box-shadow: var(--biz-focus-ring); }
+
+.biz-sel-notices { padding: 0.6rem 1rem 0; display: grid; gap: 0.4rem; }
+.biz-sel-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--biz-border);
+  border-radius: var(--biz-radius-sm);
+  background: var(--biz-surface);
+  color: var(--biz-text-secondary);
+}
+.biz-sel-notice--warning { border-color: var(--biz-warning); }
+.biz-sel-notice--error { border-color: var(--biz-error); }
+.biz-sel-notice-text { flex: 1; font-size: 0.72rem; line-height: 1.45; }
+.biz-sel-notice-dismiss {
+  flex: 0 0 auto;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.7;
+}
+.biz-sel-notice-dismiss:hover { opacity: 1; }
+
+.biz-sel-body { flex: 1; overflow-y: auto; padding: 1rem; overscroll-behavior: contain; }
+.biz-sel-empty { padding: 1rem 0; }
+
+/* --- lines ---------------------------------------------------------------- */
+.biz-sel-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.6rem; }
+.biz-sel-line {
+  border: 1px solid var(--biz-line);
+  border-radius: var(--biz-radius-md);
+  background: var(--biz-surface);
+  padding: 0.7rem 0.75rem;
+}
+.biz-sel-line-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.biz-sel-line-name {
+  font-size: 0.85rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--biz-text);
+}
+.biz-sel-line-kind {
+  margin-top: 0.1rem;
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--biz-muted-text);
+}
+.biz-sel-remove {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: var(--biz-radius-sm);
+  background: none;
+  color: var(--biz-muted-text);
+  cursor: pointer;
+}
+.biz-sel-remove:hover { color: var(--biz-error); border-color: var(--biz-line); }
+.biz-sel-remove:focus-visible { outline: none; box-shadow: var(--biz-focus-ring); }
+
+.biz-sel-line-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.55rem;
+}
+.biz-stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--biz-border);
+  border-radius: 999px;
+  background: var(--biz-surface-raised);
+  overflow: hidden;
+}
+.biz-stepper-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  background: none;
+  color: var(--biz-text-secondary);
+  font-size: 0.95rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.biz-stepper-btn:hover { background: var(--biz-accent-soft); color: var(--biz-accent-ink); }
+.biz-stepper-btn:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--biz-accent-ring); }
+.biz-stepper-value {
+  min-width: 1.9rem;
+  text-align: center;
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--biz-text);
+}
+
+.biz-sel-price {
+  font-size: 0.82rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--biz-text);
+  white-space: nowrap;
+}
+/* Not a price, and styled so it cannot be mistaken for one. */
+.biz-sel-price--request {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--biz-text-secondary);
+  font-style: italic;
+}
+
+.biz-sel-note { display: block; margin-top: 0.5rem; }
+.biz-sel-note-input,
+.biz-sel-textarea {
+  width: 100%;
+  padding: 0.42rem 0.55rem;
+  border: 1px solid var(--biz-line);
+  border-radius: var(--biz-radius-sm);
+  background: var(--biz-surface-raised);
+  color: var(--biz-text);
+  font-size: 0.75rem;
+  font-family: inherit;
+  line-height: 1.45;
+}
+.biz-sel-textarea { resize: vertical; min-height: 3.2rem; }
+.biz-sel-note-input::placeholder,
+.biz-sel-textarea::placeholder { color: var(--biz-muted-text); }
+.biz-sel-note-input:focus-visible,
+.biz-sel-textarea:focus-visible {
+  outline: none;
+  border-color: var(--biz-accent-line);
+  box-shadow: var(--biz-focus-ring);
+}
+
+.biz-sel-overall { display: block; margin-top: 1rem; }
+.biz-sel-textarea { margin-top: 0.35rem; }
+
+/* --- totals --------------------------------------------------------------- */
+.biz-sel-totals {
+  margin-top: 1rem;
+  padding: 0.75rem;
+  border: 1px solid var(--biz-line);
+  border-radius: var(--biz-radius-md);
+  background: var(--biz-surface);
+}
+.biz-sel-total-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.8rem;
+  color: var(--biz-text-secondary);
+}
+.biz-sel-total-value {
+  font-size: 1rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--biz-text);
+}
+.biz-sel-excluded {
+  margin-top: 0.5rem;
+  font-size: 0.68rem;
+  line-height: 1.5;
+  color: var(--biz-muted-text);
+}
+
+/* --- footer --------------------------------------------------------------- */
+.biz-sel-foot {
+  padding: 0.85rem 1rem max(0.9rem, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--biz-line);
+  background: var(--biz-surface-raised);
+  max-height: 52%;
+  overflow-y: auto;
+}
+.biz-sel-foot > .biz-btn { width: 100%; justify-content: center; }
+.biz-sel-disclaimer {
+  margin-top: 0.5rem;
+  font-size: 0.66rem;
+  line-height: 1.5;
+  color: var(--biz-muted-text);
+}
+.biz-sel-secondary {
+  margin-top: 0.6rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.9rem;
+  align-items: center;
+}
+.biz-sel-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--biz-text-secondary);
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.biz-sel-link:hover { color: var(--biz-text); }
+.biz-sel-link:focus-visible { outline: none; box-shadow: var(--biz-focus-ring); border-radius: 2px; }
+.biz-sel-link--danger:hover { color: var(--biz-error); }
+.biz-sel-sync {
+  margin-top: 0.9rem;
+  padding-top: 0.75rem;
+  border-top: 1px dashed var(--biz-line);
+}
+
+/* --- merge conflicts ------------------------------------------------------ */
+.biz-merge {
+  margin: 1rem auto 0;
+  max-width: 60rem;
+  padding: 1rem;
+  border: 1px solid var(--biz-accent-line);
+  border-radius: var(--biz-radius-md);
+  background: var(--biz-accent-soft);
+}
+.biz-merge-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.biz-merge-row {
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--biz-border);
+  border-radius: var(--biz-radius-sm);
+  background: var(--biz-surface-raised);
+}
+
+/* --- the Studio ----------------------------------------------------------- */
+.biz-studio {
+  display: grid;
+  gap: 1.25rem;
+  align-items: start;
+}
+@media (min-width: 900px) {
+  .biz-studio {
+    grid-template-columns: 13.5rem minmax(0, 1fr);
+  }
+}
+@media (min-width: 1180px) {
+  .biz-studio {
+    grid-template-columns: 13.5rem minmax(0, 1fr) 15rem;
+  }
+}
+
+.biz-studio-progress {
+  position: sticky;
+  top: calc(var(--biz-nav-height) + 0.75rem);
+}
+.biz-studio-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.15rem;
+}
+.biz-studio-step {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: var(--biz-radius-sm);
+  background: none;
+  color: var(--biz-text-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.biz-studio-step:hover:not(:disabled) { background: var(--biz-surface); color: var(--biz-text); }
+.biz-studio-step:disabled { opacity: 0.45; cursor: not-allowed; }
+.biz-studio-step:focus-visible { outline: none; box-shadow: var(--biz-focus-ring); }
+.biz-studio-step.is-current {
+  background: var(--biz-accent-soft);
+  border-color: var(--biz-accent-line);
+  color: var(--biz-accent-ink);
+}
+.biz-studio-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.35rem;
+  height: 1.35rem;
+  flex: 0 0 auto;
+  border: 1px solid var(--biz-line);
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  background: var(--biz-surface-raised);
+}
+.biz-studio-step.is-complete .biz-studio-step-num {
+  border-color: var(--biz-accent-line);
+  color: var(--biz-accent-ink);
+  background: var(--biz-accent-soft);
+}
+.biz-studio-step.is-current .biz-studio-step-num {
+  border-color: var(--biz-accent);
+  color: var(--biz-primary-foreground);
+  background: var(--biz-accent);
+}
+/* On a phone the step list becomes a horizontal rail, not a 6-row tower. */
+@media (max-width: 899px) {
+  .biz-studio-steps {
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    overflow-x: auto;
+    gap: 0.25rem;
+  }
+  .biz-studio-step { flex-direction: column; gap: 0.25rem; text-align: center; font-size: 0.66rem; padding: 0.35rem 0.2rem; }
+  .biz-studio-step-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  .biz-studio-progress { position: static; }
+}
+
+.biz-studio-main { min-width: 0; }
+.biz-studio-disclaimer {
+  margin-top: 0.6rem;
+  padding: 0.5rem 0.65rem;
+  border-left: 2px solid var(--biz-accent-line);
+  background: var(--biz-surface);
+  font-size: 0.7rem;
+  line-height: 1.5;
+  color: var(--biz-text-secondary);
+}
+
+.biz-studio-type {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  width: 100%;
+  height: 100%;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--biz-border);
+  border-radius: var(--biz-radius-md);
+  background: var(--biz-surface-raised);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--biz-dur-fast) var(--biz-ease-out),
+              box-shadow var(--biz-dur-fast) var(--biz-ease-out);
+}
+.biz-studio-type:hover { border-color: var(--biz-accent-line); box-shadow: var(--biz-shadow-sm); }
+.biz-studio-type:focus-visible { outline: none; box-shadow: var(--biz-focus-ring); }
+.biz-studio-type.is-selected {
+  border-color: var(--biz-accent);
+  box-shadow: var(--biz-shadow-card);
+}
+.biz-studio-type-label { font-size: 0.85rem; font-weight: 700; color: var(--biz-text); }
+.biz-studio-type-blurb {
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: var(--biz-text-secondary);
+  /* The blurb is the segment's published `need` sentence, which runs to two or
+     three lines. Clamped so ten cards stay comparable in height, and the full
+     sentence is available on the Businesses page. */
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.biz-studio-type-tick { position: absolute; top: 0.55rem; right: 0.55rem; color: var(--biz-accent); }
+
+.biz-studio-q { border: 0; margin: 0; padding: 0; }
+.biz-studio-q legend { padding: 0; }
+.biz-chip-btn {
+  padding: 0.3rem 0.65rem;
+  border: 1px solid var(--biz-border);
+  border-radius: 999px;
+  background: var(--biz-surface-raised);
+  color: var(--biz-text-secondary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all var(--biz-dur-fast) var(--biz-ease-out);
+}
+.biz-chip-btn:hover { border-color: var(--biz-accent-line); color: var(--biz-text); }
+.biz-chip-btn:focus-visible { outline: none; box-shadow: var(--biz-focus-ring); }
+.biz-chip-btn[aria-pressed='true'] {
+  border-color: var(--biz-accent);
+  background: var(--biz-accent-soft);
+  color: var(--biz-accent-ink);
+}
+
+.biz-studio-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  height: 100%;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--biz-line);
+  border-radius: var(--biz-radius-md);
+  background: var(--biz-surface);
+}
+.biz-studio-choice.is-chosen { border-color: var(--biz-accent-line); background: var(--biz-accent-soft); }
+.biz-studio-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  border: 1px solid var(--biz-border);
+  border-radius: var(--biz-radius-sm);
+  background: var(--biz-surface-raised);
+  color: var(--biz-text-secondary);
+  cursor: pointer;
+  transition: all var(--biz-dur-fast) var(--biz-ease-out);
+}
+.biz-studio-add:hover { border-color: var(--biz-accent); color: var(--biz-accent-ink); }
+.biz-studio-add:focus-visible { outline: none; box-shadow: var(--biz-focus-ring); }
+.biz-studio-add.is-chosen {
+  border-color: var(--biz-accent);
+  background: var(--biz-accent);
+  color: var(--biz-primary-foreground);
+}
+
+.biz-studio-line {
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--biz-line);
+  border-radius: var(--biz-radius-md);
+  background: var(--biz-surface);
+}
+.biz-studio-line-main {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.biz-studio-compat {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+  margin-top: 0.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px dashed var(--biz-line);
+  font-size: 0.7rem;
+  line-height: 1.5;
+  color: var(--biz-text-secondary);
+}
+.biz-studio-compat--confirmed svg { color: var(--biz-accent); }
+.biz-studio-compat--recommended svg { color: var(--biz-accent-bright); }
+.biz-studio-compat--needs_verification svg { color: var(--biz-warning); }
+
+.biz-studio-summary-block {
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--biz-line);
+  border-radius: var(--biz-radius-md);
+  background: var(--biz-surface);
+}
+.biz-studio-review-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.45rem 0;
+  border-bottom: 1px solid var(--biz-line);
+}
+.biz-studio-caveat {
+  padding: 0.65rem 0.8rem;
+  border: 1px solid var(--biz-warning);
+  border-radius: var(--biz-radius-md);
+  background: var(--biz-surface);
+}
+
+.biz-studio-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin-top: 1.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--biz-line);
+}
+.biz-studio-controls .biz-btn { min-height: 42px; }
+
+.biz-studio-summary {
+  padding: 0.85rem;
+  border: 1px solid var(--biz-line);
+  border-radius: var(--biz-radius-md);
+  background: var(--biz-surface);
+}
+@media (min-width: 900px) and (max-width: 1179px) {
+  .biz-studio-summary { grid-column: 1 / -1; }
+}
+
+/* --- reduced motion ------------------------------------------------------- */
+/* The brief asks explicitly for it; nothing here is load-bearing, so the honest
+   answer is to remove the movement rather than shorten it. */
+@media (prefers-reduced-motion: reduce) {
+  .biz-sel-trigger,
+  .biz-studio-type,
+  .biz-chip-btn,
+  .biz-studio-add,
+  .biz-sel-close,
+  .biz-stepper-btn {
+    transition: none;
+  }
+  .biz-sel-trigger:hover { transform: none; }
+}
