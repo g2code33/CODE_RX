@@ -245,8 +245,7 @@ export const BusinessCatalogue = () => {
         <BizContainer>
           <BizSectionHeading
             eyebrow="The catalogue"
-            title="Every category, explained before it is sold."
-            lead="Six categories, and the products inside each one. Prices are confirmed in your quotation, so nothing here shows a number we have not verified."
+            title="What we supply."
           />
           <ul className="mt-9 grid list-none gap-4 p-0 sm:grid-cols-2 lg:grid-cols-3">
             {categories.map((category, index) => {
@@ -264,7 +263,26 @@ export const BusinessCatalogue = () => {
                       </span>
                     </div>
                     <h3 className="biz-h3 mt-3">{category.name}</h3>
-                    {category.intro && <p className="biz-body mt-2 flex-1">{category.intro}</p>}
+                    {/* A showcase, not an essay. The long category introduction is
+                        still written — it lives on the category's own page, where
+                        someone who chose that category can read it. Here the card
+                        shows what is actually supplied, which is what a person
+                        scanning the catalogue is looking for. Names only: no price,
+                        no specification, nothing that would have to be verified. */}
+                    <ul className="mt-3 flex flex-1 list-none flex-col gap-1.5 p-0">
+                      {products
+                        .filter((product) => product.categoryId === category.id)
+                        .slice(0, 4)
+                        .map((product) => (
+                          <li key={product.publicId} className="biz-small flex items-center gap-2 text-[var(--biz-ink-soft)]">
+                            <span aria-hidden="true" className="h-1 w-1 shrink-0 rounded-full bg-[var(--biz-accent)]" />
+                            <span className="truncate">{product.name}</span>
+                          </li>
+                        ))}
+                      {count > 4 && (
+                        <li className="biz-small text-[var(--biz-muted)]">+{count - 4} more</li>
+                      )}
+                    </ul>
                     <button
                       type="button"
                       className="biz-cat-link mt-4"
@@ -454,11 +472,12 @@ export const BusinessCatalogue = () => {
               </button>
             )}
 
-            {/* Stated, not silently omitted. */}
+            {/* Stated, not silently omitted: the absence of these filters is a fact
+                about the data, not a missing feature. Kept to one line so it explains
+                the gap without becoming part of the noise. */}
             <p className="biz-small">
-              No price or specification filters are offered, because no product has a
-              confirmed public price or a verified specification yet. Those filters will
-              appear when there is real data behind them.
+              No price or specification filters are offered yet: no product has a
+              confirmed price or a verified specification.
             </p>
           </div>
 
