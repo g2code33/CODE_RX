@@ -930,7 +930,14 @@ function App() {
   //      navbar's Member Portal uses — `goToPostLoginHome` for an
   //      administrator, `toggleDashboard` for everyone — so there is no second
   //      handler to drift out of step.
-  if (isBusinessEntryAddress(window.location.pathname)) {
+  // The division is a *path*, but the console is a *hash*. `/business/...` with
+  // no console workspace means the visitor is reading the division and gets its
+  // own shell. `consoleWorkspace !== null` means an administrator just asked for
+  // the Console from inside the division: `openConsole` can only write
+  // `#admin`/`#phantom`, so without this the early return re-rendered the
+  // division and the Console door looked dead. The path is left alone (the
+  // address stays inside `/business`), but the console is what gets rendered.
+  if (isBusinessEntryAddress(window.location.pathname) && consoleWorkspace === null) {
     return withDialogs(
       <>
         <BusinessShell
