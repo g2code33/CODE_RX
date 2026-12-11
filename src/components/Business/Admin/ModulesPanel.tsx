@@ -47,6 +47,9 @@ import {
   ProfitAndLossPanel,
   ConsolidatedFinancePanel,
 } from './FinancePanels';
+import { CataloguePanel } from './CataloguePanel';
+import { CategoryPanel } from './CategoryPanel';
+import { MediaLibraryPanel } from './MediaLibraryPanel';
 
 /* ------------------------------------------------------------------------- */
 /* Small shared pieces                                                        */
@@ -618,7 +621,14 @@ const ModuleManagementCentre = ({ moduleId, onBack }: { moduleId: string; onBack
           )}
           {section === 'staff' && <ModuleStaffPanel moduleId={detail.id} />}
           {section === 'settings' && <ModuleSettingsPanel detail={detail} onSaved={load} />}
-          {(section === 'catalogue' || section === 'quotations') && (
+          {/* A module's own catalogue section is the real catalogue. It used to
+              render a capability notice instead — the panel existed and the API
+              existed, but nothing mounted it, so a module with a full catalogue
+              told the operator it had none. */}
+          {section === 'catalogue' && (
+            <CataloguePanel onChanged={() => { void load(); }} />
+          )}
+          {section === 'quotations' && (
             <CapabilityNotice section={section} capabilities={detail.capabilities} />
           )}
           {/* Phase 10: the financial centre. Four sub-views inside the existing section, so the
@@ -639,6 +649,15 @@ const ModuleManagementCentre = ({ moduleId, onBack }: { moduleId: string; onBack
           {section === 'inventory' && (
             <SectionTabs
               tabs={[
+                // The catalogue is the product the module sells, so it belongs here with
+                // the money and stock rather than only in a separate admin screen.
+                // These three panels were written in Phase 4 and then left unreachable
+                // when Phase 8 replaced the single Business Centre with this switchboard:
+                // the components existed, the API existed, but nothing rendered them.
+                { key: 'catalogue', label: 'Products & catalogue', render: () => <CataloguePanel onChanged={() => { void load(); }} /> },
+                { key: 'pricing', label: 'Prices', render: () => <CataloguePanel onChanged={() => { void load(); }} priceFocus /> },
+                { key: 'media', label: 'Pictures', render: () => <MediaLibraryPanel onChanged={() => { void load(); }} /> },
+                { key: 'categories', label: 'Categories', render: () => <CategoryPanel onChanged={() => { void load(); }} /> },
                 { key: 'stock', label: 'Stock', render: () => <StockPanel moduleId={detail.id} /> },
                 { key: 'procurement', label: 'Procurement', render: () => <ProcurementPanel moduleId={detail.id} /> },
               ]}
