@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, Archive, ArrowLeft, Bell, Briefcase, Check, ClipboardCheck, Crown, Edit3, Globe, Globe2, GraduationCap, Home, Image, KeyRound, Lock, Menu, MessageCircle, Phone, Plus, Recycle, RefreshCw, ScrollText, Settings2, Share2, ShieldCheck, Smile, Store, Trash2, Trophy, UserCog, UserPlus, Users, X } from 'lucide-react';
+import { Activity, Archive, ArrowLeft, Bell, Briefcase, Check, ClipboardCheck, Crown, Edit3, Globe, Globe2, GraduationCap, Home, Image, KeyRound, Lock, Menu, MessageCircle, PanelLeftClose, Phone, Plus, Recycle, RefreshCw, ScrollText, Settings2, Share2, ShieldCheck, Smile, Store, Trash2, Trophy, UserCog, UserPlus, Users, X } from 'lucide-react';
 import { db } from '../lib/cloudflare';
 import { appDialog, useModalBehaviour } from './AppDialog';
 import { RecentItems } from './RecentItems';
@@ -155,7 +155,19 @@ export const PhantomControlCenter = ({
     <header className="sticky top-0 z-40 border-b border-emerald-100 bg-white/95 px-4 py-3 backdrop-blur sm:px-7">
       <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-          <button onClick={() => setNavigationOpen((current) => !current)} className="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-emerald-800 hover:bg-emerald-100" aria-label={navigationOpen ? 'Hide PHANTOM navigation' : 'Show PHANTOM navigation'}><Menu className="h-5 w-5" /></button>
+          {/* The section list is a drawer only below `lg`. On a desktop it is a
+              column that is always there, so the control that opens it is
+              pointless — and worse, it used to be the first thing in the bar,
+              which is why the founder workspace looked like a hamburger with a
+              page behind it. The drawer control now sits with the other
+              controls on the right, and only on a phone. */}
+          <button
+            onClick={() => setNavigationOpen((current) => !current)}
+            className="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-emerald-800 hover:bg-emerald-100 lg:hidden"
+            aria-label={navigationOpen ? 'Hide PHANTOM navigation' : 'Show PHANTOM navigation'}
+            aria-expanded={navigationOpen}
+            data-testid="phantom-nav-toggle"
+          ><Menu className="h-5 w-5" /></button>
           {onBack && <button onClick={onBack} aria-label="Back" className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-black text-slate-600 hover:bg-slate-50"><ArrowLeft className="h-4 w-4" aria-hidden="true" /><span className="hidden sm:inline">Back</span></button>}
           {(onHome || onBack) && <button onClick={onHome || onBack} aria-label="Admin home" className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs font-black text-emerald-800 hover:bg-emerald-100" title="Admin home"><Home className="h-4 w-4" aria-hidden="true" /><span className="hidden md:inline">Home</span></button>}
           {/* The console covers the website, including to the people who run
@@ -172,10 +184,24 @@ export const PhantomControlCenter = ({
         <div className="flex shrink-0 items-center gap-2">
           {onOpenCommunity && <button onClick={onOpenCommunity} className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs font-black text-emerald-800 hover:bg-emerald-100" title="Open Code Rx Community"><MessageCircle className="h-4 w-4" /><span className="hidden sm:inline">Community</span></button>}
           <button onClick={() => void refresh()} disabled={refreshing} className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-white px-3 py-2.5 text-xs font-black uppercase tracking-wider text-emerald-800 hover:bg-emerald-50 disabled:opacity-60"><RefreshCw className="h-4 w-4" /><span className="hidden sm:inline">{refreshing ? 'Refreshing…' : 'Refresh'}</span></button>
+          {/* Desktop: one compact control that folds the column away when a
+              section needs the whole width. Deliberately a square icon button
+              with a real label for assistive tech, sitting with the other
+              controls instead of being bolted to the far left of the bar. */}
+          <button
+            onClick={() => setNavigationOpen((current) => !current)}
+            className="hidden h-10 w-10 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white text-slate-500 transition hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-700 lg:grid"
+            aria-label={navigationOpen ? 'Hide the section list' : 'Show the section list'}
+            aria-expanded={navigationOpen}
+            title={navigationOpen ? 'Hide the section list' : 'Show the section list'}
+            data-testid="phantom-nav-collapse"
+          >
+            <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
+          </button>
         </div>
       </div>
-    </header><div className="mx-auto max-w-[1600px] px-3 py-4 sm:px-6 lg:px-8">
-    {message && <div role="status" className="flex items-start justify-between gap-3 rounded-2xl border border-emerald-100 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700"><span>{message}</span><button onClick={() => setMessage(null)} aria-label="Dismiss this message"><X className="h-4 w-4" aria-hidden="true" /></button></div>}
+    </header><div className="mx-auto w-full max-w-[1600px] px-3 py-4 sm:px-6 lg:px-8">
+    {message && <div role="status" className="mb-4 flex items-start justify-between gap-3 rounded-2xl border border-emerald-100 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700"><span>{message}</span><button onClick={() => setMessage(null)} aria-label="Dismiss this message"><X className="h-4 w-4" aria-hidden="true" /></button></div>}
     {/* One section = one full page.
         The section list is a full-height column with its own scroll, and the
         section body fills the rest of the viewport and scrolls independently.
@@ -183,10 +209,18 @@ export const PhantomControlCenter = ({
         that used to sit above the work has been removed: it repeated on every
         section and pushed the actual page below the fold.
 
-        On a phone the column is a drawer, closed by default, and the hamburger
-        stays because 250px of a 390px screen is not a column — it is the page.
-        From `lg` up the column is always visible, so no control is needed. */}
-    <div className="lg:grid lg:grid-cols-[250px_minmax(0,1fr)] lg:items-start lg:gap-6">
+        Below `lg` the column is a drawer, closed by default: 250px of a 390px
+        screen is not a column, it is the page.
+        At `lg` and up it is a column in the grid, and it is ALWAYS there. The
+        drawer classes must not leak up here. When the open state was expressed
+        with `fixed inset-y-0 left-0` at every width, a desktop visitor got a
+        floating rail over an *empty* 250px grid track and the section body was
+        laid out behind it — the founder workspace looked like a blank white
+        page. The only state that changes at `lg` now is whether the column is
+        displayed; its geometry comes from the grid either way. Folded means
+        folded at every width, so the body gets the full page and the control in
+        the header is the way back. */}
+    <div className={`lg:grid lg:items-start lg:gap-6 ${navigationOpen ? 'lg:grid-cols-[250px_minmax(0,1fr)]' : 'lg:grid-cols-[minmax(0,1fr)]'}`}>
       {navigationOpen && (
         <button
           type="button"
@@ -195,9 +229,12 @@ export const PhantomControlCenter = ({
           className="fixed inset-0 z-40 bg-slate-900/30 lg:hidden"
         />
       )}
-      <aside className={navigationOpen
-        ? 'fixed inset-y-0 left-0 z-50 w-[86%] max-w-[320px] overflow-y-auto border-r border-slate-200 bg-white px-3 py-4'
-        : 'hidden lg:sticky lg:top-[76px] lg:z-0 lg:block lg:h-[calc(100vh-96px)] lg:w-auto lg:overflow-y-auto lg:rounded-2xl lg:border lg:border-slate-100 lg:bg-white lg:px-3 lg:py-3 lg:shadow-sm'}>
+      {/* One set of classes per width, and they do not overlap. */}
+      <aside
+        data-testid="phantom-nav"
+        className={navigationOpen
+          ? 'fixed inset-y-0 left-0 z-50 w-[86%] max-w-[320px] overflow-y-auto border-r border-slate-200 bg-white px-3 py-4 lg:sticky lg:top-[84px] lg:z-0 lg:block lg:h-[calc(100vh-104px)] lg:w-auto lg:overflow-y-auto lg:rounded-2xl lg:border lg:border-slate-100 lg:bg-white lg:px-2.5 lg:py-3 lg:shadow-sm'
+          : 'hidden'}>
         <div className="mb-2 flex items-center justify-between px-3 py-2">
           <p className="text-[10px] font-black uppercase tracking-[0.18em] text-slate-400">Founder controls</p>
           <button onClick={() => setNavigationOpen(false)} aria-label="Hide the PHANTOM section list" className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 lg:hidden"><X className="h-4 w-4" aria-hidden="true" /></button>
@@ -210,10 +247,10 @@ export const PhantomControlCenter = ({
             else window.location.hash = '#community';
             if (window.innerWidth < 1024) setNavigationOpen(false);
           }}
-          className="flex w-full items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-left text-sm font-black text-emerald-800 shadow-sm transition hover:bg-emerald-100"
+          className="flex w-full items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-2.5 text-left text-[13px] font-black text-emerald-800 shadow-sm transition hover:bg-emerald-100"
         >
-          <Globe2 className="h-4 w-4 text-emerald-700" aria-hidden="true" />
-          <span>Open Community Hub</span>
+          <Globe2 className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+          <span className="truncate">Open Community Hub</span>
         </button>
         </div>
       {TABS.map(([id, label, Icon]) => {
@@ -230,14 +267,14 @@ export const PhantomControlCenter = ({
               ? `${unseen} new since you last opened ${label}${waiting ? ` — ${waiting} still waiting` : ''}`
               : (waiting ? `${waiting} waiting on you in ${label}` : label)}
             aria-label={unseen ? `${label} — ${unseen} new` : label}
-            className={`mt-1 flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-bold transition ${tab === id ? 'border border-emerald-200 bg-emerald-50 text-emerald-800 shadow-sm shadow-emerald-100' : 'text-slate-600 hover:bg-slate-50 hover:text-emerald-700'}`}
+            className={`mt-0.5 flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-left text-[13px] font-bold transition ${tab === id ? 'bg-emerald-600 text-white shadow-sm shadow-emerald-200' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'}`}
           >
             <Icon className="h-4 w-4" />
-            <span className="min-w-0 flex-1 truncate">{label}</span>
+            <span className="min-w-0 flex-1 whitespace-nowrap">{label}</span>
             {unseen > 0 && (
               <span
                 data-testid={`phantom-nav-badge-${id}`}
-                className="ml-auto min-w-[1.4rem] rounded-full bg-rose-600 px-1.5 py-0.5 text-center text-[10px] font-black text-white"
+                className={`ml-auto min-w-[1.4rem] shrink-0 rounded-full px-1.5 py-0.5 text-center text-[10px] font-black ${tab === id ? 'bg-white text-emerald-700' : 'bg-rose-600 text-white'}`}
               >
                 {unseen}
               </span>
@@ -246,7 +283,7 @@ export const PhantomControlCenter = ({
               <span
                 data-testid={`phantom-nav-waiting-${id}`}
                 aria-hidden="true"
-                className="ml-auto h-2 w-2 rounded-full bg-amber-500"
+                className={`ml-auto h-2 w-2 shrink-0 rounded-full ${tab === id ? 'bg-white' : 'bg-amber-500'}`}
               />
             )}
           </button>

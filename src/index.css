@@ -3942,26 +3942,113 @@ h3.vault-rich-text {
   background: var(--biz-accent-bright);
 }
 
+/* --- the small-screen menu ------------------------------------------------
+   The old version was a thin 44px outline square holding three hairlines, and
+   it opened a stack of twelve full-width links separated by hairlines, each
+   one shouting at the same weight, with two pages listed twice. It was
+   legible and it was ugly, and it said nothing about what the division is.
+
+   What it is now: a solid ink control with a labelled badge, so the number of
+   destinations is visible before it is pressed, and one sheet divided into
+   "Explore" and "More" — a list of places, not a list of words. */
+
+.biz-menu-toggle {
+  position: relative;
+  /* `display` is deliberately NOT set here. A bare `display: grid` in this
+     stylesheet wins against the `lg:hidden` utility on the element, and the
+     control then sat on the desktop bar next to the full link rail — a second
+     menu beside the menu. The element carries `grid` and `lg:hidden` itself. */
+  place-items: center;
+  width: 3rem;
+  height: 3rem;
+  padding: 0;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  border-radius: 14px;
+  background: var(--biz-text);
+  color: #ffffff;
+  box-shadow: 0 10px 22px -14px rgba(15, 23, 42, 0.7);
+  transition: background 160ms ease, transform 160ms ease, box-shadow 160ms ease;
+}
+
+.biz-menu-toggle:hover { background: var(--biz-accent); }
+@media (min-width: 1024px) { .biz-menu-toggle { display: none; } }
+.biz-menu-toggle:active { transform: scale(0.96); }
+.biz-menu-toggle:focus-visible { outline: 2px solid var(--biz-accent); outline-offset: 3px; }
+.biz-menu-toggle svg { width: 1.15rem; height: 1.15rem; }
+
+/* The count rides the corner of the control, like an inbox. */
+.biz-menu-count {
+  position: absolute;
+  top: -0.35rem;
+  right: -0.35rem;
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding: 0 0.3rem;
+  display: grid;
+  place-items: center;
+  border: 2px solid #ffffff;
+  border-radius: 999px;
+  background: var(--biz-accent-bright);
+  color: #04140a;
+  font-size: 0.625rem;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+}
+
 .biz-mobile-sheet {
   border-top: 1px solid var(--biz-line);
   background: #ffffff;
-  box-shadow: 0 16px 32px -20px rgba(15, 23, 42, 0.28);
+  box-shadow: 0 24px 48px -28px rgba(15, 23, 42, 0.45);
+}
+
+/* The sheet owns the screen while it is open. */
+body.biz-nav-open .biz-sel-trigger { display: none; }
+
+.biz-mobile-group {
+  padding: 0.9rem 0 0.35rem;
+  color: var(--biz-text-secondary);
+  font-size: 0.625rem;
+  font-weight: 900;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
 }
 
 .biz-mobile-link {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  min-height: 48px;
-  padding: 0.75rem 0.25rem;
-  border-bottom: 1px solid var(--biz-line);
+  gap: 0.75rem;
+  min-height: 52px;
+  padding: 0.65rem 0.7rem;
+  border-radius: 14px;
   color: var(--biz-text);
-  font-size: 0.9375rem;
+  font-size: 1rem;
   font-weight: 700;
   text-decoration: none;
+  transition: background 140ms ease, color 140ms ease;
 }
 
-.biz-mobile-link[aria-current="page"] { color: var(--biz-accent); }
+.biz-mobile-link + .biz-mobile-link { margin-top: 0.15rem; }
+
+/* The icon carries the destination; the label does not have to shout alone. */
+.biz-mobile-link svg { width: 1.05rem; height: 1.05rem; flex: none; color: var(--biz-muted); }
+.biz-mobile-link:active,
+.biz-mobile-link:hover { background: var(--biz-accent-soft); }
+
+.biz-mobile-link[aria-current="page"] {
+  background: var(--biz-accent-soft);
+  color: var(--biz-accent);
+}
+
+.biz-mobile-link[aria-current="page"] svg { color: var(--biz-accent); }
+
+.biz-mobile-link[aria-current="page"]::after {
+  content: "";
+  width: 0.4rem;
+  height: 0.4rem;
+  margin-left: auto;
+  border-radius: 999px;
+  background: var(--biz-accent-bright);
+}
 
 /* --- footer ------------------------------------------------------------- */
 
