@@ -1,0 +1,290 @@
+/**
+ * Showroom chrome.
+ *
+ * Scope discipline: every rule is under `#showroom-root`, and nothing touches
+ * `:root` or any token the Society site owns. The showroom is a guest on a white
+ * page and must not repaint it. Colours are literal here rather than inherited,
+ * because the chunk loads with no relationship to the host's stylesheet.
+ */
+
+#showroom-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 360px;
+  overflow: hidden;
+  background: #f2f0ec;
+  font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  touch-action: none;
+}
+
+#showroom-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+  cursor: grab;
+}
+
+#showroom-canvas:active { cursor: grabbing; }
+
+/* A visible focus ring is required: the canvas is keyboard-operable and the
+   only affordance telling a keyboard user where they are. */
+#showroom-canvas:focus-visible {
+  outline: 2px solid #1d4ed8;
+  outline-offset: -2px;
+}
+
+#showroom-hud {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+/* ---------------------------------------------------- selection indicator */
+
+/* Small, persistent, top right. It states what is selected without competing
+   with the room; it is the only always-on chrome in the top half. */
+#showroom-selection {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 13px 7px 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(20, 22, 26, 0.08);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: #2a2d33;
+  box-shadow: 0 2px 10px rgba(20, 22, 26, 0.06);
+  max-width: min(58vw, 260px);
+}
+
+#showroom-selection-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #9aa0a6;
+  flex: 0 0 auto;
+  transition: background-color 160ms ease;
+}
+
+/* The dot states selection state without animating or glowing. */
+#showroom-root[data-state='inspect'] #showroom-selection-dot,
+#showroom-root[data-selected]:not([data-selected='']) #showroom-selection-dot {
+  background: #1d4ed8;
+}
+
+#showroom-selection-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- status */
+
+#showroom-status {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  margin: 0;
+  max-width: min(88vw, 520px);
+  text-align: center;
+  font-size: 14px;
+  line-height: 1.55;
+  color: #4b5057;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(20, 22, 26, 0.08);
+  border-radius: 16px;
+  padding: 14px 18px;
+  box-shadow: 0 8px 30px rgba(20, 22, 26, 0.08);
+}
+
+#showroom-status:empty { display: none; }
+
+/* --------------------------------------------------------------- controls */
+
+#showroom-controls {
+  margin-top: auto;
+  padding: 0 16px 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+#showroom-product-list {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  pointer-events: auto;
+  max-width: 620px;
+}
+
+.product-chip {
+  appearance: none;
+  border: 1px solid rgba(20, 22, 26, 0.1);
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border-radius: 999px;
+  padding: 7px 14px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: #2a2d33;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.product-chip:hover { border-color: rgba(20, 22, 26, 0.24); }
+
+.product-chip[aria-pressed='true'] {
+  background: #16181d;
+  border-color: #16181d;
+  color: #ffffff;
+}
+
+.product-chip:focus-visible {
+  outline: 2px solid #1d4ed8;
+  outline-offset: 2px;
+}
+
+#showroom-back {
+  appearance: none;
+  pointer-events: auto;
+  border: 1px solid rgba(20, 22, 26, 0.12);
+  background: rgba(255, 255, 255, 0.9);
+  border-radius: 999px;
+  padding: 8px 16px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: #2a2d33;
+  cursor: pointer;
+}
+
+#showroom-back:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+
+/* --------------------------------------------- bottom-centred department nav */
+
+#showroom-departments {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(20, 22, 26, 0.08);
+  box-shadow: 0 6px 24px rgba(20, 22, 26, 0.09);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  max-width: calc(100vw - 32px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+#showroom-departments::-webkit-scrollbar { display: none; }
+
+.dept {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  border-radius: 999px;
+  padding: 8px 15px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #5b6068;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+/* The active pill is dark. This is the one strong contrast note on the screen,
+   which is why nothing else is allowed to compete with it. */
+.dept.is-active {
+  background: #16181d;
+  color: #ffffff;
+}
+
+.dept:disabled {
+  color: #a8adb5;
+  cursor: default;
+}
+
+.dept:not(.is-active):not(:disabled):hover { background: rgba(20, 22, 26, 0.06); }
+
+.dept:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+
+/* --------------------------------------------------------------- metrics */
+
+/* A development readout. The host reveals it with `?metrics`; it is never part
+   of the customer experience. */
+#showroom-metrics {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  color: #7b8189;
+  background: rgba(255, 255, 255, 0.72);
+  border-radius: 6px;
+  padding: 4px 7px;
+  display: none;
+}
+
+#showroom-root[data-metrics='on'] #showroom-metrics { display: block; }
+
+/* ------------------------------------------------------------------ states */
+
+#showroom-root[data-state='refused'] #showroom-canvas,
+#showroom-root[data-state='failed'] #showroom-canvas {
+  opacity: 0.25;
+}
+
+#showroom-root[data-state='refused'] #showroom-departments,
+#showroom-root[data-state='failed'] #showroom-departments {
+  display: none;
+}
+
+/* Reduced motion: no transitions anywhere in the chrome, and no backdrop blur
+   animation. The 3D camera is already instantaneous in this mode. */
+@media (prefers-reduced-motion: reduce) {
+  #showroom-root *,
+  #showroom-root *::before,
+  #showroom-root *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+/* Narrow screens: the pill scrolls horizontally rather than wrapping, and the
+   selection indicator shortens so it cannot collide with the pill. */
+@media (max-width: 560px) {
+  #showroom-selection {
+    top: 12px;
+    right: 12px;
+    font-size: 11px;
+    max-width: 46vw;
+  }
+
+  #showroom-controls { padding-bottom: 14px; gap: 10px; }
+
+  .dept, .product-chip { padding: 7px 12px; font-size: 12px; }
+}

@@ -23,6 +23,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { ShoppingBag } from 'lucide-react';
 import {
   businessPage,
+  businessPath,
   isBusinessAddress,
   resolveBusinessLocation,
   type BusinessPageId,
@@ -34,6 +35,24 @@ import { BusinessSetupStudio } from './BusinessSetupStudio';
 import { BizFooter } from './BizFooter';
 import { BusinessHome } from './BusinessHome';
 import { BusinessCatalogue } from './BusinessCatalogue';
+import { BusinessShowroom } from './BusinessShowroom';
+
+/**
+ * Change the address without reloading the single-file bundle.
+ *
+ * A full navigation here would re-download 2.3 MB to leave a room, so this
+ * pushes instead — and only falls back to a real navigation where History is
+ * unavailable.
+ */
+const pushBusinessAddress = (path: string): void => {
+  try {
+    window.history.pushState(null, '', path);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  } catch {
+    window.location.href = path;
+  }
+};
 import { BusinessProductDetail } from './BusinessProductDetail';
 import {
   BusinessAboutPage,
@@ -63,6 +82,7 @@ const PAGE_DESCRIPTIONS: Record<BusinessPageId, string> = {
   quotations: 'Follow a quotation requested from CodeRx Business Solutions.',
   about: 'CodeRx Business Solutions is the business technology division of Code Rx Society.',
   contact: 'Contact CodeRx Business Solutions for a written quotation.',
+  showroom: 'Walk through a 3D showroom of CodeRx Business Solutions products — the same catalogue, in one room.',
 };
 
 /** Internal links the shell should take over. */
@@ -158,6 +178,21 @@ export const BusinessShell = ({
       // The Studio is real as of this phase. `quotations` is still the planned
       // screen: the request form ships with the next phase, and the panel's
       // button points at the section that will hold it.
+      // `/business/showroom` — the 3D prototype.
+      //
+      // `fallback` is the ordinary catalogue, rendered by the same component the
+      // catalogue page uses. That is what makes "the catalogue is never behind
+      // the showroom" true rather than aspirational: if the device refuses, the
+      // chunk fails, or the customer leaves, the list is already there.
+      case 'showroom': return (
+        <BusinessShowroom
+          fallback={<BusinessCatalogue />}
+          // Leaving goes back to the catalogue at its own address, so the
+          // customer's Back button and a shared link both keep working. The
+          // shell's click interception turns this into a history push.
+          onExit={() => pushBusinessAddress(businessPath('products'))}
+        />
+      );
       case 'setup': return <BusinessSetupStudio />;
       case 'quotations': return <BusinessPlannedPage page={location.page} />;
       case 'home':

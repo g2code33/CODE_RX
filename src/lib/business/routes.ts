@@ -39,7 +39,9 @@ export type BusinessPageId =
   | 'services'
   | 'quotations'
   | 'about'
-  | 'contact';
+  | 'contact'
+  /** The 3D showroom. A separate lazily-built artifact; see ADR-001. */
+  | 'showroom';
 
 export interface BusinessPageDefinition {
   id: BusinessPageId;
@@ -71,6 +73,10 @@ export const BUSINESS_PAGES: BusinessPageDefinition[] = [
   { id: 'quotations', segment: 'quotations', label: 'My Quotations', placeholder: true },
   { id: 'about', segment: 'about', label: 'About', placeholder: false },
   { id: 'contact', segment: 'contact', label: 'Contact', placeholder: false },
+  // Listed last because it is a *feature of the catalogue*, not a seventh
+  // division page: it appears in the nav where a customer would look for the
+  // products, and it is absent from the main site's primary nav by design.
+  { id: 'showroom', segment: 'showroom', label: '3D Showroom', placeholder: false },
 ];
 
 export const businessPage = (id: BusinessPageId): BusinessPageDefinition =>

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>CodeRx Showroom — prototype</title>
+  <meta name="robots" content="noindex" />
+  <meta name="color-scheme" content="light" />
+  <style>
+    /* The standalone prototype page fills the viewport. Scoped to this document,
+       which is a separate entry point from the Society site — nothing here can
+       reach the main stylesheet. */
+    html, body { margin: 0; padding: 0; height: 100%; background: #f2f0ec; }
+    body { overflow: hidden; }
+    #showroom-root { height: 100vh; height: 100dvh; }
+  </style>
+</head>
+<body>
+  <!--
+    The shell is plain HTML with no framework. The WebGL surface is one canvas,
+    and everything the customer reads is a DOM node on top of it: text drawn into
+    a canvas cannot be selected, cannot be read aloud, and blurs when the render
+    resolution is capped. Labels live here instead.
+
+    `data-state` drives every visible state so CSS has one source of truth:
+      starting | ready | inspect | refused | failed | disposed
+  -->
+  <div id="showroom-root" data-state="starting">
+    <canvas
+      id="showroom-canvas"
+      tabindex="0"
+      role="application"
+      aria-label="Interactive 3D showroom. Use the arrow keys to look around, or select a product from the list."
+    ></canvas>
+
+    <div id="showroom-hud">
+      <!-- Small persistent selection indicator, top right. -->
+      <div id="showroom-selection" aria-live="polite">
+        <span id="showroom-selection-dot" aria-hidden="true"></span>
+        <span id="showroom-selection-label">Showroom</span>
+      </div>
+
+      <p id="showroom-status" role="status"></p>
+
+      <div id="showroom-controls" data-mode="room">
+        <!-- A non-pointer path to every product. Visually minimised when the
+             room is idle, and it is the accessibility backbone of the whole
+             experience: the room is decoration over these buttons. -->
+        <div id="showroom-product-list" role="group" aria-label="Products in this room"></div>
+
+        <button id="showroom-back" type="button" hidden>Back to the room</button>
+
+        <!-- Bottom-centred rounded department navigation. One department in the
+             prototype; the active pill is dark. -->
+        <nav id="showroom-departments" aria-label="Departments">
+          <button type="button" class="dept is-active" aria-current="true" id="showroom-reset">Showroom</button>
+          <button type="button" class="dept" disabled title="Not in this prototype">POS Devices</button>
+          <button type="button" class="dept" disabled title="Not in this prototype">Computers</button>
+          <button type="button" class="dept" disabled title="Not in this prototype">Printers</button>
+        </nav>
+      </div>
+
+      <p id="showroom-metrics" aria-hidden="true"></p>
+    </div>
+  </div>
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>

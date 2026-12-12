@@ -7,7 +7,9 @@
     "dev": "vite",
     "dev:api": "wrangler pages dev .dev-assets --port 8788 --d1 DB --persist-to .wrangler/state",
     "dev:all": "node scripts/dev-all.mjs",
-    "build": "vite build",
+    "build": "vite build && npm run build:showroom",
+    "build:site": "vite build",
+    "build:showroom": "vite build --config showroom/vite.config.ts",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
     "test:client-portal": "node --experimental-sqlite scripts/client-portal-tests.mjs",
@@ -40,6 +42,7 @@
     "react": "19.2.6",
     "react-dom": "19.2.6",
     "tailwind-merge": "^3.4.0",
+    "three": "^0.187.0",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
@@ -48,6 +51,7 @@
     "@types/node": "22.19.17",
     "@types/react": "19.2.7",
     "@types/react-dom": "19.2.3",
+    "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "5.1.1",
     "tailwindcss": "4.1.17",
     "typescript": "5.9.3",
