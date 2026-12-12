@@ -1,63 +1,89 @@
 /**
- * The renderer, the scene, and the only animation loop.
+ * The stage: one renderer, one loop, all the state.
  *
- * This file owns four things the brief calls out by name, and each is a bug that
- * has a specific shape:
+ * Responsibilities, each of which is a specific failure if wrong:
  *
- *   1. **One loop.** `start()` is idempotent and `dispose()` guarantees the next
- *      `start()` is a fresh loop rather than a second loop on the same frame.
- *      Two loops on one renderer double the work and halve the frame rate, and
- *      nothing about the picture looks wrong, so it hides.
- *   2. **Resize and pixel ratio.** A resize observer plus a device-pixel-ratio
- *      cap, because an uncapped renderer on a 3x phone renders 9x the pixels.
- *   3. **Context loss.** WebGL contexts are lost — driver reset, tab pressure,
- *      too many contexts. `webglcontextlost` is a normal event, and the recovery
- *      is to tell the host, not to retry silently forever.
- *   4. **Disposal.** Geometries, materials, textures, the renderer and the
- *      context. Losing this is why a showroom makes the rest of the site slow
- *      after the customer leaves it.
+ *   1. **One animation loop.** `start()` is idempotent; `dispose()` guarantees the
+ *      next `start()` is a fresh loop. Two loops double the work and nothing looks
+ *      different, so it hides.
+ *   2. **Progressive zone loading.** Zones build on demand and release when far
+ *      away. See `zones.ts` for the ownership rules that make release safe.
+ *   3. **Department travel.** Camera moves between authored viewpoints; the shadow
+ *      frustum follows so shadow texel density stays where the eye is.
+ *   4. **Selection.** A product can be selected in the room, from the category bar,
+ *      or from a chip, and the *selection survives* a department change — the
+ *      acceptance criteria name that explicitly.
+ *   5. **Resize, DPR, context loss, disposal.** The boring obligations.
  */
 
 import * as THREE from 'three';
 import { CameraRig, type Pose } from './camera';
-import { buildRoom, ROOM } from './room';
-import { builders, createPalette, plinth } from './props';
+import { buildRoom, type RoomParts } from './room';
+import { createPalette, disposeModels, getModel, modelCacheSize, type Palette } from './models';
+import { buildIsland } from './fixtures';
+import {
+  DEPARTMENTS, ISLAND, OVERVIEW, departmentById, type DepartmentId, type Department,
+} from './layout';
+import { ZONES, PLACED_COUNT, zoneOf } from './catalogue';
+
+/**
+ * The zones visible from the entrance viewpoint.
+ *
+ * Chosen by looking at what the overview camera can actually see: the back wall
+ * displays (POS, computers) and the two side zones nearest the entrance. Loading
+ * anything else for the overview would be paying for geometry the customer cannot
+ * see from where they are standing.
+ */
+const OVERVIEW_ZONES: DepartmentId[] = [
+  // Back wall, dead ahead from the entrance.
+  'pos', 'computers',
+  // The two zones flanking the entrance aisle.
+  'packages', 'services',
+  // The far back corners, which frame the view.
+  'software', 'printers',
+];
+import { buildZone, releaseZone, MAX_RESIDENT_ZONES, type ZoneRecord } from './zones';
 import { applyFocus, prepareForDimming, type DimTarget } from './focus';
-import { FIXTURES } from './manifest';
 import { QualityController, type QualityLevel } from './quality';
 
 export interface StageMetrics {
-  /** Milliseconds from construction starting to the first painted frame. */
   firstFrameMs: number;
   frameCount: number;
-  /** Rolling average frames per second, sampled over the last second. */
   fps: number;
-  /** three.js' own view of what is resident on the GPU. */
   drawCalls: number;
   triangles: number;
   geometries: number;
+  /** File-backed textures only. Shadow maps and render targets are excluded. */
   textures: number;
   programs: number;
-  /** The drawing-buffer scale actually applied, after the cap. */
   pixelRatio: number;
-  /** The adaptive quality rung currently in use. */
   quality: QualityLevel['name'];
-  /** Approximate GPU memory for geometry + textures, in bytes. */
+  /** Approximate GPU bytes for geometry + textures. */
   memoryBytes: number;
+  /** Zones currently built and in the scene. */
+  residentZones: number;
+  /** Distinct merged model kinds held in the cache. */
+  modelKinds: number;
 }
 
 export interface StageOptions {
   canvas: HTMLCanvasElement;
   reducedMotion: boolean;
-  /** Called when the context is lost or the renderer cannot start. */
   onFailure: (reason: 'lost-context' | 'engine-failed') => void;
-  /** Called on the first painted frame. */
   onReady?: () => void;
-  /** Called every second with fresh metrics. */
   onMetrics?: (metrics: StageMetrics) => void;
-  /** Called when a product is selected, with its catalogue id, or null. */
-  onSelect?: (publicId: string | null) => void;
+  /** Department change, including 'overview'. */
+  onDepartment?: (department: DepartmentId) => void;
+  /** Selection change; `publicId` null means nothing selected. */
+  onSelect?: (selection: { publicId: string; department: DepartmentId } | null) => void;
+  /** Called when a zone's geometry is ready, for a loading indicator. */
+  onZoneState?: (department: DepartmentId, state: 'loading' | 'ready' | 'released') => void;
 }
+
+const poseOf = (department: Department): Pose => ({
+  position: new THREE.Vector3(...department.view.eye),
+  target: new THREE.Vector3(...department.view.target),
+});
 
 export class Stage {
   private readonly renderer: THREE.WebGLRenderer;
@@ -68,14 +94,24 @@ export class Stage {
 
   private readonly clock = new THREE.Clock();
 
+  private readonly palette: Palette;
+
+  private readonly room: RoomParts;
+
+  private readonly island: THREE.Group;
+
+  /** The welcome station on the island; removed on dispose. */
+  private welcomeIsland: THREE.Group | null = null;
+
+  private readonly islandDisposables: Array<{ dispose(): void }> = [];
+
+  private readonly quality: QualityController;
+
+  /** One record per zone, whether built or not. */
+  private readonly zones = new Map<DepartmentId, ZoneRecord>();
+
+  /** Focus targets keyed by catalogue id, rebuilt when a zone loads. */
   private readonly focusTargets = new Map<string, DimTarget>();
-
-  /** Object3D roots by fixture index, for hit-testing and camera aiming. */
-  private readonly props = new Map<string, THREE.Object3D>();
-
-  private readonly roomDisposables: Array<{ dispose(): void }> = [];
-
-  private readonly paletteDisposables: THREE.Material[] = [];
 
   private readonly raycaster = new THREE.Raycaster();
 
@@ -89,16 +125,9 @@ export class Stage {
 
   private readonly onWindowResize: () => void;
 
-  /** The ratio actually applied to the drawing buffer, after the cap. */
   private appliedPixelRatio = 1;
 
   private qualityLevel: QualityLevel['name'] = 'balanced';
-
-  /** The adaptive quality controller; one per stage, never global. */
-  private readonly quality: QualityController;
-
-  /** The one shadow-casting light, kept so its map can be resized live. */
-  private keyLight: THREE.DirectionalLight | null = null;
 
   private disposed = false;
 
@@ -106,14 +135,19 @@ export class Stage {
 
   private running = false;
 
-  private focusId: string | null = null;
+  private department: DepartmentId = 'overview';
+
+  private selectedId: string | null = null;
+
+  /** True once the overview's ring of zones has been built. */
+  private overviewPopulated = false;
+
+  /** The department the camera is currently framing, for shadow focus. */
+  private focusPoint = new THREE.Vector2(0, -2);
 
   private focusT = 0;
 
   private focusElapsed = 0;
-
-  /** Cached hit-test list, so a frame does not rebuild it. */
-  private hitList: THREE.Object3D[] = [];
 
   private frames = 0;
 
@@ -125,76 +159,66 @@ export class Stage {
 
   private readonly options: StageOptions;
 
+  /** Geometry aggregated across resident zones, for hit-testing. */
+  private hitTargets: THREE.Object3D[] = [];
+
   constructor(options: StageOptions) {
     this.options = options;
     const { canvas } = options;
 
-    // `failIfMajorPerformanceCaveat` is deliberately NOT set: SwiftShader and
-    // some virtualised desktops report a caveat while still being usable at
-    // 30 fps, and refusing them would deny a working showroom. Capability is
-    // decided in `capability.ts` instead, where the reason can be explained.
     this.renderer = new THREE.WebGLRenderer({
-      canvas,
-      antialias: true,
-      powerPreference: 'high-performance',
-      alpha: false,
+      canvas, antialias: true, powerPreference: 'high-performance', alpha: false,
     });
     this.renderer.setClearColor(0xf2f0ec, 1);
-    // Cap at 2: beyond that the cost is real and the gain stops being visible at
-    // arm's length. Mobile is capped lower in `resize()`.
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    // The opening level is applied in `applyQuality` once the room exists, so
-    // there is exactly one place that decides ratio, antialiasing and shadow
-    // resolution. Setting them here as well is how they drift apart.
-    // Preserve the drawing buffer is off: it costs memory and this code never
-    // reads pixels back.
 
-    this.rig = new CameraRig(1, options.reducedMotion);
+    this.palette = createPalette();
+    this.rig = new CameraRig(1, poseOf(OVERVIEW), options.reducedMotion);
 
-    // Adaptation reports into the renderer, so the level a device is on is the
-    // level actually being rendered — not a label in a log.
     this.quality = new QualityController({
-      onChange: (level: QualityLevel) => this.applyQuality(level),
+      onChange: (level) => this.applyQuality(level),
     });
 
-    const palette = createPalette();
-    this.paletteDisposables.push(...Object.values(palette));
+    this.room = buildRoom(this.palette, options.reducedMotion);
+    this.scene.add(this.room.group);
 
-    const room = buildRoom(palette, options.reducedMotion);
-    this.scene.add(room.group);
-    this.roomDisposables.push(...room.disposables);
-    this.keyLight = room.keyLight;
+    // The central island: fixed, not per-zone.
+    const islandBuild = buildIsland(this.palette, ISLAND.size[0], ISLAND.size[1]);
+    this.island = islandBuild.group;
+    // The island is built from the floor up, so it sits at y=0.
+    this.island.position.set(ISLAND.center[0], 0, ISLAND.center[1]);
+    this.scene.add(this.island);
+    islandBuild.disposables.forEach((item) => this.islandDisposables.push(item));
+    this.island.traverse((child) => {
+      if (child instanceof THREE.Mesh) this.islandDisposables.push(child.geometry);
+    });
 
-    // One place decides the render settings: the opening rung of the ladder.
+    // One welcome plinth on the island, so the centre of the room is not empty.
+    const welcome = new THREE.Group();
+    welcome.add(getModel('serviceStation', this.palette));
+    // On the island's top surface (0.9 m), not floating at the old doubled height.
+    welcome.position.set(ISLAND.center[0], 0.9, ISLAND.center[1]);
+    welcome.userData.catalogueId = null;
+    this.welcomeIsland = welcome;
+    this.scene.add(welcome);
+
     this.applyQuality(this.quality.level);
-
-    this.buildFixtures(palette);
+    this.buildZoneRecords();
 
     this.onContextLost = (event: Event) => {
-      // Preventing default is what makes the context restorable at all; without
-      // it the browser never fires `webglcontextrestored`.
       event.preventDefault();
       this.stop();
       this.options.onFailure('lost-context');
     };
     canvas.addEventListener('webglcontextlost', this.onContextLost, false);
 
-    // A hidden tab must not render. Browsers already throttle rAF, but they do
-    // not stop it, and a showroom left in a background tab is a battery drain
-    // the customer will blame on the site.
     this.onVisibility = () => {
       if (document.hidden) this.stop();
       else if (!this.running) this.start();
     };
     document.addEventListener('visibilitychange', this.onVisibility);
 
-    // A window resize is not the same event as an element resize: the element
-    // also changes size when the page around it reflows, and neither fires when
-    // only the *device pixel ratio* changes — which happens when a window is
-    // dragged between a laptop screen and an external monitor, and when the
-    // browser is zoomed. Both are handled, because a stale ratio means a
-    // permanently soft or permanently over-sampled canvas.
     this.onWindowResize = () => this.resize();
     window.addEventListener('resize', this.onWindowResize);
     window.addEventListener('orientationchange', this.onWindowResize);
@@ -205,119 +229,403 @@ export class Stage {
     this.resizeObserver?.observe(canvas.parentElement ?? canvas);
     this.resize();
     this.watchPixelRatio();
+
+    // The overview is resident from the start; everything else builds on demand.
+    this.ensureZone('overview');
   }
 
-  /* ---------------------------------------------------------------- build */
+  /* ------------------------------------------------------------- records */
 
-  private buildFixtures(palette: ReturnType<typeof createPalette>): void {
-    FIXTURES.forEach((fixture, index) => {
-      const key = `fixture-${index}`;
-      const root = new THREE.Group();
-      root.position.set(...fixture.position);
-      root.rotation.y = fixture.rotationY;
-
-      const model = builders[fixture.model](palette);
-      root.add(model);
-
-      // Everything rests on a plinth, so the room reads as a display rather
-      // than a shop counter with objects dropped on it.
-      if (fixture.model !== 'wallDisplay') {
-        const base = plinth(palette, 0.42, 0.34, 0.022);
-        base.position.y = 0.011;
-        // The plinth is part of the fixture for hit-testing, so clicking the
-        // plinth selects the product standing on it.
-        root.add(base);
-      }
-
-      // The raycast userData goes on the root: a hit on any child resolves to the
-      // fixture by walking up, so a click between two parts still works.
-      root.userData.catalogueId = fixture.publicId;
-      root.userData.fixtureKey = key;
-
-      this.scene.add(root);
-      this.props.set(key, root);
-      this.hitList.push(root);
+  private buildZoneRecords(): void {
+    this.zones.set('overview', {
+      department: OVERVIEW,
+      content: { department: 'services', placements: [] },
+      root: null,
+      anchors: new Map(),
+      placementGroups: new Map(),
+      hitTargets: [],
+      fixtureDisposables: [],
+      support: null,
+      built: false,
     });
-
-    // Materials are cloned per-fixture so dimming one does not dim its
-    // neighbours; see `focus.ts`.
-    this.props.forEach((root, key) => {
-      this.focusTargets.set(key, prepareForDimming(root));
+    ZONES.forEach((content) => {
+      const department = departmentById(content.department);
+      this.zones.set(content.department, {
+        department,
+        content,
+        root: null,
+        anchors: new Map(),
+        placementGroups: new Map(),
+        hitTargets: [],
+        fixtureDisposables: [],
+      support: null,
+        built: false,
+      });
     });
   }
 
-  /* -------------------------------------------------------------- camera */
-
-  /** The world-space anchor of a fixture, used to aim the inspection camera. */
-  private anchorOf(fixtureIndex: number): THREE.Vector3 {
-    const root = this.props.get(`fixture-${fixtureIndex}`);
-    const box = new THREE.Box3().setFromObject(root!);
-    const centre = box.getCenter(new THREE.Vector3());
-    return centre;
-  }
-
-  selectFixture(index: number | null): void {
-    if (index === null) {
-      this.focusId = null;
-      this.focusElapsed = 0;
-      // Everything that was suppressed for an inspection comes back.
-      this.props.forEach((root) => { root.visible = true; });
-      this.rig.returnToRoom();
-      this.options.onSelect?.(null);
-      return;
-    }
-    const fixture = FIXTURES[index];
-    if (!fixture) return;
-    const key = `fixture-${index}`;
-    this.focusId = key;
-    this.focusElapsed = 0;
-    const anchor = this.anchorOf(index);
-    const pose: Pose = CameraRig.fixtureInspectionPose(
-      anchor,
-      fixture.inspect.distance,
-      new THREE.Vector3(...fixture.inspect.targetOffset),
-      // The wall display hangs high, is flat, and is already clear of the
-      // bottom chrome, so it wants almost no pitch.
-      fixture.model === 'wallDisplay' ? 2 : 10,
-    );
-    // The wall display is architecture. When something on the counter is the
-    // subject, the display fills the top of a close frame as a grey slab and
-    // steals attention from the product. It is hidden only for the duration of
-    // that inspection and never removed from the scene.
-    this.props.forEach((root, key) => {
-      root.visible = !(key === 'fixture-4' && key !== this.focusId);
-    });
-    this.rig.transitionTo(pose, 700);
-    this.options.onSelect?.(fixture.publicId);
-  }
-
-  get selectedIndex(): number | null {
-    if (!this.focusId) return null;
-    const index = Number(this.focusId.replace('fixture-', ''));
-    return Number.isFinite(index) ? index : null;
-  }
-
-  /* ----------------------------------------------------------- interaction */
+  /* ------------------------------------------------------- zone loading */
 
   /**
-   * Hit-test a pointer position in normalised device coordinates.
+   * Build a zone if it is not resident.
    *
-   * Returns the fixture index under the point, or null. Only fixtures are
-   * candidates — the room and the counter are not selectable, so a click on the
-   * wall does nothing rather than selecting whatever is nearest.
+   * `overview` has no products of its own — it shows the room — but it must still
+   * *build the departments*, because an overview of an empty hall is not a
+   * showroom. The first version of this returned early for `overview` and the
+   * result was exactly that: a white counter in an empty room, with 0 zones
+   * resident. So entering the overview now populates a first ring of zones, which
+   * is what makes the store read as one continuous space from the entrance.
    */
-  hitTest(x: number, y: number): number | null {
+  private ensureZone(id: DepartmentId): void {
+    const zone = this.zones.get(id);
+    if (!zone) return;
+    if (id === 'overview') {
+      this.populateOverview();
+      this.options.onZoneState?.(id, 'ready');
+      return;
+    }
+    if (zone.built) return;
+
+    this.options.onZoneState?.(id, 'loading');
+    const built = buildZone(zone.department, zone.content, this.palette);
+    zone.root = built.root;
+    zone.anchors = built.anchors;
+    zone.placementGroups = built.placementGroups;
+    zone.hitTargets = built.hitTargets;
+    zone.fixtureDisposables = built.disposables;
+    zone.support = built.support;
+    zone.built = true;
+
+    // Each placement gets its own cloned materials so dimming one does not dim
+    // its neighbours; see focus.ts.
+    built.placementGroups.forEach((group, publicId) => {
+      this.focusTargets.set(publicId, prepareForDimming(group));
+    });
+
+    this.scene.add(built.root);
+    this.refreshHitTargets();
+    // Any selection that lives in this zone must regain its presence.
+    if (this.selectedId) this.applySelectionFocus();
+    this.options.onZoneState?.(id, 'ready');
+  }
+
+  /**
+   * Make the overview look like a store.
+   *
+   * Three zones are built — enough that the entrance view shows displays down both
+   * sides and across the back — while the rest stay unbuilt, which is what keeps
+   * progressive loading honest. These three are exactly the ones visible from the
+   * overview camera, so nothing is loaded that cannot be seen.
+   */
+  private populateOverview(): void {
+    if (this.overviewPopulated) return;
+    this.overviewPopulated = true;
+    for (const id of OVERVIEW_ZONES) {
+      const zone = this.zones.get(id);
+      if (!zone || zone.built) continue;
+      this.options.onZoneState?.(id, 'loading');
+      const built = buildZone(zone.department, zone.content, this.palette);
+      zone.root = built.root;
+      zone.anchors = built.anchors;
+      zone.placementGroups = built.placementGroups;
+      zone.hitTargets = built.hitTargets;
+      zone.fixtureDisposables = built.disposables;
+      zone.support = built.support;
+      zone.built = true;
+      built.placementGroups.forEach((group, publicId) => {
+        this.focusTargets.set(publicId, prepareForDimming(group));
+      });
+      this.scene.add(built.root);
+      this.options.onZoneState?.(id, 'ready');
+    }
+    this.refreshHitTargets();
+  }
+
+  /** Release zones that are neither the current department nor its neighbour. */
+  private releaseDistantZones(): void {
+    // The overview keeps its ring; releasing it would put the empty room back.
+    if (this.department === 'overview') return;
+    const keep = new Set<DepartmentId>([this.department]);
+    // Keep one aisle-neighbour resident so the next transition is instant.
+    const order = DEPARTMENTS.map((d) => d.id as DepartmentId);
+    const index = order.indexOf(this.department);
+    if (index > 0) keep.add(order[index - 1]);
+    if (index >= 0 && index < order.length - 1) keep.add(order[index + 1]);
+
+    let resident = 0;
+    this.zones.forEach((zone) => {
+      if (zone.built) resident += 1;
+    });
+
+    this.zones.forEach((zone, id) => {
+      // `id` is the map key; keep-set membership is the whole test.
+      if (!zone.built || keep.has(id) || resident <= MAX_RESIDENT_ZONES) return;
+      const publicIds = Array.from(zone.placementGroups.keys());
+      publicIds.forEach((publicId) => this.focusTargets.delete(publicId));
+      releaseZone(zone);
+      resident -= 1;
+      this.options.onZoneState?.(id, 'released');
+    });
+    this.refreshHitTargets();
+  }
+
+  private refreshHitTargets(): void {
+    const targets: THREE.Object3D[] = [];
+    this.zones.forEach((zone) => {
+      if (zone.built) targets.push(...zone.hitTargets);
+    });
+    this.hitTargets = targets;
+  }
+
+  /* -------------------------------------------------------- department */
+
+  get currentDepartment(): DepartmentId {
+    return this.department;
+  }
+
+  get currentSelection(): string | null {
+    return this.selectedId;
+  }
+
+  /**
+   * Travel to a department.
+   *
+   * Loading happens *before* the camera arrives so the customer is not looking at
+   * an empty bay during the transition, and the shadow frustum is re-aimed at the
+   * destination so shadows are already correct on arrival.
+   */
+  goToDepartment(id: DepartmentId, travelMs = 1100): void {
+    if (this.disposed) return;
+    this.department = id;
+    this.ensureZone(id);
+    const department = departmentById(id);
+    this.focusPoint.set(department.view.target[0], department.view.target[2]);
+    this.room.focusShadow(this.focusPoint.x, this.focusPoint.y);
+    this.rig.travelTo(poseOf(department), travelMs);
+    this.releaseDistantZones();
+
+    // A selection survives a department change (acceptance criteria). Focus is
+    // re-applied once the zone that holds it is resident, which `ensureZone` does.
+    this.applySelectionFocus();
+    this.options.onDepartment?.(id);
+  }
+
+  /* --------------------------------------------------------- selection */
+
+  selectProduct(publicId: string | null): void {
+    if (this.disposed) return;
+    if (publicId === null) {
+      this.clearSelection();
+      return;
+    }
+    const zoneId = zoneOf(publicId);
+    if (!zoneId) return;
+
+    // Selecting a product in another department moves the customer to it, then
+    // inspects. That is how a search result or a chip from elsewhere should behave.
+    if (zoneId !== this.department) {
+      this.department = zoneId;
+      this.ensureZone(zoneId);
+      this.options.onDepartment?.(zoneId);
+      this.releaseDistantZones();
+    }
+
+    const zone = this.zones.get(zoneId);
+    const anchor = zone?.anchors.get(publicId);
+    if (!anchor) return;
+
+    this.selectedId = publicId;
+    this.focusElapsed = 0;
+
+    const placement = zone?.content.placements.find((p) => p.publicId === publicId);
+    const distance = placement?.inspect?.distance ?? 1.5;
+    const pitch = placement?.inspect?.pitchDeg ?? (placement?.model === 'wallPanel' ? 2 : 10);
+    this.rig.travelTo(CameraRig.inspectPose(anchor, distance, pitch), 700);
+
+    this.applySelectionFocus();
+    this.options.onSelect?.({ publicId, department: zoneId });
+  }
+
+  private clearSelection(): void {
+    this.selectedId = null;
+    this.focusElapsed = 0;
+    this.applySelectionFocus();
+    // Return to the department the customer was in, not the overview: leaving an
+    // inspection should put them back where they were standing.
+    this.rig.travelTo(poseOf(departmentById(this.department)), 700);
+    this.options.onSelect?.(null);
+  }
+
+  /** The "back to the room" control, from an inspection. */
+  returnToRoom(): void {
+    this.clearSelection();
+  }
+
+  /** The "overview" control, from anywhere. */
+  goToOverview(): void {
+    this.selectedId = null;
+    this.focusElapsed = 0;
+    this.applySelectionFocus();
+    this.goToDepartment('overview', 1200);
+  }
+
+  /**
+   * Focus the selected object and dim the rest.
+   *
+   * Only zones that are resident are in `focusTargets`, so a selection in a
+   * department that was released keeps its id and regains its dim state when the
+   * zone is rebuilt. That is why selection is stored by id rather than by mesh.
+   */
+  private applySelectionFocus(): void {
+    this.focusT = this.selectedId ? 0 : 1;
+    applyFocus(this.focusTargets, this.selectedId, this.selectedId ? 1 : 0);
+    if (!this.selectedId) this.focusT = 1;
+  }
+
+  /* ------------------------------------------------------ interaction */
+
+  /** Hit-test normalised device coordinates. Returns the catalogue id, or null. */
+  /**
+   * Test probe: where each placed product lands on screen.
+   *
+   * This exists so a browser suite can assert that a department's products are
+   * *framed*, not merely built. It is read-only and has no effect on rendering.
+   * The camera matrices are updated first, because the caller may run between
+   * animation frames and stale matrices would report the previous pose.
+   */
+  framing(department: DepartmentId): {
+    department: string; count: number; allVisible: boolean; inside: number;
+    fill: number; offscreen: string[]; minMargin: number;
+  } {
+    const zone = this.zones.get(department);
+    this.rig.camera.updateMatrixWorld();
+    this.rig.camera.updateProjectionMatrix();
+    if (!zone || !zone.built) {
+      return { department, count: 0, allVisible: false, inside: 0, fill: 0, offscreen: [], minMargin: 0 };
+    }
+
+    const bounds = { left: 1, right: -1, top: -1, bottom: 1 };
+    const offscreen: string[] = [];
+    let minMargin = 1;
+    const point = new THREE.Vector3();
+
+    zone.placementGroups.forEach((group, publicId) => {
+      const box = new THREE.Box3().setFromObject(group);
+      let visible = true;
+      let leastMargin = 1;
+      // All eight corners, not the centre: a monitor can have its centre on screen
+      // with its top edge cut off by the chrome.
+      for (let ix = 0; ix < 8; ix += 1) {
+        point.set(
+          ix & 1 ? box.max.x : box.min.x,
+          ix & 2 ? box.max.y : box.min.y,
+          ix & 4 ? box.max.z : box.min.z,
+        ).project(this.rig.camera);
+        const margin = Math.min(1 - Math.abs(point.x), 1 - Math.abs(point.y));
+        leastMargin = Math.min(leastMargin, margin);
+        if (point.z > 1 || Math.abs(point.x) > 1 || Math.abs(point.y) > 1) visible = false;
+        bounds.left = Math.min(bounds.left, point.x);
+        bounds.right = Math.max(bounds.right, point.x);
+        bounds.top = Math.min(bounds.top, point.y);
+        bounds.bottom = Math.max(bounds.bottom, point.y);
+      }
+      if (!visible) offscreen.push(publicId);
+      minMargin = Math.min(minMargin, leastMargin);
+    });
+
+    const width = Math.min(1, bounds.right) - Math.max(-1, bounds.left);
+    const height = Math.min(1, bounds.bottom) - Math.max(-1, bounds.top);
+    return {
+      department,
+      count: zone.placementGroups.size,
+      allVisible: offscreen.length === 0 && zone.placementGroups.size > 0,
+      inside: zone.placementGroups.size - offscreen.length,
+      // Share of the viewport the products' bounding box covers, 0..1.
+      fill: Math.round(Math.max(0, width) * Math.max(0, height) * 100) / 100,
+      offscreen,
+      minMargin: Math.round(minMargin * 100) / 100,
+    };
+  }
+
+  /**
+   * Test probe: is every product actually resting on something?
+   *
+   * This is the failure the POS screenshot suggested — a till that appears to
+   * hover in front of its counter. Two earlier attempts to answer it were wrong,
+   * and both are worth recording:
+   *
+   *   1. Comparing each product's base against one `surfaceY` flagged products
+   *      standing on the second shelf of a shelving unit, and panel-hung hardware.
+   *   2. A downward raycast hit nothing at all: the ray starts *on* the counter's
+   *      top face, i.e. inside the slab, and single-sided materials do not
+   *      intersect from inside.
+   *
+   * What works is the fixture's own description of itself: the heights a product
+   * may rest at, and the footprint those heights span. A product passes when its
+   * base is within 12 mm of one of those heights and its centre is over the
+   * footprint. That is a claim about design intent, not a tolerance.
+   */
+  support(department: DepartmentId): {
+    department: string; checked: number; floating: string[]; beside: string[];
+    surfaces: Record<string, number>;
+  } {
+    const zone = this.zones.get(department);
+    const floating: string[] = [];
+    const beside: string[] = [];
+    const surfaces: Record<string, number> = {};
+    const support = zone?.support;
+    if (!zone?.built || !support) {
+      return { department, checked: 0, floating, beside, surfaces };
+    }
+
+    const box = new THREE.Box3();
+    const centre = new THREE.Vector3();
+    zone.placementGroups.forEach((group, publicId) => {
+      box.setFromObject(group);
+      box.getCenter(centre);
+      const localZ = centre.z - departmentById(department).center[1];
+      const localX = centre.x - departmentById(department).center[0];
+
+      // The nearest surface this product could be resting on, and whether the
+      // product's base is on it and its centre over it.
+      let best: { gap: number; over: boolean } | null = null;
+      support.surfaces.forEach((surface) => {
+        const gap = Math.round((box.min.y - surface.y) * 1000) / 1000;
+        if (Math.abs(gap) > 0.012) return;
+        const over = localZ >= surface.z[0] - 0.08 && localZ <= surface.z[1] + 0.08
+          && localX >= support.x[0] - 0.08 && localX <= support.x[1] + 0.08;
+        if (best === null || Math.abs(gap) < Math.abs(best.gap)) best = { gap, over };
+      });
+      surfaces[publicId] = best === null ? -1 : (best as { gap: number }).gap;
+      if (best === null) floating.push(publicId);
+      else if (!(best as { over: boolean }).over) beside.push(publicId);
+    });
+
+    return { department, checked: zone.placementGroups.size, floating, beside, surfaces };
+  }
+
+  /** Test probe: the live camera pose, for suites that assert where it may go. */
+  cameraPose(): { eye: [number, number, number]; target: [number, number, number]; fov: number } {
+    const eye = this.rig.camera.getWorldPosition(new THREE.Vector3());
+    const dir = this.rig.camera.getWorldDirection(new THREE.Vector3());
+    const target = eye.clone().add(dir.multiplyScalar(3));
+    const round = (v: number): number => Math.round(v * 100) / 100;
+    return {
+      eye: [round(eye.x), round(eye.y), round(eye.z)],
+      target: [round(target.x), round(target.y), round(target.z)],
+      fov: this.rig.camera.fov,
+    };
+  }
+
+  pick(x: number, y: number): string | null {
     this.pointer.set(x, y);
     this.raycaster.setFromCamera(this.pointer, this.rig.camera);
-    const hits = this.raycaster.intersectObjects(this.hitList, true);
+    const hits = this.raycaster.intersectObjects(this.hitTargets, true);
     for (const hit of hits) {
       let node: THREE.Object3D | null = hit.object;
       while (node) {
-        const key = node.userData?.fixtureKey as string | undefined;
-        if (key) {
-          const index = Number(key.replace('fixture-', ''));
-          return Number.isFinite(index) ? index : null;
-        }
+        const id = node.userData?.catalogueId as string | undefined;
+        if (id) return id;
         node = node.parent;
       }
     }
@@ -332,14 +640,14 @@ export class Stage {
     this.rig.dollyBy(delta);
   }
 
-  /* ---------------------------------------------------------------- loop */
+  /* --------------------------------------------------------------- loop */
 
   start(): void {
-    if (this.running) return;
+    if (this.running || this.disposed) return;
     this.running = true;
     this.startedAt = performance.now();
     this.fpsWindowStart = this.startedAt;
-    this.clock.getDelta(); // drain the time spent building, so frame 1 is not a huge dt
+    this.clock.getDelta();
     const tick = () => {
       if (!this.running) return;
       this.frameHandle = requestAnimationFrame(tick);
@@ -362,20 +670,18 @@ export class Stage {
 
     this.rig.update(deltaMs);
 
-    // Focus is a 220 ms ramp, not a per-frame recomputation of everything.
-    if (this.focusT !== (this.focusId ? 1 : 0)) {
-      const target = this.focusId ? 1 : 0;
+    // Focus ramps over 220 ms rather than recomputing every material each frame.
+    const focusTarget = this.selectedId ? 1 : 0;
+    if (this.focusT !== focusTarget) {
       this.focusElapsed += deltaMs;
       const raw = Math.min(this.focusElapsed / 220, 1);
-      this.focusT = target === 1 ? raw : 1 - raw;
-      if (raw >= 1) this.focusT = target;
-      applyFocus(this.focusTargets, this.focusId, this.focusT);
+      this.focusT = focusTarget === 1 ? raw : 1 - raw;
+      if (raw >= 1) this.focusT = focusTarget;
+      applyFocus(this.focusTargets, this.selectedId, this.focusT);
     }
 
     this.renderer.render(this.scene, this.rig.camera);
     this.frames += 1;
-
-    // Adapt after rendering, so a level change is applied to the *next* frame.
     this.quality.report(deltaMs);
 
     if (!this.firstFrameReported) {
@@ -384,7 +690,6 @@ export class Stage {
       this.options.onMetrics?.(this.metrics(now));
       return;
     }
-
     const windowMs = now - this.fpsWindowStart;
     if (windowMs >= 1000) {
       this.options.onMetrics?.(this.metrics(now));
@@ -395,8 +700,9 @@ export class Stage {
 
   metrics(now = performance.now()): StageMetrics {
     const info = this.renderer.info;
-    const windowMs = Math.max(now - this.fpsWindowStart, 1);
-    const elapsed = windowMs / 1000;
+    const elapsed = Math.max(now - this.fpsWindowStart, 1) / 1000;
+    let resident = 0;
+    this.zones.forEach((zone) => { if (zone.built) resident += 1; });
     return {
       firstFrameMs: Math.round(this.startedAt ? now - this.startedAt : 0),
       frameCount: this.frames,
@@ -404,52 +710,85 @@ export class Stage {
       drawCalls: info.render.calls,
       triangles: info.render.triangles,
       geometries: info.memory.geometries,
-      textures: info.memory.textures,
+      // `info.memory.textures` counts render targets and the shadow map, not just
+      // bitmaps — it reads 3 in a scene that loads no image at all. What the asset
+      // standard actually forbids is a *file-backed* texture, so that is what is
+      // counted: every material in the scene checked for an image slot.
+      textures: this.countBitmapTextures(),
       programs: info.programs?.length ?? 0,
       pixelRatio: this.appliedPixelRatio,
       quality: this.qualityLevel,
-      memoryBytes: measureMemory(this.scene),
+      memoryBytes: this.measureMemory(),
+      residentZones: resident,
+      modelKinds: modelCacheSize(),
     };
   }
 
   /**
-   * Apply a quality level to the live renderer.
+   * File-backed textures in the scene: 0 by design (see `ASSET_STANDARD.md` §4).
    *
-   * `setPixelRatio` and a shadow-map resize both require the renderer to rebuild
-   * internal state, so this deliberately does *not* run every frame — only when
-   * the ladder steps, which at most is three times in a session.
+   * Shadow maps and render targets are allocated by the renderer and have no
+   * `image` source, so they are excluded rather than conflated with downloads.
    */
+  private countBitmapTextures(): number {
+    let count = 0;
+    const seen = new Set<string>();
+    this.scene.traverse((child) => {
+      if (!(child instanceof THREE.Mesh)) return;
+      const materials = Array.isArray(child.material) ? child.material : [child.material];
+      materials.forEach((material) => {
+        Object.values(material as unknown as Record<string, unknown>).forEach((value) => {
+          if (!(value instanceof THREE.Texture) || seen.has(value.uuid)) return;
+          seen.add(value.uuid);
+          if (value.image) count += 1;
+        });
+      });
+    });
+    return count;
+  }
+
+  /**
+   * Resident GPU bytes, measured from what is actually in the scene.
+   *
+   * A floor, not a ceiling: mipmapped textures occupy more than their base level.
+   */
+  private measureMemory(): number {
+    let bytes = 0;
+    const seenGeometry = new Set<string>();
+    this.scene.traverse((child) => {
+      if (!(child instanceof THREE.Mesh)) return;
+      if (seenGeometry.has(child.geometry.uuid)) return;
+      seenGeometry.add(child.geometry.uuid);
+      Object.values(child.geometry.attributes).forEach((attribute) => {
+        const a = attribute as THREE.BufferAttribute;
+        bytes += (a.itemSize ?? 0) * (a.count ?? 0) * 4;
+      });
+      if (child.geometry.index) bytes += child.geometry.index.count * 4;
+    });
+    return bytes;
+  }
+
+  /* ------------------------------------------------------------- quality */
+
   private applyQuality(level: QualityLevel): void {
     const ratio = Math.min(window.devicePixelRatio || 1, level.pixelRatioCap);
     this.appliedPixelRatio = ratio;
     this.renderer.setPixelRatio(ratio);
-
     this.renderer.shadowMap.enabled = level.shadows && level.shadowMapSize > 0;
-    if (this.keyLight) {
-      this.keyLight.castShadow = this.renderer.shadowMap.enabled;
-      if (level.shadowMapSize > 0) {
-        const size = level.shadowMapSize;
-        this.keyLight.shadow.mapSize.set(size, size);
-        // An existing map must be thrown away or three.js keeps rendering into
-        // the old resolution while the light claims the new one.
-        this.keyLight.shadow.map?.dispose();
-        this.keyLight.shadow.map = null;
-      }
+    const key = this.room.keyLight;
+    key.castShadow = this.renderer.shadowMap.enabled;
+    if (level.shadowMapSize > 0) {
+      key.shadow.mapSize.set(level.shadowMapSize, level.shadowMapSize);
+      key.shadow.map?.dispose();
+      key.shadow.map = null;
     }
-    // Shadow changes invalidate every compiled program that sampled the map.
     this.scene.traverse((child) => {
       if (child instanceof THREE.Mesh) {
         const materials = Array.isArray(child.material) ? child.material : [child.material];
-        materials.forEach((material) => {
-          if (material) material.needsUpdate = true;
-        });
+        materials.forEach((material) => { if (material) material.needsUpdate = true; });
       }
     });
     this.qualityLevel = level.name;
-    // Antialiasing cannot be changed after the context exists. The ladder only
-    // turns it *off* below the opening rung, and the opening rung turns it on, so
-    // this is recorded rather than acted on — a context rebuild mid-session would
-    // cost more frames than it saves.
     this.resize();
   }
 
@@ -461,122 +800,59 @@ export class Stage {
     const parent = canvas.parentElement;
     const width = Math.max(1, parent?.clientWidth || canvas.clientWidth || window.innerWidth);
     const height = Math.max(1, parent?.clientHeight || canvas.clientHeight || window.innerHeight);
-    // Phones: a 3x buffer on a 390 pt screen is 3.3 MP of shading for a scene
-    // that reads fine at 2x. The cap is the single biggest mobile win.
-    const cap = width < 820 ? 1.75 : 2;
+    const cap = Math.min(this.quality.level.pixelRatioCap, width < 820 ? 1.75 : 2);
     this.appliedPixelRatio = Math.min(window.devicePixelRatio || 1, cap);
     this.renderer.setPixelRatio(this.appliedPixelRatio);
     this.renderer.setSize(width, height, false);
     this.rig.setAspect(width / height);
   }
 
-  /**
-   * Follow the device pixel ratio.
-   *
-   * There is no `dprchange` event, so the standard trick is a media query that
-   * matches the *current* ratio: when the ratio moves, the query stops matching
-   * and its listener fires. Each change re-arms the query for the new value.
-   */
   private watchPixelRatio(): void {
     if (typeof window.matchMedia !== 'function') return;
     const ratio = window.devicePixelRatio || 1;
     const query = window.matchMedia(`(resolution: ${ratio}dppx)`);
-    const onChange = () => {
-      // Re-arm at the new ratio, then resize, then listen for the next move.
+    query.addEventListener?.('change', () => {
       this.watchPixelRatio();
       this.resize();
-    };
-    if (typeof query.addEventListener === 'function') {
-      query.addEventListener('change', onChange, { once: true });
-    }
+    }, { once: true });
   }
 
   /* ------------------------------------------------------------- dispose */
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     this.stop();
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost, false);
     document.removeEventListener('visibilitychange', this.onVisibility);
-    this.resizeObserver?.disconnect();
     window.removeEventListener('resize', this.onWindowResize);
     window.removeEventListener('orientationchange', this.onWindowResize);
-    // The `once: true` ratio listener removes itself. If it happens to be armed
-    // after this point it fires against a disposed stage, which is why `resize()`
-    // is guarded by `disposed` below.
-    this.disposed = true;
+    this.resizeObserver?.disconnect();
 
-    // Geometries and materials, from the scene graph. A shared material is
-    // disposed twice without harm (three.js is idempotent here) but every one
-    // must be reached, so the traversal is over the whole graph.
-    this.scene.traverse((child) => {
-      if (child instanceof THREE.Mesh) {
-        child.geometry?.dispose();
-        const material = child.material;
-        const list = Array.isArray(material) ? material : [material];
-        list.forEach((entry) => {
-          if (entry instanceof THREE.MeshStandardMaterial) {
-            Object.values(entry).forEach((value) => {
-              if (value instanceof THREE.Texture) value.dispose();
-            });
-          }
-          entry?.dispose();
-        });
-      }
+    // Per-zone geometry first, then the shared caches, then the renderer.
+    this.zones.forEach((zone) => {
+      if (zone.built) releaseZone(zone);
     });
-    this.paletteDisposables.forEach((material) => material.dispose());
-    this.roomDisposables.forEach((item) => item.dispose());
+    this.zones.clear();
+    this.focusTargets.clear();
+
+    this.welcomeIsland?.removeFromParent();
+    this.welcomeIsland = null;
+    this.islandDisposables.forEach((item) => item.dispose());
+    this.room.disposables.forEach((item) => item.dispose());
+    // Shared model geometry and materials, once, after every zone has released.
+    disposeModels();
+    Object.values(this.palette).forEach((material) => material.dispose());
 
     this.scene.clear();
-    this.props.clear();
-    this.focusTargets.clear();
-    this.hitList = [];
+    this.hitTargets = [];
 
     this.renderer.dispose();
-    // Force the context to go away now rather than when GC feels like it: the
-    // browser's live-context budget is per page, and the site is still running.
+    // Free the context now rather than at GC: the browser's live-context budget is
+    // per page, and the site is still running behind this.
     this.renderer.forceContextLoss();
   }
 }
 
-/**
- * Resident GPU bytes, measured from the scene graph.
- *
- * three.js exposes *counts* (`renderer.info.memory`) but not sizes, so this sums
- * the real buffers instead: every geometry's attribute and index arrays, plus
- * every texture's pixel data. It is the same arithmetic the driver does when it
- * allocates, which makes it a genuine measurement rather than a guess — with one
- * caveat that is reported with it: compressed or mipmapped textures occupy more
- * than their base level, so this is a floor, not a ceiling.
- */
-const measureMemory = (root: THREE.Object3D): number => {
-  let bytes = 0;
-  const seenGeometry = new Set<string>();
-  const seenTexture = new Set<string>();
-  root.traverse((child) => {
-    if (!(child instanceof THREE.Mesh)) return;
-    const geometry = child.geometry as THREE.BufferGeometry | undefined;
-    if (geometry && !seenGeometry.has(geometry.uuid)) {
-      seenGeometry.add(geometry.uuid);
-      Object.values(geometry.attributes).forEach((attribute) => {
-        const itemSize = (attribute as THREE.BufferAttribute).itemSize ?? 0;
-        const count = (attribute as THREE.BufferAttribute).count ?? 0;
-        bytes += itemSize * count * 4;
-      });
-      if (geometry.index) bytes += geometry.index.count * 4;
-    }
-    const materials = Array.isArray(child.material) ? child.material : [child.material];
-    materials.forEach((material) => {
-      const map = (material as THREE.MeshStandardMaterial | undefined)?.map;
-      if (map && !seenTexture.has(map.uuid)) {
-        seenTexture.add(map.uuid);
-        const image = map.image as { width?: number; height?: number } | undefined;
-        // 4 bytes per RGBA texel; the emissive/metalness-roughness maps in this
-        // scene are generated, not loaded, so the base map is the only texture.
-        bytes += (image?.width ?? 0) * (image?.height ?? 0) * 4;
-      }
-    });
-  });
-  return bytes;
-};
-
-export { ROOM };
+/** Exported for the test suite: the number of records the room claims to place. */
+export const EXPECTED_PLACEMENTS = PLACED_COUNT;

@@ -103,12 +103,33 @@ const results = {};
 
   // Transfer size of the engine, from the Resource Timing API rather than a
   // header, because the dev server may omit content-length.
-  const transfer = await page.evaluate(() => performance.getEntriesByType('resource')
-    .filter((e) => /showroom\.(js|css)/.test(e.name))
-    .map((e) => ({ name: e.name.split('/').pop(), transferSize: e.transferSize, encoded: e.encodedBodySize, decoded: e.decodedBodySize })));
+  // `performance.getEntriesByType('resource')` yields the entries but Chromium
+  // reports zero body sizes for them here, so the sizes are fetched directly.
+  const transfer = await page.evaluate(async () => {
+    const out = [];
+    for (const name of ['showroom.js', 'showroom.css']) {
+      const res = await fetch(`/showroom/${name}`, { cache: 'no-store' });
+      const buf = await res.arrayBuffer();
+      out.push({
+        name,
+        bytes: buf.byteLength,
+        contentLength: res.headers.get('content-length'),
+        encoding: res.headers.get('content-encoding') || 'identity',
+      });
+    }
+    return out;
+  });
   results.transfer = transfer;
   console.log('\nengine transfer:');
-  transfer.forEach((t) => console.log(`  ${t.name}: ${(t.encoded / 1024).toFixed(1)} KB over the wire, ${(t.decoded / 1024).toFixed(1)} KB parsed`));
+  // The field is `encodedBodySize`. Reading a non-existent `encoded` printed
+  // "0.0 KB over the wire" for a 610 kB chunk — a wrong number is worse than no
+  // number, because it reads like a win.
+  transfer.forEach((t) => console.log(
+    `  ${t.name}: ${(t.bytes / 1024).toFixed(1)} KB, ${t.bytes} bytes as served `
+    + `(content-encoding: ${t.encoding}, content-length: ${t.contentLength ?? 'absent'})`));
+  // The local static server does not gzip, so the encoded figure here is the raw
+  // size. The build's own report is the authority on what a CDN would ship.
+  console.log('  (local server serves uncompressed; see the build report for gzip figures)');
   console.log(`  first frame after ${results.firstFrameMs} ms\n`);
 
   console.log('frame time (median of 55 frames, software rasteriser):');

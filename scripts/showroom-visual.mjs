@@ -175,19 +175,42 @@ console.log('metrics:', metrics0);
 check('the engine reports live frame statistics', /\d+(\.\d+)? fps/.test(metrics0), metrics0);
 check('draw calls are counted', /(\d+) calls/.test(metrics0), metrics0);
 
-/* --------------------------------------------- 3. selecting a product */
-const list = await page.evaluate(() => [...document.querySelectorAll('.product-chip')]
-  .map((chip) => ({ text: chip.textContent, index: chip.dataset.index })));
-console.log('products in the room:', JSON.stringify(list));
-check('the room offers its products as real controls', list.length >= 4, `${list.length} chips`);
+// The asset standard states the scene uses no bitmap textures. That is only worth
+// stating if it is measured: the readout carries the renderer's texture count, and
+// a texture creeping in would otherwise be invisible until it cost mobile memory.
+check('the scene holds no bitmap textures', /· 0 tex\b/.test(metrics0), metrics0);
 
-await page.click('.product-chip[data-index="0"]');
+/* --------------------------------------------- 3. selecting a product */
+// The overview offers *departments*; product chips belong to a department. The
+// prototype-era version of this check asserted four chips in the room and failed
+// against the expanded build — correctly, because the behaviour changed.
+const bar = await page.evaluate(() => [...document.querySelectorAll('#showroom-departments .dept')]
+  .map((b) => b.textContent));
+console.log('departments in the bar:', JSON.stringify(bar));
+check('the category bar offers every department as a real control', bar.length === 8, `${bar.length} entries`);
+check('the bar names the seven departments and the overview',
+  bar.includes('Showroom') && bar.includes('POS Devices') && bar.includes('Services'),
+  JSON.stringify(bar));
+
+// Enter POS, which is where the four chip-driven product assertions now apply.
+await page.evaluate(() => {
+  document.querySelector('.dept[data-department="pos"]')?.dispatchEvent(
+    new MouseEvent('click', { bubbles: true, cancelable: true }),
+  );
+});
+await new Promise((r) => setTimeout(r, 1800));
+const list = await page.evaluate(() => [...document.querySelectorAll('.product-chip')]
+  .map((chip) => ({ text: chip.textContent, id: chip.dataset.publicId })));
+console.log('products in the POS department:', JSON.stringify(list));
+check('a department offers its products as real controls', list.length === 6, `${list.length} chips`);
+
+await page.click('.product-chip[data-public-id="biz-pos-terminal"]');
 await new Promise((r) => setTimeout(r, 1400));
 const afterSelect = await page.evaluate(() => ({
   state: document.getElementById('showroom-root')?.dataset.state,
   selected: document.getElementById('showroom-root')?.dataset.selected,
   label: document.getElementById('showroom-selection-label')?.textContent,
-  pressed: document.querySelector('.product-chip[data-index="0"]')?.getAttribute('aria-pressed'),
+  pressed: document.querySelector('.product-chip[data-public-id="biz-pos-terminal"]')?.getAttribute('aria-pressed'),
   backHidden: document.getElementById('showroom-back')?.hidden,
   mode: document.getElementById('showroom-controls')?.dataset.mode,
 }));
@@ -216,10 +239,10 @@ const afterBack = await page.evaluate(() => ({
 console.log('after returning:', JSON.stringify(afterBack));
 check('returning to the room clears the selection',
   afterBack.selected === '', JSON.stringify(afterBack));
-check('the room mode is restored', afterBack.mode === 'room', String(afterBack.mode));
+check('returning clears the inspection mode', afterBack.mode === 'room', String(afterBack.mode));
 await page.screenshot({ path: `${OUT}/03-back-in-room.png` });
 
-await page.click('.product-chip[data-index="1"]');
+await page.click('.product-chip[data-public-id="biz-pos-receipt-printer"]');
 await new Promise((r) => setTimeout(r, 1400));
 const second = await page.evaluate(() => ({
   selected: document.getElementById('showroom-root')?.dataset.selected,
@@ -333,7 +356,14 @@ check('no uncaught errors during the whole session', errors.length === 0, errors
   check('reduced motion is detected', motion.media === true, JSON.stringify(motion));
   check('chrome transitions are suppressed under reduced motion',
     parseFloat(motion.transition) < 0.01, motion.transition);
-  await rm.page.click('.product-chip[data-index="0"]');
+  // Enter POS first: chips belong to a department now, not to the overview.
+  await rm.page.evaluate(() => {
+    document.querySelector('.dept[data-department="pos"]')?.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true }),
+    );
+  });
+  await new Promise((r) => setTimeout(r, 1500));
+  await rm.page.click('.product-chip[data-public-id="biz-pos-terminal"]');
   // With no transition the inspection pose must be reached immediately.
   await new Promise((r) => setTimeout(r, 350));
   check('selection still works under reduced motion', await rm.page.evaluate(

@@ -1,56 +1,52 @@
 /**
- * The camera: a fixed position with a controlled orbit, and transitions between
- * room and inspection that are always reversible.
+ * The camera: a viewpoint on rails, not a body with legs.
  *
- * "Controlled limits" is the whole point. A free orbit lets a customer put the
- * camera through the back wall or under the floor, and then the room looks
- * broken rather than the control being wrong. So azimuth and elevation are
- * clamped, and the transitions are lerps between two known-good poses.
+ * The brief is explicit that customers must never get lost: "avoid uncontrolled
+ * first-person movement". So this is a *dolly*, not a walk. The camera has a set
+ * of authored viewpoints (one per department plus the overview), it travels
+ * between them on a curved path, and free movement is a small clamped orbit
+ * around whichever viewpoint is current.
  *
- * Reduced motion does not remove the inspection view — it removes the *travel*
- * to it. The state change is the feature; the animation is decoration.
+ * Why a curved path and not a straight lerp
+ * -----------------------------------------
+ * A straight line between two departments at opposite ends of a 22 m hall drives
+ * the camera *through* the central island and through other zones. The path here
+ * is a quadratic Bézier whose control point is pushed away from the island, so
+ * the camera arcs around the middle of the room the way a person would walk.
+ *
+ * Returning always restores the exact prior view, so "where am I" and "how do I
+ * get back" both have one answer.
  */
 
 import * as THREE from 'three';
+import { CAMERA_BOUNDS } from './layout';
 
 export interface Pose {
   position: THREE.Vector3;
   target: THREE.Vector3;
 }
 
+const easeInOutCubic = (t: number): number =>
+  (t < 0.5 ? 4 * t * t * t : 1 - ((-2 * t + 2) ** 3) / 2);
+
 /**
- * Where the camera stands when nobody has done anything.
+ * Orbit limits around a viewpoint.
  *
- * The first pass put the eye at 1.6 m looking at the counter from 4.3 m, which
- * left the top half of the frame empty wall and the wall display cropped. Eye
- * height of 1.45 m at 3.4 m, aimed slightly below the products, is the
- * composition a person actually sees walking up to a display counter.
+ * Tight on purpose. This is enough to look around a display case and not enough
+ * to end up facing a blank wall — the difference between a showroom camera and a
+ * game camera is that the showroom camera has been to the room.
  */
-export const ROOM_POSE: Pose = {
-  position: new THREE.Vector3(0.35, 1.42, 2.15),
-  target: new THREE.Vector3(-0.15, 1.14, -1.5),
-};
-
-/** The natural viewing position, slightly off-centre so the room has depth. */
-export const DEFAULT_LIMITS = {
-  /** Horizontal swing, radians, either side of the room pose. */
-  azimuth: 0.62,
-  /** Vertical swing. Down is limited harder than up: the floor has no interest. */
-  polar: { min: -0.18, max: 0.42 },
-  /** How far the camera may travel forward/back, metres. */
-  dolly: { min: -0.55, max: 0.65 },
+export const ORBIT_LIMITS = {
+  azimuth: 0.42,
+  polar: { min: -0.12, max: 0.3 },
+  dolly: { min: -0.7, max: 0.5 },
 } as const;
-
-export type Easing = (t: number) => number;
-
-const easeInOut = (t: number): number => (t < 0.5 ? 2 * t * t : 1 - ((-2 * t + 2) ** 2) / 2);
 
 export class CameraRig {
   readonly camera: THREE.PerspectiveCamera;
 
-  private readonly base = new THREE.Spherical();
-
-  private readonly origin = new THREE.Vector3();
+  /** The pose the customer is nominally standing at. */
+  private anchor: Pose;
 
   private azimuth = 0;
 
@@ -58,182 +54,196 @@ export class CameraRig {
 
   private dolly = 0;
 
-  // Transition state.
-  private from: Pose | null = null;
+  private path: {
+    from: Pose;
+    to: Pose;
+    control: THREE.Vector3;
+    elapsed: number;
+    duration: number;
+  } | null = null;
 
-  private to: Pose | null = null;
+  /** >1 on portrait frames, applied as extra distance. */
+  private narrowFactor = 1;
 
-  private elapsed = 0;
-
-  private duration = 0;
+  /**
+   * Wall-clock start of the current travel.
+   *
+   * Transitions are timed in *milliseconds of real time*, not by summing clamped
+   * frame deltas. The renderer caps its per-frame delta at 100 ms so a stalled tab
+   * cannot teleport the camera, but that cap also stretched a 1.1 s transition to
+   * three or four seconds on a software rasteriser — and every screenshot taken
+   * after a fixed 1.5 s wait caught the camera mid-flight, half way between two
+   * departments. A customer on a weak GPU would have seen the same thing: a
+   * journey that ignores the time it was promised.
+   */
+  private travelStartedAt = 0;
 
   private readonly scratch = new THREE.Vector3();
 
-  constructor(aspect: number, private readonly reducedMotion: boolean) {
-    this.camera = new THREE.PerspectiveCamera(42, aspect, 0.1, 60);
-    this.camera.position.copy(ROOM_POSE.position);
-    this.camera.lookAt(ROOM_POSE.target);
-    this.computeBase();
+  constructor(aspect: number, start: Pose, private readonly reducedMotion: boolean) {
+    this.camera = new THREE.PerspectiveCamera(42, aspect, 0.1, 90);
+    this.anchor = { position: start.position.clone(), target: start.target.clone() };
+    this.applyPose(this.anchor);
+    this.setAspect(aspect);
   }
 
-  /** The orbit is expressed relative to the room pose, not the inspection pose. */
-  private computeBase(): void {
-    this.scratch.copy(ROOM_POSE.position).sub(ROOM_POSE.target);
-    this.base.setFromVector3(this.scratch);
-    this.origin.copy(ROOM_POSE.target);
+  get currentAnchor(): Pose {
+    return { position: this.anchor.position.clone(), target: this.anchor.target.clone() };
   }
 
-  /** True while a scripted transition is still playing. */
   get moving(): boolean {
-    return this.to !== null;
+    return this.path !== null;
   }
 
   /**
-   * Move the camera along the room's orbit. Input is normalised (-1…1) so the
-   * same control works for a drag, a wheel, a two-finger pinch or a key.
+   * Travel to a viewpoint.
+   *
+   * `travelMs` of 0 (or reduced motion) arrives immediately. Reduced motion does
+   * not remove the *destination* — it removes the journey, which is the part that
+   * makes some customers unwell.
    */
+  travelTo(pose: Pose, travelMs = 1100): void {
+    const ms = this.reducedMotion ? 0 : travelMs;
+    // Orbit offsets belong to the viewpoint being left.
+    this.azimuth = 0;
+    this.polar = 0;
+    this.dolly = 0;
+
+    if (ms <= 0) {
+      this.anchor = { position: pose.position.clone(), target: pose.target.clone() };
+      this.applyPose(this.anchor);
+      this.path = null;
+      return;
+    }
+
+    const from = {
+      position: this.camera.position.clone(),
+      target: this.lookTarget(this.anchor),
+    };
+    const to = { position: pose.position.clone(), target: pose.target.clone() };
+
+    // Arc the path away from the room's centre so it does not cut through the
+    // island or another zone.
+    const midpoint = from.position.clone().add(to.position).multiplyScalar(0.5);
+    const radial = new THREE.Vector3(midpoint.x, 0, midpoint.z);
+    if (radial.lengthSq() < 0.01) radial.set(0, 0, 1);
+    radial.normalize().multiplyScalar(2.4);
+    const control = new THREE.Vector3(
+      midpoint.x + radial.x,
+      // Rise slightly over the middle of the room, which keeps the camera above
+      // the furniture it passes.
+      Math.max(midpoint.y, 1.7),
+      midpoint.z + radial.z,
+    );
+
+    this.path = { from, to, control, elapsed: 0, duration: ms };
+    this.travelStartedAt = performance.now();
+  }
+
+  /** Small orbit around the current viewpoint, from a normalised drag. */
   orbit(azimuthDelta: number, polarDelta: number): void {
-    // A scripted transition owns the camera while it runs; letting a drag fight
-    // it produces a camera that neither the user nor the code is driving.
-    if (this.to) return;
+    if (this.path) return;
     this.azimuth = THREE.MathUtils.clamp(
-      this.azimuth + azimuthDelta, -DEFAULT_LIMITS.azimuth, DEFAULT_LIMITS.azimuth,
+      this.azimuth + azimuthDelta, -ORBIT_LIMITS.azimuth, ORBIT_LIMITS.azimuth,
     );
     this.polar = THREE.MathUtils.clamp(
-      this.polar + polarDelta, DEFAULT_LIMITS.polar.min, DEFAULT_LIMITS.polar.max,
+      this.polar + polarDelta, ORBIT_LIMITS.polar.min, ORBIT_LIMITS.polar.max,
     );
     this.applyOrbit();
   }
 
   dollyBy(delta: number): void {
-    if (this.to) return;
+    if (this.path) return;
     this.dolly = THREE.MathUtils.clamp(
-      this.dolly + delta, DEFAULT_LIMITS.dolly.min, DEFAULT_LIMITS.dolly.max,
+      this.dolly + delta, ORBIT_LIMITS.dolly.min, ORBIT_LIMITS.dolly.max,
     );
     this.applyOrbit();
   }
 
-  private applyOrbit(): void {
-    const spherical = new THREE.Spherical(
-      // Narrow frames stand further back, so the whole counter survives.
-      (this.base.radius - this.dolly) * this.narrowFactor,
-      this.base.phi + this.polar,
-      this.base.theta + this.azimuth,
-    );
-    this.camera.position.setFromSpherical(spherical).add(this.origin);
-    this.camera.lookAt(this.origin);
-  }
-
   /**
-   * Start a transition. `durationMs` of 0 is taken at reduced motion — and is
-   * also what a reduced-motion user gets for a shorter requested duration.
+   * Frame a single product standing at `anchor`.
+   *
+   * The camera pitches down from above rather than looking up, because the bottom
+   * third of a showroom viewport is occupied by the category bar and the product
+   * chips — centring the object puts it behind the chrome.
    */
-  transitionTo(pose: Pose, durationMs: number): void {
-    const ms = this.reducedMotion ? 0 : durationMs;
-    if (ms <= 0) {
-      this.applyPose(pose);
-      this.to = null;
-      this.azimuth = 0;
-      this.polar = 0;
-      this.dolly = 0;
-      return;
-    }
-    this.from = {
-      position: this.camera.position.clone(),
-      target: this.origin.clone(),
+  static inspectPose(
+    anchor: THREE.Vector3,
+    distance: number,
+    pitchDeg = 10,
+    targetLift = 0,
+  ): Pose {
+    const target = anchor.clone().add(new THREE.Vector3(0, targetLift, 0));
+    const pitch = THREE.MathUtils.degToRad(pitchDeg);
+    return {
+      target,
+      position: new THREE.Vector3(
+        target.x,
+        Math.max(target.y + Math.sin(pitch) * distance, 1.12),
+        target.z + Math.cos(pitch) * distance,
+      ),
     };
-    this.to = { position: pose.position.clone(), target: pose.target.clone() };
-    this.elapsed = 0;
-    this.duration = ms;
   }
 
-  /** Back to the room, resetting the orbit so the return pose is the known one. */
-  returnToRoom(durationMs = 900): void {
-    this.azimuth = 0;
-    this.polar = 0;
-    this.dolly = 0;
-    this.transitionTo(ROOM_POSE, durationMs);
+  private lookTarget(anchor: Pose): THREE.Vector3 {
+    return anchor.target.clone();
   }
 
   private applyPose(pose: Pose): void {
     this.camera.position.copy(pose.position);
-    this.origin.copy(pose.target);
     this.camera.lookAt(pose.target);
   }
 
-  /**
-   * The inspection pose for an object: a fixed offset in front of it, elevated,
-   * with the orbit reset so returning to the room needs no inverse maths.
-   */
-  static inspectPose(
-    anchor: THREE.Vector3, distance: number, elevation: number, targetOffset: THREE.Vector3,
-  ): Pose {
-    const target = anchor.clone().add(targetOffset);
-    // Come in from the room side (+Z) so the wall is never behind the lens.
-    const position = new THREE.Vector3(
-      target.x,
-      target.y + Math.sin(elevation) * distance,
-      target.z + Math.cos(elevation) * distance,
-    );
-    return { position, target };
+  private applyOrbit(): void {
+    // Orbit is applied in the camera's own basis rather than in world spherical
+    // coordinates, so a viewpoint aimed diagonally down an aisle still orbits
+    // around what it is looking at instead of around the room's origin.
+    const forward = this.scratch.copy(this.anchor.target).sub(this.anchor.position).normalize();
+    const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
+
+    const position = this.anchor.position.clone()
+      .addScaledVector(right, this.azimuth * 2.2)
+      .addScaledVector(new THREE.Vector3(0, 1, 0), this.polar * 1.4)
+      .addScaledVector(forward, -this.dolly * 1.4 * this.narrowFactor);
+
+    position.x = THREE.MathUtils.clamp(position.x, CAMERA_BOUNDS.minX, CAMERA_BOUNDS.maxX);
+    position.z = THREE.MathUtils.clamp(position.z, CAMERA_BOUNDS.minZ, CAMERA_BOUNDS.maxZ);
+    position.y = THREE.MathUtils.clamp(position.y, CAMERA_BOUNDS.minY, CAMERA_BOUNDS.maxY);
+
+    this.camera.position.copy(position);
+    this.camera.lookAt(this.anchor.target);
   }
 
-  /**
-   * Inspection framing for an object standing on a surface.
-   *
-   * The object is pushed to the upper-middle of the frame rather than centred,
-   * because the bottom third of a showroom viewport is occupied by the product
-   * chips and the department pill. Centring the object puts it *behind* that
-   * chrome, which is what the first pass did.
-   *
-   * `pitchDeg` tilts the camera down onto the object. Two other framings were
-   * tried and rejected: centring the object (it lands behind the bottom chrome),
-   * and lifting the aim point with the camera still low (the object moves down
-   * but the room behind collapses to a flat wall). Pitching down from above keeps
-   * the counter surface in frame and gives the shot depth.
-   */
-  static fixtureInspectionPose(
-    anchor: THREE.Vector3,
-    distance: number,
-    targetOffset: THREE.Vector3,
-    /** Degrees the camera is tilted *down* from its aim point. */
-    pitchDeg = 9,
-  ): Pose {
-    const target = anchor.clone().add(targetOffset);
-    const pitch = THREE.MathUtils.degToRad(pitchDeg);
-    const yaw = 0;
-    // The camera sits `distance` away along a ray that is pitched down by
-    // `pitch`, so the object rises within the frame by exactly the amount the
-    // bottom chrome needs — and the view angle onto the top face is the one that
-    // makes a till read as a solid object.
-    //
-    const position = new THREE.Vector3(
-      target.x - Math.sin(yaw) * Math.cos(pitch) * distance,
-      // Never below the counter surface: an inspection from underneath is a bug
-      // the customer cannot distinguish from a broken model.
-      Math.max(target.y + Math.sin(pitch) * distance, 1.12),
-      target.z + Math.cos(yaw) * Math.cos(pitch) * distance,
-    );
-    return { position, target };
-  }
-
-  /** Advance any running transition. Safe to call every frame. */
   update(deltaMs: number): void {
-    if (this.to && this.from) {
-      this.elapsed += deltaMs;
-      const raw = Math.min(this.elapsed / this.duration, 1);
-      const t = easeInOut(raw);
-      this.camera.position.lerpVectors(this.from.position, this.to.position, t);
-      this.scratch.lerpVectors(this.from.target, this.to.target, t);
-      this.camera.lookAt(this.scratch);
-      if (raw >= 1) {
-        this.origin.copy(this.to.target);
-        this.to = null;
-        this.from = null;
-        this.azimuth = 0;
-        this.polar = 0;
-        this.dolly = 0;
-      }
+    if (!this.path) return;
+    // Real elapsed time since the journey began, so the duration is the duration
+    // regardless of frame rate. `deltaMs` is only a fallback for a clock that is
+    // unavailable (it never is in a browser, but a test harness may stub time).
+    this.path.elapsed = this.travelStartedAt > 0
+      ? performance.now() - this.travelStartedAt
+      : this.path.elapsed + deltaMs;
+    const raw = Math.min(this.path.elapsed / this.path.duration, 1);
+    const t = easeInOutCubic(raw);
+
+    // Quadratic Bézier: (1-t)²P0 + 2(1-t)tC + t²P1.
+    const { from, to, control } = this.path;
+    const inv = 1 - t;
+    this.camera.position.set(
+      inv * inv * from.position.x + 2 * inv * t * control.x + t * t * to.position.x,
+      inv * inv * from.position.y + 2 * inv * t * control.y + t * t * to.position.y,
+      inv * inv * from.position.z + 2 * inv * t * control.z + t * t * to.position.z,
+    );
+    // Aim interpolates straight, which keeps the subject centred throughout the
+    // arc instead of swinging wide with the path.
+    this.scratch.lerpVectors(from.target, to.target, t);
+    this.camera.lookAt(this.scratch);
+
+    if (raw >= 1) {
+      this.anchor = { position: to.position.clone(), target: to.target.clone() };
+      this.path = null;
+      this.azimuth = 0;
+      this.polar = 0;
+      this.dolly = 0;
     }
   }
 
@@ -241,35 +251,24 @@ export class CameraRig {
    * Keep the composition across aspect ratios.
    *
    * A vertical FOV is only correct for landscape. On a portrait phone the
-   * horizontal FOV collapses — the counter overflows both edges and the products
-   * are cut off — so the field of view has to be derived from the *narrower*
-   * axis. This is the standard "horizontal FOV lock": keep the horizontal angle
-   * constant, and widen the vertical when the frame is taller than it is wide.
+   * horizontal FOV collapses and a department's display runs off both edges, so
+   * the vertical angle is derived from the narrower axis and the camera stands
+   * further back.
    */
   setAspect(aspect: number): void {
     this.camera.aspect = aspect;
     const baseVertical = 42;
-    const referenceAspect = 16 / 9;
-    if (aspect >= referenceAspect) {
+    const reference = 16 / 9;
+    if (aspect >= reference) {
       this.camera.fov = baseVertical;
     } else {
-      // Convert the reference horizontal angle into the vertical angle this
-      // frame actually needs, so the same width of room is visible.
       const referenceHorizontal = 2 * Math.atan(
-        Math.tan(THREE.MathUtils.degToRad(baseVertical) / 2) * referenceAspect,
+        Math.tan(THREE.MathUtils.degToRad(baseVertical) / 2) * reference,
       );
       const needed = 2 * Math.atan(Math.tan(referenceHorizontal / 2) / aspect);
-      // Capped: an uncapped widening on a very tall frame would show the ceiling
-      // and floor to the point of distortion.
-      this.camera.fov = Math.min(THREE.MathUtils.radToDeg(needed), 74);
+      this.camera.fov = Math.min(THREE.MathUtils.radToDeg(needed), 76);
     }
-    // Pull back on narrow frames as well: widening the lens alone leaves the
-    // counter filling the lower half, because the camera is still close.
-    this.narrowFactor = aspect < 1 ? THREE.MathUtils.clamp(1 + (1 - aspect) * 0.55, 1, 1.5) : 1;
-    this.applyOrbit();
+    this.narrowFactor = aspect < 1 ? THREE.MathUtils.clamp(1 + (1 - aspect) * 0.5, 1, 1.45) : 1;
     this.camera.updateProjectionMatrix();
   }
-
-  /** >1 on portrait frames, applied as extra distance in `applyOrbit`. */
-  private narrowFactor = 1;
 }

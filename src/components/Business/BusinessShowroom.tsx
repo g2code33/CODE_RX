@@ -216,7 +216,7 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
           ref={mountRef}
           data-state={busy ? 'starting' : 'ready'}
           className="relative overflow-hidden rounded-2xl border border-slate-200 bg-[#f2f0ec] shadow-sm"
-          style={{ height: 'min(72vh, 620px)' }}
+          style={{ height: 'min(78vh, 700px)' }}
         >
           <canvas
             id="showroom-canvas"
@@ -226,6 +226,14 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
             className="block h-full w-full outline-none"
           />
           <div id="showroom-hud" className="pointer-events-none absolute inset-0 flex flex-col justify-between">
+            <p
+              id="showroom-zone-label"
+              aria-live="polite"
+              className="absolute left-3 top-3 max-w-[44vw] truncate rounded-full border border-slate-900/10 bg-white/70 px-3 py-1.5 text-[11px] font-semibold text-slate-600 backdrop-blur"
+              style={{ pointerEvents: 'none' }}
+            >
+              Whole showroom
+            </p>
             <div
               id="showroom-selection"
               aria-live="polite"
@@ -242,8 +250,19 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
               className="absolute left-1/2 top-1/2 max-w-[88%] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-900/10 bg-white/95 px-4 py-3 text-center text-sm leading-relaxed text-slate-600 shadow-lg empty:hidden"
             />
 
-            <div id="showroom-controls" data-mode="room" className="mt-auto flex flex-col items-center gap-3 px-4 pb-4">
-              <div id="showroom-product-list" role="group" aria-label="Products in this room" className="flex max-w-[620px] flex-wrap justify-center gap-2" style={{ pointerEvents: 'auto' }} />
+            <div id="showroom-controls" data-mode="room" className="mt-auto flex flex-col items-center gap-2.5 px-4 pb-4">
+              <p
+                id="showroom-repr-note"
+                hidden
+                className="max-w-[90%] rounded-full border border-slate-900/10 bg-white/85 px-3 py-1 text-center text-[11px] font-medium text-slate-600"
+              />
+              <div
+                id="showroom-product-list"
+                role="group"
+                aria-label="Products in this department"
+                className="flex max-h-[84px] max-w-[680px] flex-wrap justify-center gap-2 overflow-y-auto"
+                style={{ pointerEvents: 'auto' }}
+              />
               <button
                 id="showroom-back"
                 type="button"
@@ -253,17 +272,15 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
               >
                 Back to the room
               </button>
+              {/* Built by the chunk from `layout.ts`: eight departments, never
+                  scrolling horizontally. The host supplies the container only, so
+                  the names cannot drift from the department table. */}
               <nav
                 id="showroom-departments"
                 aria-label="Departments"
-                className="inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full border border-slate-900/10 bg-white/90 p-1.5 shadow-md backdrop-blur"
+                className="flex max-w-[calc(100vw-24px)] flex-nowrap items-center gap-0.5 rounded-full border border-slate-900/10 bg-white/92 p-1.5 shadow-lg backdrop-blur"
                 style={{ pointerEvents: 'auto' }}
-              >
-                <button type="button" className="dept is-active" aria-current="true" id="showroom-reset">Showroom</button>
-                <button type="button" className="dept" disabled title="Not in this prototype">POS Devices</button>
-                <button type="button" className="dept" disabled title="Not in this prototype">Computers</button>
-                <button type="button" className="dept" disabled title="Not in this prototype">Printers</button>
-              </nav>
+              />
             </div>
 
             <p id="showroom-metrics" aria-hidden="true" className="absolute bottom-3 left-3 rounded bg-white/70 px-1.5 py-1 font-mono text-[10.5px] text-slate-500" />

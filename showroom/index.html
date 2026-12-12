@@ -7,9 +7,8 @@
   <meta name="robots" content="noindex" />
   <meta name="color-scheme" content="light" />
   <style>
-    /* The standalone prototype page fills the viewport. Scoped to this document,
-       which is a separate entry point from the Society site — nothing here can
-       reach the main stylesheet. */
+    /* Standalone prototype page only. A separate document from the Society site,
+       so nothing here can reach the main stylesheet. */
     html, body { margin: 0; padding: 0; height: 100%; background: #f2f0ec; }
     body { overflow: hidden; }
     #showroom-root { height: 100vh; height: 100dvh; }
@@ -17,47 +16,48 @@
 </head>
 <body>
   <!--
-    The shell is plain HTML with no framework. The WebGL surface is one canvas,
-    and everything the customer reads is a DOM node on top of it: text drawn into
-    a canvas cannot be selected, cannot be read aloud, and blurs when the render
-    resolution is capped. Labels live here instead.
+    The shell is plain HTML. The WebGL surface is one canvas; everything the
+    customer reads is a DOM node on top of it, because text drawn into a canvas
+    cannot be selected, cannot be read aloud, and blurs when the render resolution
+    is capped.
 
-    `data-state` drives every visible state so CSS has one source of truth:
-      starting | ready | inspect | refused | failed | disposed
+    `data-state`: starting | ready | refused | failed | disposed
+    `data-department`: the zone currently framed
+    `data-selected`: the selected catalogue id, or empty
   -->
-  <div id="showroom-root" data-state="starting">
+  <div id="showroom-root" data-state="starting" data-department="overview">
     <canvas
       id="showroom-canvas"
       tabindex="0"
       role="application"
-      aria-label="Interactive 3D showroom. Use the arrow keys to look around, or select a product from the list."
+      aria-label="Interactive 3D showroom. Use the arrow keys to look around, or choose a department from the category bar."
     ></canvas>
 
     <div id="showroom-hud">
-      <!-- Small persistent selection indicator, top right. -->
+      <!-- Persistent selection indicator, top right. -->
       <div id="showroom-selection" aria-live="polite">
         <span id="showroom-selection-dot" aria-hidden="true"></span>
         <span id="showroom-selection-label">Showroom</span>
       </div>
 
+      <!-- Which zone the camera is in, top left. The room is 3D; the interface
+           is what tells you where you are. -->
+      <p id="showroom-zone-label" aria-live="polite">Whole showroom</p>
+
       <p id="showroom-status" role="status"></p>
 
       <div id="showroom-controls" data-mode="room">
-        <!-- A non-pointer path to every product. Visually minimised when the
-             room is idle, and it is the accessibility backbone of the whole
-             experience: the room is decoration over these buttons. -->
-        <div id="showroom-product-list" role="group" aria-label="Products in this room"></div>
+        <p id="showroom-repr-note" hidden></p>
+
+        <!-- A non-pointer path to every product in the current department. This is
+             the accessibility backbone: the room is decoration over these. -->
+        <div id="showroom-product-list" role="group" aria-label="Products in this department"></div>
 
         <button id="showroom-back" type="button" hidden>Back to the room</button>
 
-        <!-- Bottom-centred rounded department navigation. One department in the
-             prototype; the active pill is dark. -->
-        <nav id="showroom-departments" aria-label="Departments">
-          <button type="button" class="dept is-active" aria-current="true" id="showroom-reset">Showroom</button>
-          <button type="button" class="dept" disabled title="Not in this prototype">POS Devices</button>
-          <button type="button" class="dept" disabled title="Not in this prototype">Computers</button>
-          <button type="button" class="dept" disabled title="Not in this prototype">Printers</button>
-        </nav>
+        <!-- Bottom-centred floating category bar. Built from `layout.ts` by the
+             chunk, so the names can never drift from the department table. -->
+        <nav id="showroom-departments" aria-label="Departments"></nav>
       </div>
 
       <p id="showroom-metrics" aria-hidden="true"></p>

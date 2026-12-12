@@ -3,8 +3,8 @@
  *
  * Scope discipline: every rule is under `#showroom-root`, and nothing touches
  * `:root` or any token the Society site owns. The showroom is a guest on a white
- * page and must not repaint it. Colours are literal here rather than inherited,
- * because the chunk loads with no relationship to the host's stylesheet.
+ * page and must not repaint it. Colours are literal because the chunk loads with
+ * no relationship to the host's stylesheet.
  */
 
 #showroom-root {
@@ -29,8 +29,7 @@
 
 #showroom-canvas:active { cursor: grabbing; }
 
-/* A visible focus ring is required: the canvas is keyboard-operable and the
-   only affordance telling a keyboard user where they are. */
+/* The canvas is keyboard-operable, so it needs a visible focus ring. */
 #showroom-canvas:focus-visible {
   outline: 2px solid #1d4ed8;
   outline-offset: -2px;
@@ -47,8 +46,7 @@
 
 /* ---------------------------------------------------- selection indicator */
 
-/* Small, persistent, top right. It states what is selected without competing
-   with the room; it is the only always-on chrome in the top half. */
+/* Small, persistent, top right. One of only two always-on chrome elements. */
 #showroom-selection {
   position: absolute;
   top: 16px;
@@ -58,7 +56,7 @@
   gap: 8px;
   padding: 7px 13px 7px 11px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.82);
+  background: rgba(255, 255, 255, 0.84);
   border: 1px solid rgba(20, 22, 26, 0.08);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
@@ -67,7 +65,7 @@
   letter-spacing: 0.01em;
   color: #2a2d33;
   box-shadow: 0 2px 10px rgba(20, 22, 26, 0.06);
-  max-width: min(58vw, 260px);
+  max-width: min(56vw, 280px);
 }
 
 #showroom-selection-dot {
@@ -79,8 +77,6 @@
   transition: background-color 160ms ease;
 }
 
-/* The dot states selection state without animating or glowing. */
-#showroom-root[data-state='inspect'] #showroom-selection-dot,
 #showroom-root[data-selected]:not([data-selected='']) #showroom-selection-dot {
   background: #1d4ed8;
 }
@@ -91,7 +87,32 @@
   white-space: nowrap;
 }
 
-/* ---------------------------------------------------------------- status */
+/* ------------------------------------------------------------- zone label */
+
+/* Top left: which department the camera is in. Quiet, but always present — this
+   is the answer to "where am I" that the brief requires. */
+#showroom-zone-label {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  margin: 0;
+  padding: 7px 13px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.7);
+  border: 1px solid rgba(20, 22, 26, 0.06);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #5b6068;
+  max-width: min(48vw, 260px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------- status */
 
 #showroom-status {
   position: absolute;
@@ -113,48 +134,106 @@
 
 #showroom-status:empty { display: none; }
 
-/* --------------------------------------------------------------- controls */
+/* ------------------------------------------------------------- controls */
 
+/**
+ * The bottom chrome is *anchored*, not laid out in flow.
+ *
+ * An earlier version was a flex column inside `justify-content: space-between`,
+ * so a tall department (services, with a note, three rows of chips and a back
+ * button) pushed the category bar below the fold — on a phone the bar vanished
+ * off the bottom of the canvas. Anchoring to the bottom means the bar is always
+ * where it is promised to be, and the things above it stack upward.
+ */
 #showroom-controls {
-  margin-top: auto;
-  padding: 0 16px 18px;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 0 12px 16px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
+  justify-content: flex-end;
+  gap: 8px;
+  pointer-events: none;
 }
+
+/* Only the interactive children take pointer events, so a drag that starts on the
+   empty part of this strip still reaches the canvas. */
+#showroom-controls > * { pointer-events: auto; }
+
+/* The representational-item note. Shown only for software and services, which
+   are not physical products and must not be presented as equipment. */
+#showroom-repr-note {
+  margin: 0;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.86);
+  border: 1px solid rgba(20, 22, 26, 0.08);
+  font-size: 11px;
+  font-weight: 500;
+  color: #5b6068;
+  max-width: min(90vw, 460px);
+  text-align: center;
+}
+
+#showroom-repr-note[hidden] { display: none; }
 
 #showroom-product-list {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
   pointer-events: auto;
-  max-width: 620px;
+  max-width: min(94vw, 720px);
+  /* Three rows of chips: enough for the twelve-product networking zone at a
+     readable size, and the tallest list in the store. */
+  max-height: 108px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  /* A bottom fade is the cue that there is more, which a hard clip is not. */
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 14px), transparent 100%);
+  padding-bottom: 6px;
+}
+
+#showroom-product-list::-webkit-scrollbar { width: 4px; }
+#showroom-product-list::-webkit-scrollbar-thumb {
+  background: rgba(20, 22, 26, 0.16);
+  border-radius: 2px;
 }
 
 .product-chip {
   appearance: none;
   border: 1px solid rgba(20, 22, 26, 0.1);
-  background: rgba(255, 255, 255, 0.88);
+  background: rgba(255, 255, 255, 0.9);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   border-radius: 999px;
-  padding: 7px 14px;
+  padding: 6px 12px;
   font: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   color: #2a2d33;
   cursor: pointer;
+  white-space: nowrap;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
-.product-chip:hover { border-color: rgba(20, 22, 26, 0.24); }
+/* A representational item is marked in the control as well as the note, so the
+   distinction survives colour blindness and small screens. */
+.product-chip[data-representational='true'] {
+  border-style: dashed;
+}
+
+.product-chip:hover { border-color: rgba(20, 22, 26, 0.26); }
 
 .product-chip[aria-pressed='true'] {
   background: #16181d;
   border-color: #16181d;
   color: #ffffff;
+  border-style: solid;
 }
 
 .product-chip:focus-visible {
@@ -166,11 +245,11 @@
   appearance: none;
   pointer-events: auto;
   border: 1px solid rgba(20, 22, 26, 0.12);
-  background: rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.92);
   border-radius: 999px;
-  padding: 8px 16px;
+  padding: 7px 15px;
   font: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   color: #2a2d33;
   cursor: pointer;
@@ -178,69 +257,78 @@
 
 #showroom-back:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
 
-/* --------------------------------------------- bottom-centred department nav */
+/* ------------------------------------- bottom-centred floating category bar */
 
+/**
+ * Eight departments must fit without horizontal scrolling, which is the brief's
+ * explicit requirement ("scroll-free access to all departments"). That rules out
+ * `overflow-x: auto` and means the bar has to *shrink*, so it is a flex row with
+ * `flex: 1 1 auto` items, a minimum font size and progressively tighter padding
+ * at narrow widths. Labels are short for the same reason.
+ */
 #showroom-departments {
   pointer-events: auto;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 2px;
   padding: 5px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.92);
   border: 1px solid rgba(20, 22, 26, 0.08);
-  box-shadow: 0 6px 24px rgba(20, 22, 26, 0.09);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  max-width: calc(100vw - 32px);
-  overflow-x: auto;
-  scrollbar-width: none;
+  box-shadow: 0 8px 28px rgba(20, 22, 26, 0.1);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  max-width: calc(100vw - 24px);
+  flex-wrap: nowrap;
+  /*
+   * Eight names never shrink. `min-width` floors the pill at its own text width,
+   * and the 420 px rule below drops the flex basis to `auto` so the natural widths
+   * win. Squeezing them instead (the previous `flex: 0 1 auto`, no min-width)
+   * ellipsised every department to "Sho…", "Sof…", "POS …" on a phone.
+   */
+  min-width: min-content;
 }
-
-#showroom-departments::-webkit-scrollbar { display: none; }
 
 .dept {
   appearance: none;
   border: 0;
   background: transparent;
   border-radius: 999px;
-  padding: 8px 15px;
+  padding: 8px 13px;
   font: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: #5b6068;
   cursor: pointer;
   white-space: nowrap;
+  /* Never narrower than the word it holds. A truncated category name is not a
+     category name. */
+  flex: 0 0 auto;
+  min-width: min-content;
   transition: background-color 150ms ease, color 150ms ease;
 }
 
-/* The active pill is dark. This is the one strong contrast note on the screen,
-   which is why nothing else is allowed to compete with it. */
+/* The active pill is dark. This is the one strong contrast note on screen, which
+   is why nothing else is allowed to compete with it. */
 .dept.is-active {
   background: #16181d;
   color: #ffffff;
+  flex: 0 0 auto;
 }
 
-.dept:disabled {
-  color: #a8adb5;
-  cursor: default;
-}
-
-.dept:not(.is-active):not(:disabled):hover { background: rgba(20, 22, 26, 0.06); }
+.dept:not(.is-active):hover { background: rgba(20, 22, 26, 0.06); }
 
 .dept:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
 
 /* --------------------------------------------------------------- metrics */
 
-/* A development readout. The host reveals it with `?metrics`; it is never part
-   of the customer experience. */
 #showroom-metrics {
   position: absolute;
   left: 12px;
-  bottom: 12px;
+  bottom: 4px;
   margin: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10.5px;
+  font-size: 10px;
   color: #7b8189;
   background: rgba(255, 255, 255, 0.72);
   border-radius: 6px;
@@ -250,7 +338,12 @@
 
 #showroom-root[data-metrics='on'] #showroom-metrics { display: block; }
 
-/* ------------------------------------------------------------------ states */
+/* Below 700 px the readout overlaps the bar and is not worth the collision. */
+@media (max-width: 700px) {
+  #showroom-root[data-metrics='on'] #showroom-metrics { display: none; }
+}
+
+/* ---------------------------------------------------------------- states */
 
 #showroom-root[data-state='refused'] #showroom-canvas,
 #showroom-root[data-state='failed'] #showroom-canvas {
@@ -262,8 +355,8 @@
   display: none;
 }
 
-/* Reduced motion: no transitions anywhere in the chrome, and no backdrop blur
-   animation. The 3D camera is already instantaneous in this mode. */
+/* Reduced motion: no transitions in the chrome. The 3D camera is already
+   instantaneous in this mode (see CameraRig.travelTo). */
 @media (prefers-reduced-motion: reduce) {
   #showroom-root *,
   #showroom-root *::before,
@@ -274,17 +367,59 @@
   }
 }
 
-/* Narrow screens: the pill scrolls horizontally rather than wrapping, and the
-   selection indicator shortens so it cannot collide with the pill. */
+/* Narrow: the bar tightens rather than scrolling, so all eight departments stay
+   reachable at 360 px. */
+@media (max-width: 900px) {
+  .dept { padding: 7px 10px; font-size: 11.5px; }
+}
+
+@media (max-width: 700px) {
+  .dept { padding: 6px 8px; font-size: 10.5px; }
+  #showroom-departments { gap: 1px; padding: 4px; }
+}
+
 @media (max-width: 560px) {
-  #showroom-selection {
-    top: 12px;
-    right: 12px;
-    font-size: 11px;
-    max-width: 46vw;
+  #showroom-selection { top: 12px; right: 12px; font-size: 11px; max-width: 44vw; }
+  /* The bar is two rows here, so the strip above it needs less padding to stay
+     clear of the fold. */
+  #showroom-controls { padding-bottom: 10px; }
+  #showroom-zone-label { top: 12px; left: 12px; font-size: 10.5px; max-width: 44vw; }
+  #showroom-controls { padding-bottom: 12px; gap: 8px; }
+  .dept { padding: 6px 7px; font-size: 10px; }
+  .product-chip { padding: 5px 10px; font-size: 11px; }
+  /* Three rows on a phone: enough for the six service chips with nothing cut in
+     half, and a longer fade so the networking list's overflow is a hint rather
+     than a fragment of a word. */
+  #showroom-product-list {
+    max-height: 102px;
+    max-width: 96vw;
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent 100%);
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent 100%);
   }
+  #showroom-repr-note { font-size: 10px; padding: 4px 10px; max-width: 92vw; }
+}
 
-  #showroom-controls { padding-bottom: 14px; gap: 10px; }
+/**
+ * Phone widths: two rows, whole names.
+ *
+ * Measured: Showroom 85 px, Software 84, POS Devices 108, Computers 105,
+ * Printers 86, Networking 105, Packages 92, Services 84 — about 750 px of names
+ * before padding. At 390 px one row of eight needs ~40 px per pill, which is not
+ * enough for a single word. So the bar wraps to two rows and keeps every label
+ * intact: the brief asks for scroll-free access, not single-row access.
+ */
+@media (max-width: 560px) {
+  #showroom-departments {
+    flex-wrap: wrap;
+    justify-content: center;
+    max-width: calc(100vw - 20px);
+    border-radius: 26px;
+    row-gap: 2px;
+  }
+  .dept { padding: 6px 9px; font-size: 10.5px; }
+}
 
-  .dept, .product-chip { padding: 7px 12px; font-size: 12px; }
+@media (max-width: 420px) {
+  .dept { padding: 6px 8px; font-size: 10px; }
+  #showroom-departments { max-width: calc(100vw - 12px); }
 }
