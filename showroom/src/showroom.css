@@ -11,7 +11,15 @@
   position: relative;
   width: 100%;
   height: 100%;
-  min-height: 360px;
+  /*
+   * 360 px is the floor a 3D room needs to be worth looking at — but a landscape
+   * phone has 390 px of screen in total, header included, so an absolute floor there
+   * is taller than the viewport and pushed the department bar off the bottom of the
+   * page. It now yields to the height the page has chosen for the room
+   * (`--showroom-h`), which is where the short-screen rule lives. Measured at
+   * 780×390: the room was stuck at 360 px and the bar sat 44 px below the fold.
+   */
+  min-height: min(360px, var(--showroom-h, 360px));
   overflow: hidden;
   background: #f2f0ec;
   font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
@@ -373,8 +381,24 @@
   .dept { padding: 7px 10px; font-size: 11.5px; }
 }
 
+/*
+ * 11 px is the floor for every control label.
+ *
+ * The earlier rules stepped down to 10 px at 560 and 420 px to keep eight whole
+ * category names on two rows. Measured, that traded legibility for layout on the
+ * smallest screens — and a category nobody can read is not a category. The names
+ * are short enough to fit at 11 px; where they are not, the bar scrolls.
+ */
+/*
+ * Touch targets.
+ *
+ * 34 px is the same floor the bench and services triggers use, so the whole surface
+ * agrees on one number. A 27 px pill is fine with a mouse and not fine with a thumb,
+ * and the department bar is the primary navigation on a phone.
+ */
 @media (max-width: 700px) {
-  .dept { padding: 6px 8px; font-size: 10.5px; }
+  .dept { min-height: 34px; padding: 8px 9px; font-size: 11px; }
+  .product-chip { min-height: 34px; display: inline-flex; align-items: center; }
   #showroom-departments { gap: 1px; padding: 4px; }
 }
 
@@ -385,8 +409,8 @@
   #showroom-controls { padding-bottom: 10px; }
   #showroom-zone-label { top: 12px; left: 12px; font-size: 10.5px; max-width: 44vw; }
   #showroom-controls { padding-bottom: 12px; gap: 8px; }
-  .dept { padding: 6px 7px; font-size: 10px; }
-  .product-chip { padding: 5px 10px; font-size: 11px; }
+  .dept { padding: 7px 8px; font-size: 11px; }
+  .product-chip { padding: 7px 10px; font-size: 11px; }
   /* Three rows on a phone: enough for the six service chips with nothing cut in
      half, and a longer fade so the networking list's overflow is a hint rather
      than a fragment of a word. */
@@ -416,10 +440,1484 @@
     border-radius: 26px;
     row-gap: 2px;
   }
-  .dept { padding: 6px 9px; font-size: 10.5px; }
+  .dept { min-height: 34px; padding: 8px 9px; font-size: 11px; }
+  /*
+   * Landscape phones and any short viewport: eight 34 px pills on two rows is 76 px
+   * of a 390 px screen. One row that scrolls keeps the whole bar on screen, and the
+   * bar is the only way between departments.
+   */
+  @media (max-height: 480px) {
+    #showroom-departments {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+    }
+    #showroom-departments::-webkit-scrollbar { display: none; }
+  }
 }
 
 @media (max-width: 420px) {
-  .dept { padding: 6px 8px; font-size: 10px; }
+  .dept { padding: 7px 8px; font-size: 11px; }
   #showroom-departments { max-width: calc(100vw - 12px); }
+}
+
+/* ============================================================ inspection */
+
+/**
+ * The product information panel.
+ *
+ * Layout rules, each answering a line of the brief:
+ *
+ *   · **Right, floating, compact.** `max-width: 320px` against a viewport of 840+
+ *     px, so it never covers the product — the camera composes the product into the
+ *     left of the frame (see `CameraRig.inspectionComposition`).
+ *   · **Never the whole screen.** It does not use `inset: 0`, it is not modal, and
+ *     the room stays interactive behind it.
+ *   · **White on white.** The Society identity is a white page; the panel is a card
+ *     with a hairline border and a soft shadow rather than a dark overlay.
+ *   · **Below 860 px it becomes a bottom sheet**, because a 320 px card on a 390 px
+ *     screen leaves no room for the product. The camera's frame shift drops to 0 at
+ *     the same breakpoint (see `main.ts` `layoutFor`), so the product centres above
+ *     the sheet instead of hiding behind it.
+ */
+#showroom-inspection {
+  position: absolute;
+  top: 56px;
+  right: 14px;
+  bottom: 108px;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  width: min(320px, calc(100% - 28px));
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.97);
+  border: 1px solid rgba(20, 22, 26, 0.08);
+  box-shadow: 0 14px 44px rgba(20, 22, 26, 0.13);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  overflow: hidden;
+  pointer-events: auto;
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 220ms ease, transform 220ms ease;
+}
+
+#showroom-inspection[hidden] { display: none; }
+
+/* The card is focused programmatically when it opens, so the browser's default ring
+   draws a box around the whole panel — which reads as an error state. The controls
+   inside keep their own rings, and the dialog announces itself through its label. */
+#showroom-inspection:focus { outline: none; }
+
+/* Entering: the panel rises into place rather than appearing. */
+#showroom-inspection.is-entering {
+  opacity: 0;
+  transform: translateY(10px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #showroom-inspection { transition: none; }
+}
+
+/* -------------------------------------------------------------- header */
+
+.inspection-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 13px 12px 10px 15px;
+  border-bottom: 1px solid rgba(20, 22, 26, 0.07);
+  flex: 0 0 auto;
+}
+
+.inspection-heading {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.inspection-category {
+  margin: 0 0 2px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #8a9099;
+}
+
+.inspection-title {
+  margin: 0;
+  font-size: 15.5px;
+  line-height: 1.25;
+  font-weight: 650;
+  letter-spacing: -0.012em;
+  color: #16181d;
+}
+
+/* The pager bar: quiet, full-width, under the title. */
+.inspection-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid rgba(20, 22, 26, 0.07);
+  flex: 0 0 auto;
+}
+
+.inspection-pager-button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: #5b6068;
+  cursor: pointer;
+}
+
+.inspection-pager-button:hover { background: rgba(20, 22, 26, 0.05); color: #16181d; }
+.inspection-pager-button:disabled { opacity: 0.3; cursor: default; background: transparent; }
+.inspection-pager-button:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 1px; }
+
+.inspection-counter {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: #9aa0a6;
+  min-width: 26px;
+  text-align: center;
+}
+
+.inspection-icon-button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #4b5057;
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+.inspection-icon-button:hover { background: rgba(20, 22, 26, 0.06); color: #16181d; }
+.inspection-icon-button:disabled { opacity: 0.32; cursor: default; }
+.inspection-icon-button:disabled:hover { background: transparent; }
+
+.inspection-icon-button:focus-visible {
+  outline: 2px solid #1d4ed8;
+  outline-offset: 1px;
+}
+
+.inspection-close { margin-left: 2px; }
+
+/* ---------------------------------------------------------------- body */
+
+.inspection-body {
+  flex: 1 1 auto;
+  /*
+   * Required, not cosmetic.
+   *
+   * A flex child defaults to `min-height: auto`, which is its content height — so
+   * `overflow-y: auto` never engages, the body refuses to shrink, and everything
+   * below it (the dock, and with it Add to selection) is pushed past the card's
+   * clipped edge. On a short viewport that put the primary action off screen while
+   * the DOM said it was there. Measured on a 780×390 landscape phone.
+   */
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 13px 15px 15px;
+  scrollbar-width: thin;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* When the body scrolls, fade its last few pixels so the cut is legible as "there is
+   more below" rather than as a row sliced in half by the dock. `mask-image` costs
+   nothing and needs no extra element. */
+.inspection-body.is-scrollable {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent 100%);
+}
+
+.inspection-body::-webkit-scrollbar { width: 5px; }
+.inspection-body::-webkit-scrollbar-thumb {
+  background: rgba(20, 22, 26, 0.14);
+  border-radius: 3px;
+}
+
+/* --------------------------------------------------------------- price */
+
+.inspection-price {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.inspection-amount {
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: #16181d;
+  font-variant-numeric: tabular-nums;
+}
+
+/* "Price on request" is a state, not a placeholder: it is set in the same size so
+   it reads as the answer rather than as missing information. */
+.inspection-amount--request { font-size: 15px; }
+
+.inspection-price-note {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: #8a9099;
+}
+
+.inspection-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #4b5057;
+}
+
+/* -------------------------------------------------- verified facts */
+
+.inspection-facts,
+.inspection-specs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 5px 10px;
+  margin: 0;
+  padding: 10px 11px;
+  border-radius: 10px;
+  background: rgba(20, 22, 26, 0.028);
+  font-size: 11.5px;
+}
+
+.inspection-facts dt,
+.inspection-specs dt { color: #7b8189; }
+
+.inspection-facts dd,
+.inspection-specs dd {
+  margin: 0;
+  color: #2a2d33;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+
+.inspection-section { display: flex; flex-direction: column; gap: 6px; }
+
+.inspection-section-title {
+  margin: 0;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #8a9099;
+}
+
+.inspection-list {
+  margin: 0;
+  padding: 0 0 0 15px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #4b5057;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.inspection-list li::marker { color: #c2c7cc; }
+
+/* -------------------------------------------------------- compatibility */
+
+.inspection-compat {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.inspection-compat-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(20, 22, 26, 0.07);
+}
+
+.inspection-compat-name { font-size: 11.5px; font-weight: 600; color: #2a2d33; }
+
+.inspection-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(29, 78, 216, 0.09);
+  color: #1d4ed8;
+}
+
+/* A recommendation is *not* a confirmation, and the badge must not read as one. */
+.inspection-badge[data-state='recommended'] {
+  background: rgba(20, 22, 26, 0.06);
+  color: #5b6068;
+}
+
+.inspection-compat-detail {
+  flex: 1 0 100%;
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: #7b8189;
+}
+
+.inspection-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #7b8189;
+}
+
+/* ---------------------------------------------------------------- view */
+
+.inspection-view-row { display: flex; gap: 2px; }
+.inspection-view-row { flex-wrap: wrap; }
+
+.inspection-view-row .inspection-icon-button {
+  border: 1px solid rgba(20, 22, 26, 0.08);
+  width: 33px;
+  height: 30px;
+}
+
+/* ------------------------------------------------------------- actions */
+
+/* The dock: pinned under the scrolling body, above the card's edge. */
+.inspection-dock {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 15px 13px;
+  border-top: 1px solid rgba(20, 22, 26, 0.07);
+  background: #ffffff;
+}
+
+.inspection-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inspection-stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(20, 22, 26, 0.12);
+  border-radius: 999px;
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+
+.inspection-step {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  width: 28px;
+  height: 32px;
+  font-size: 14px;
+  line-height: 1;
+  color: #2a2d33;
+  cursor: pointer;
+}
+
+.inspection-step:hover { background: rgba(20, 22, 26, 0.05); }
+.inspection-step:focus-visible { outline: 2px solid #1d4ed8; outline-offset: -2px; }
+
+.inspection-quantity {
+  min-width: 22px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: #16181d;
+}
+
+.inspection-add {
+  appearance: none;
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: #16181d;
+  color: #ffffff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.inspection-add:hover { background: #2a2d33; }
+.inspection-add:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+
+.inspection-inline-confirm {
+  margin: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #8a9099;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.inspection-inline-confirm[hidden] { display: none; }
+
+/* The confirmation itself is a brief emphasis, not a separate element: the line is
+   always there once the product is held, and it darkens when it changes. */
+.inspection-inline-confirm.is-confirming { color: #1d4ed8; }
+
+/* -------------------------------------------------------------- footer */
+
+.inspection-back {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: #7b8189;
+  cursor: pointer;
+  align-self: flex-start;
+}
+
+.inspection-back:hover { color: #16181d; }
+.inspection-back:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 3px; border-radius: 6px; }
+
+/* ----------------------------------------------------------- confirmation */
+
+/* ============================================ bottom sheet on small screens */
+
+/* While the sheet is open the chip row and the room's back button are covered by it.
+   They are removed rather than left underneath: unreachable chrome that still
+   reserves height is the worst of both. Previous / Next / Back live in the panel. */
+#showroom-root[data-inspecting='sheet'] #showroom-product-list,
+#showroom-root[data-inspecting='sheet'] #showroom-back {
+  display: none;
+}
+
+@media (max-width: 860px) {
+  #showroom-inspection {
+    top: auto;
+    /* 6 px gutters, matching the canvas's own inset on a phone. */
+    right: 6px;
+    left: 6px;
+    /*
+     * Sits exactly on top of the bottom strip, which the engine measures and
+     * publishes as `--showroom-controls-h` (see main.ts). A hard-coded number here
+     * was wrong twice: once when the touch targets grew, once when the bar wrapped.
+     * The strip is the only way between departments; a panel never covers it.
+     */
+    bottom: calc(var(--showroom-controls-h, 128px) + 6px);
+    width: auto;
+    max-height: min(46vh, 340px);
+    border-radius: 16px;
+  }
+
+  .inspection-body { padding: 12px 14px 14px; gap: 10px; }
+  .inspection-title { font-size: 14.5px; }
+  .inspection-amount { font-size: 17px; }
+  /* The sheet is shorter than the card, so the least critical blocks go first:
+     the outcomes list and the secondary price note. Nothing verified is hidden. */
+  .inspection-view { display: none; }
+}
+
+/* A short viewport cannot show a tall sheet; the sheet gets more of the screen than
+   40vh, which measured out at 15 px of body between the header and the dock. With
+   the body able to shrink (above), this is a usable sheet rather than a strip. */
+@media (max-width: 860px) and (max-height: 620px) {
+  #showroom-inspection { max-height: min(62vh, 300px); }
+  .inspection-body { padding: 10px 14px 12px; gap: 9px; }
+  .inspection-dock { padding: 8px 14px 10px; gap: 6px; }
+}
+
+/* ========================================================== setup bench */
+
+/**
+ * The bench sits on the left, opposite the inspection panel.
+ *
+ * Deliberate placement: the two answer different questions and are never used at
+ * the same moment — the panel asks about *one* product, the bench is about the
+ * *set*. Putting them on opposite sides means opening one never covers the other,
+ * and the room stays visible between them.
+ *
+ * It is a full-height column rather than a centred modal because the customer is
+ * meant to keep the room in view while assembling. A modal over the room would
+ * hide the thing the bench exists to explain.
+ */
+#showroom-setup {
+  position: absolute;
+  top: 56px;
+  left: 14px;
+  bottom: 108px;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  width: min(340px, calc(100% - 28px));
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.98);
+  border: 1px solid rgba(20, 22, 26, 0.08);
+  box-shadow: 0 14px 44px rgba(20, 22, 26, 0.13);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  overflow: hidden;
+  pointer-events: auto;
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 200ms ease, transform 200ms ease;
+}
+
+#showroom-setup[hidden] { display: none; }
+#showroom-setup:focus { outline: none; }
+#showroom-setup.is-open { animation: bench-in 200ms ease both; }
+
+@keyframes bench-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #showroom-setup { transition: none; }
+  #showroom-setup.is-open { animation: none; }
+}
+
+.setup-bench-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 13px 12px 11px 15px;
+  border-bottom: 1px solid rgba(20, 22, 26, 0.07);
+  flex: 0 0 auto;
+}
+
+.setup-bench-heading { flex: 1 1 auto; min-width: 0; }
+
+.setup-bench-eyebrow {
+  margin: 0 0 2px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #8a9099;
+}
+
+.setup-bench-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 650;
+  letter-spacing: -0.012em;
+  color: #16181d;
+}
+
+.setup-bench-icon {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #4b5057;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.setup-bench-icon:hover { background: rgba(20, 22, 26, 0.06); }
+.setup-bench-icon:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 1px; }
+
+.setup-bench-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px 15px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  scrollbar-width: thin;
+}
+
+.setup-bench-body::-webkit-scrollbar { width: 5px; }
+.setup-bench-body::-webkit-scrollbar-thumb {
+  background: rgba(20, 22, 26, 0.14);
+  border-radius: 3px;
+}
+
+.setup-bench-section { display: flex; flex-direction: column; gap: 7px; }
+
+.setup-bench-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.setup-bench-section-title {
+  margin: 0;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #8a9099;
+}
+
+.setup-bench-count {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: #9aa0a6;
+}
+
+.setup-bench-group { display: flex; flex-direction: column; gap: 4px; margin-top: 3px; }
+
+.setup-bench-group-title {
+  margin: 0;
+  font-size: 10.5px;
+  font-weight: 650;
+  color: #7b8189;
+}
+
+.setup-bench-lines,
+.setup-bench-available,
+.setup-bench-compat-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.setup-bench-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: 10px;
+  background: rgba(20, 22, 26, 0.028);
+}
+
+.setup-bench-line-name {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 100%;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  color: #16181d;
+  text-align: left;
+  cursor: pointer;
+}
+
+.setup-bench-line-name:hover { color: #1d4ed8; }
+.setup-bench-line-name:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; border-radius: 5px; }
+
+.setup-bench-stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(20, 22, 26, 0.12);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.setup-bench-step {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  background: transparent;
+  color: #2a2d33;
+  cursor: pointer;
+}
+
+.setup-bench-step:hover { background: rgba(20, 22, 26, 0.06); }
+.setup-bench-step:focus-visible { outline: 2px solid #1d4ed8; outline-offset: -2px; }
+
+.setup-bench-qty {
+  min-width: 18px;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: #16181d;
+}
+
+.setup-bench-price {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 650;
+  color: #2a2d33;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A price that does not exist must not look like a price of zero. */
+.setup-bench-price[data-request='true'],
+.setup-bench-available-price[data-request='true'] {
+  font-weight: 500;
+  color: #8a9099;
+}
+
+.setup-bench-remove {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #9aa0a6;
+  cursor: pointer;
+  border-radius: 6px;
+}
+
+.setup-bench-remove:hover { color: #b42318; background: rgba(180, 35, 24, 0.07); }
+.setup-bench-remove:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 1px; }
+
+.setup-bench-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #7b8189;
+}
+
+.setup-bench-note--quiet { color: #9aa0a6; }
+
+/* ------------------------------------------------------ compatibility */
+
+.setup-bench-compat-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  border: 1px solid rgba(20, 22, 26, 0.07);
+}
+
+.setup-bench-compat-item[data-state='needs_verification'] {
+  border-style: dashed;
+  border-color: rgba(20, 22, 26, 0.14);
+}
+
+.setup-bench-compat-pair { font-size: 11.5px; font-weight: 600; color: #2a2d33; }
+
+.setup-bench-compat-detail {
+  flex: 1 0 100%;
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: #7b8189;
+}
+
+.setup-bench-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(29, 78, 216, 0.09);
+  color: #1d4ed8;
+}
+
+.setup-bench-badge[data-state='recommended'] {
+  background: rgba(20, 22, 26, 0.06);
+  color: #5b6068;
+}
+
+.setup-bench-unknown {
+  display: flex;
+  gap: 7px;
+  align-items: flex-start;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: rgba(180, 83, 9, 0.06);
+  color: #92400e;
+}
+
+.setup-bench-unknown svg { flex: 0 0 auto; margin-top: 1px; }
+.setup-bench-unknown .setup-bench-note { color: #92400e; }
+
+.setup-bench-disclosure { font-size: 11px; color: #7b8189; }
+.setup-bench-disclosure > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #5b6068;
+  padding: 3px 0;
+}
+.setup-bench-disclosure > summary:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+.setup-bench-disclosure[open] > summary { margin-bottom: 5px; }
+
+/* ---------------------------------------------------------- available */
+
+.setup-bench-available-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.setup-bench-add {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid rgba(20, 22, 26, 0.1);
+  border-radius: 8px;
+  background: #ffffff;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #2a2d33;
+  text-align: left;
+  cursor: pointer;
+}
+
+.setup-bench-add span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.setup-bench-add:hover { border-color: rgba(29, 78, 216, 0.4); color: #1d4ed8; }
+.setup-bench-add:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 1px; }
+
+.setup-bench-add:disabled {
+  cursor: default;
+  color: #9aa0a6;
+  background: rgba(20, 22, 26, 0.02);
+  border-color: rgba(20, 22, 26, 0.06);
+}
+
+.setup-bench-available-price {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: #7b8189;
+}
+
+/* -------------------------------------------------------------- foot */
+
+.setup-bench-foot {
+  flex: 0 0 auto;
+  display: flex;
+  /* Primary first, then the quiet repeat beneath it: two buttons of equal weight
+     would read as a choice between two ways to add the same things. */
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+  padding: 10px 15px 13px;
+  border-top: 1px solid rgba(20, 22, 26, 0.07);
+  background: #ffffff;
+}
+
+.setup-bench-secondary {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: #5b6068;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.setup-bench-secondary:hover { color: #16181d; }
+.setup-bench-secondary[hidden] { display: none; }
+.setup-bench-secondary:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 3px; border-radius: 6px; }
+
+.setup-bench-primary {
+  appearance: none;
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: #16181d;
+  color: #ffffff;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.setup-bench-primary:hover { background: #2a2d33; }
+.setup-bench-primary:disabled { opacity: 0.36; cursor: default; }
+.setup-bench-primary:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+
+/* --------------------------------------------------- the bench trigger */
+
+/**
+ * The way in and out of the bench, from anywhere in the showroom.
+ *
+ * Bottom-left, opposite the site's own selection trigger at bottom-right, so the
+ * two never collide and neither has to move.
+ */
+#showroom-setup-toggle {
+  position: absolute;
+  left: 14px;
+  bottom: 116px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 0 12px 0 10px;
+  border: 1px solid rgba(20, 22, 26, 0.1);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 4px 16px rgba(20, 22, 26, 0.1);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: #2a2d33;
+  cursor: pointer;
+  pointer-events: auto;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+#showroom-setup-toggle:hover { border-color: rgba(29, 78, 216, 0.4); color: #1d4ed8; }
+#showroom-setup-toggle:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+
+#showroom-setup-toggle[aria-expanded='true'] {
+  background: #16181d;
+  border-color: #16181d;
+  color: #ffffff;
+}
+
+#showroom-setup-toggle .setup-toggle-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #1d4ed8;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+#showroom-setup-toggle[aria-expanded='true'] .setup-toggle-count {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+/* While the bench is open its own header carries the close control, so the floating
+   trigger would only sit on top of the foot buttons. It comes back when the bench
+   closes, which is also how a customer gets out without using the ✕. */
+#showroom-root:has(#showroom-setup:not([hidden])) #showroom-setup-toggle {
+  display: none;
+}
+
+/* On a phone both panels are full-width sheets, so the bench takes the lower half
+   and the trigger moves above the category bar. */
+@media (max-width: 860px) {
+  #showroom-setup {
+    top: auto;
+    right: 6px;
+    left: 6px;
+    bottom: calc(var(--showroom-controls-h, 128px) + 6px);
+    width: auto;
+    max-height: min(52vh, 380px);
+    border-radius: 16px;
+  }
+
+  #showroom-setup-toggle {
+    left: 8px;
+    bottom: 104px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #showroom-setup-toggle { transition: none; }
+}
+
+/* ==========================================================================
+   Services information station
+   ==========================================================================
+
+   The services department's counterpart to the bench.
+
+   It sits centred rather than pinned to a side, because it is not something you
+   consult while looking at one machine — it is the whole department's offer, and a
+   side panel would say "detail about the thing you selected". The room keeps
+   rendering behind it; the top of the frame stays clear so the category bar and the
+   department itself remain visible and usable. */
+
+#showroom-services {
+  position: absolute;
+  top: 56px;
+  left: 50%;
+  bottom: 108px;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  width: min(520px, calc(100% - 28px));
+  transform: translateX(-50%);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.98);
+  border: 1px solid rgba(20, 22, 26, 0.08);
+  box-shadow: 0 14px 44px rgba(20, 22, 26, 0.13);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  overflow: hidden;
+  pointer-events: auto;
+  opacity: 1;
+  transition: opacity 200ms ease;
+}
+
+#showroom-services[hidden] { display: none; }
+
+#showroom-services:focus { outline: none; }
+#showroom-services:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+
+.services-station-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px 14px 10px;
+  border-bottom: 1px solid rgba(20, 22, 26, 0.07);
+}
+
+.services-station-heading { flex: 1; min-width: 0; }
+
+.services-station-eyebrow {
+  margin: 0 0 2px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: #6b7280;
+}
+
+.services-station-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: #16181d;
+}
+
+.services-station-count {
+  align-self: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: #6b7280;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.services-station-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid rgba(20, 22, 26, 0.1);
+  border-radius: 999px;
+  background: #ffffff;
+  color: #2a2d33;
+  cursor: pointer;
+}
+
+.services-station-icon:hover { border-color: rgba(29, 78, 216, 0.4); color: #1d4ed8; }
+.services-station-icon:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+
+.services-station-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 14px 14px;
+  overscroll-behavior: contain;
+}
+
+.services-station-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 10px;
+}
+
+.services-station-card {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid rgba(20, 22, 26, 0.09);
+  border-radius: 12px;
+  background: #ffffff;
+}
+
+.services-station-card[data-selected='true'] {
+  border-color: rgba(29, 78, 216, 0.38);
+  background: rgba(29, 78, 216, 0.035);
+}
+
+.services-station-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.services-station-card-title { flex: 1; min-width: 0; margin: 0; }
+
+.services-station-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 680;
+  color: #16181d;
+  text-align: left;
+  cursor: pointer;
+}
+
+.services-station-open:hover { color: #1d4ed8; }
+.services-station-open:hover svg { transform: translateX(1px); }
+.services-station-open:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; border-radius: 4px; }
+.services-station-open svg { transition: transform 160ms ease; }
+
+.services-station-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(29, 78, 216, 0.1);
+  color: #1d4ed8;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.inspection-description {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #3f444d;
+}
+
+.services-station-summary {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #3f444d;
+}
+
+.services-station-who {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #6b7280;
+}
+
+.services-station-price {
+  font-size: 12px;
+  font-weight: 650;
+  color: #16181d;
+  font-variant-numeric: tabular-nums;
+}
+
+.services-station-price.is-request { font-style: italic; font-weight: 600; color: #6b7280; }
+
+.services-station-add {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  margin-top: 2px;
+  padding: 0 11px 0 9px;
+  border: 1px solid rgba(20, 22, 26, 0.12);
+  border-radius: 999px;
+  background: #ffffff;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: #2a2d33;
+  cursor: pointer;
+}
+
+.services-station-add:hover { border-color: rgba(29, 78, 216, 0.45); color: #1d4ed8; }
+.services-station-add:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+
+.services-station-note {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #6b7280;
+}
+
+.services-station-foot {
+  padding: 10px 14px;
+  border-top: 1px solid rgba(20, 22, 26, 0.07);
+  background: rgba(250, 250, 251, 0.9);
+}
+
+.services-station-primary {
+  width: 100%;
+  min-height: 36px;
+  border: 0;
+  border-radius: 10px;
+  background: #16181d;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: #ffffff;
+  cursor: pointer;
+}
+
+.services-station-primary:hover { background: #2a2d33; }
+.services-station-secondary {
+  width: 100%;
+  min-height: 32px;
+  margin-top: 6px;
+  border: 1px solid rgba(20, 22, 26, 0.12);
+  border-radius: 10px;
+  background: #ffffff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 620;
+  color: #2a2d33;
+  cursor: pointer;
+}
+.services-station-secondary:hover { border-color: rgba(29, 78, 216, 0.45); color: #1d4ed8; }
+.services-station-secondary:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+.services-station-primary:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+
+/* ------------------------------------------------- the station's trigger */
+
+/**
+ * Bottom-left, above the bench's own trigger.
+ *
+ * The bench is "build a setup from equipment"; this is "the work we do for you".
+ * Both are ways into the same selection, so they sit together on the same edge and
+ * the site's selection trigger keeps the opposite corner to itself.
+ */
+#showroom-services-toggle {
+  position: absolute;
+  left: 14px;
+  bottom: 158px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 0 12px 0 10px;
+  border: 1px solid rgba(20, 22, 26, 0.1);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 4px 16px rgba(20, 22, 26, 0.1);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: #2a2d33;
+  cursor: pointer;
+  pointer-events: auto;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+#showroom-services-toggle:hover { border-color: rgba(29, 78, 216, 0.4); color: #1d4ed8; }
+#showroom-services-toggle:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+
+#showroom-services-toggle[aria-expanded='true'] {
+  background: #16181d;
+  border-color: #16181d;
+  color: #ffffff;
+}
+
+#showroom-services-toggle .services-toggle-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #1d4ed8;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+#showroom-services-toggle[aria-expanded='true'] .services-toggle-count {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+/* The station's own header carries the close control while it is open. */
+#showroom-root:has(#showroom-services:not([hidden])) #showroom-services-toggle {
+  display: none;
+}
+
+/* A phone gets the same sheet treatment the bench gets. */
+@media (max-width: 860px) {
+  #showroom-services {
+    top: auto;
+    left: 6px;
+    right: 6px;
+    bottom: calc(var(--showroom-controls-h, 128px) + 6px);
+    width: auto;
+    max-height: min(62vh, 460px);
+    transform: none;
+    border-radius: 16px;
+  }
+
+  #showroom-services-toggle {
+    left: 8px;
+    bottom: 146px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #showroom-services { transition: none; }
+  .services-station-open svg { transition: none; }
+}
+
+/* ==========================================================================
+   A short, wide screen: the panel beside the room, not over it
+   ==========================================================================
+
+   A landscape phone inverts the usual proportions. There is width to spare and only
+   ~250 px of height, so the phone sheet layout — full width, docked at the bottom —
+   covers 95% of the room, and the reference's "background products remain visible"
+   stops being true.
+
+   So on a short viewport the information panel takes the right-hand column at full
+   height instead. The room keeps the left, the category bar stays clear beneath it,
+   and the panel gets more vertical room than the bottom sheet had. Written last in
+   the file so it overrides the ≤860 px sheet rules above. */
+
+@media (max-height: 560px) and (min-width: 561px) {
+  #showroom-inspection {
+    top: 8px;
+    right: 8px;
+    left: auto;
+    bottom: calc(var(--showroom-controls-h, 74px) + 10px);
+    width: min(46%, 380px);
+    max-height: none;
+    border-radius: 14px;
+  }
+
+  .inspection-body { padding: 10px 12px; gap: 9px; }
+  .inspection-title { font-size: 13.5px; }
+  .inspection-amount { font-size: 15px; }
+  .inspection-dock { padding: 8px 12px 10px; }
+}
+
+/* ==========================================================================
+   The two station triggers clear the department bar
+   ==========================================================================
+
+   On a phone the bar is the only way between departments and it is pinned to the
+   bottom of the room. The triggers were pinned at 116 px and 146 px from that same
+   edge, which put them *on top of* the bar as soon as the bar wrapped to two rows —
+   measured at 390×844 and 820×1180, where "Showroom" was unpressable underneath
+   "Build a setup". A control that a customer cannot press is not a control.
+
+   The floor is now expressed against the space the bar actually occupies
+   (`--showroom-controls-h`), so the triggers sit above it whatever the bar's height
+   turns out to be, and they keep their own 34 px order rather than swapping.
+
+   Scope: this file, this surface. No global rule is touched. */
+
+@media (max-width: 860px) {
+  #showroom-setup-toggle {
+    bottom: calc(var(--showroom-controls-h, 128px) + 8px);
+  }
+
+  #showroom-services-toggle {
+    bottom: calc(var(--showroom-controls-h, 128px) + 50px);
+  }
+}
+
+/* A short landscape phone has the width for one row of triggers beside the bar
+   rather than stacked above it. Keeping them in the bottom-left corner of a 250 px
+   room would leave the product almost no height. */
+@media (max-height: 560px) and (min-width: 561px) {
+  #showroom-setup-toggle {
+    left: 8px;
+    bottom: calc(var(--showroom-controls-h, 74px) + 8px);
+    min-height: 32px;
+  }
+
+  #showroom-services-toggle {
+    left: 8px;
+    bottom: calc(var(--showroom-controls-h, 74px) + 46px);
+    min-height: 32px;
+  }
+}
+
+/* ==========================================================================
+   Touch is a capability, not a width
+   ==========================================================================
+
+   The department bar sized itself from `max-width: 700px`, which is a guess about
+   the device: an 820 px tablet is a finger, and a 390 px landscape phone is a finger
+   on a screen with very little height. Measured, all eight departments were 31 px
+   tall on both. 44 px is the floor here because this is the primary navigation. */
+
+@media (pointer: coarse) {
+  .dept {
+    min-height: 44px;
+    padding: 0 12px;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  #showroom-departments { padding: 5px; }
 }

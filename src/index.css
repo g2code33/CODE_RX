@@ -5550,3 +5550,323 @@ h3.vault-rich-text {
   }
   .biz-sel-trigger:hover { transform: none; }
 }
+
+/* ========================================================================= */
+/* Phase 12 — the quotation request and tracking page                        */
+/*                                                                            */
+/* The division's own tokens, so this reads as the same site. Every rule here  */
+/* exists to make one thing unmistakable: this is an enquiry that a person     */
+/* answers, not a checkout. No price is ever enlarged, no total is framed, and */
+/* the one figure on the page is the quotation the customer was *sent*.        */
+/* ========================================================================= */
+
+.biz-quote-layout {
+  max-width: 46rem;
+}
+
+.biz-quote-form {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.biz-quote-summary {
+  padding: 1.1rem 1.15rem;
+}
+
+.biz-quote-lines {
+  margin: 0.75rem 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.biz-quote-line {
+  display: grid;
+  grid-template-columns: 2.25rem 1fr auto;
+  align-items: baseline;
+  gap: 0.6rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--biz-line);
+  font-size: 0.875rem;
+}
+
+.biz-quote-line:last-child { border-bottom: 0; }
+
+.biz-quote-line-qty {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: var(--biz-muted-text);
+}
+
+.biz-quote-line-name {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4rem;
+  font-weight: 600;
+  color: var(--biz-text);
+}
+
+.biz-quote-line-kind {
+  font-size: 0.625rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-weight: 700;
+  color: var(--biz-muted-text);
+}
+
+.biz-quote-line-note {
+  flex-basis: 100%;
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--biz-muted-text);
+}
+
+/* "Price on request" is text, not a number, and is never styled as an amount. */
+.biz-quote-line-price {
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.biz-quote-line-price.is-request {
+  font-weight: 500;
+  font-style: italic;
+  color: var(--biz-muted-text);
+}
+
+.biz-quote-grid {
+  display: grid;
+  gap: 0.9rem;
+}
+
+@media (min-width: 720px) {
+  .biz-quote-grid { grid-template-columns: 1fr 1fr; }
+}
+
+.biz-quote-field { display: grid; gap: 0.3rem; min-width: 0; }
+
+.biz-quote-label {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: var(--biz-text);
+}
+
+.biz-quote-optional {
+  font-weight: 500;
+  color: var(--biz-muted-text);
+}
+
+.biz-quote-input:focus-visible {
+  outline: 2px solid var(--biz-accent);
+  outline-offset: 2px;
+  border-color: var(--biz-accent);
+}
+
+.biz-quote-input[aria-invalid='true'] {
+  border-color: #b91c1c;
+}
+
+.biz-quote-hint,
+.biz-quote-error {
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.biz-quote-hint { color: var(--biz-muted-text); }
+
+.biz-quote-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.35rem;
+  color: #b91c1c;
+  font-weight: 600;
+}
+
+.biz-quote-refusal {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: var(--biz-radius-md);
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  color: #7f1d1d;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+/* Invisible to a person, present for a bot. Kept out of the tab order and out of
+   the accessibility tree rather than hidden with `display:none`, because some
+   bots skip a field that is not rendered at all. */
+.biz-quote-honeypot {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+.biz-quote-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--biz-text);
+}
+
+.biz-quote-consent input {
+  margin-top: 0.15rem;
+  width: 1.05rem;
+  height: 1.05rem;
+  flex: 0 0 auto;
+  accent-color: var(--biz-accent);
+}
+
+.biz-quote-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.9rem;
+}
+
+.biz-quote-actions .biz-small { max-width: 26rem; margin: 0; }
+
+/* --- the receipt ---------------------------------------------------------- */
+
+.biz-quote-receipt {
+  display: grid;
+  gap: 0.5rem;
+  padding: 1.5rem;
+  border: 1px solid var(--biz-line);
+  border-radius: var(--biz-radius-lg);
+  background: var(--biz-surface);
+}
+
+.biz-quote-receipt-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.85rem;
+}
+
+.biz-quote-receipt-mark {
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: var(--biz-accent);
+  color: #fff;
+}
+
+.biz-quote-reference {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  word-break: break-all;
+}
+
+.biz-quote-receipt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-top: 0.75rem;
+}
+
+/* --- tracking ------------------------------------------------------------- */
+
+.biz-quote-track { display: grid; gap: 0.85rem; }
+
+.biz-quote-track-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: var(--biz-radius-md);
+  border: 1px solid #bbf7d0;
+  background: #f0fdf4;
+  color: #14532d;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.biz-quote-history {
+  margin: 1rem 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.biz-quote-history li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: 0.8125rem;
+}
+
+.biz-quote-history-dot {
+  width: 0.4rem;
+  height: 0.4rem;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: var(--biz-accent);
+  transform: translateY(-0.15rem);
+}
+
+.biz-quote-history-label {
+  font-weight: 650;
+  color: var(--biz-text);
+}
+
+.biz-quote-history time { color: var(--biz-muted-text); margin-left: auto; }
+
+/* ==========================================================================
+   Showroom on a short screen
+   ==========================================================================
+
+   78svh of a 390 px landscape phone is 304 px of room inside a page whose header is
+   already 131 px, which puts the department bar — the only way between departments —
+   below the fold. The surface is sized to whatever is left instead, so the whole
+   showroom, the bar included, is on one screen. Portrait is untouched: a phone held
+   upright has the height for the standard sizing, and shrinking it there would only
+   take room away.
+
+   Scope: this page's mount point only. No global rule is changed. */
+
+/* The room's height, defined in one place. Every other rule can override it. */
+#showroom-root {
+  --showroom-h: min(78vh, 700px);
+}
+
+@media (max-height: 560px) and (min-width: 561px) {
+  #showroom-root {
+    --showroom-h: max(220px, calc(100dvh - 140px));
+  }
+}
+
+/* ==========================================================================
+   The selection trigger, over the showroom on a short screen
+   ==========================================================================
+
+   The trigger is fixed to the bottom-right of the *viewport*; the department bar is
+   pinned to the bottom-right of the *room*. On a normal screen the footer sits
+   between them and they never meet. On a landscape phone the room is sized to
+   whatever height is left, so the two land on top of each other: measured at
+   844×390, the trigger covered the "Services" pill, which is the last way into that
+   department.
+
+   Here the trigger moves to the room's top-right instead, where the room is empty.
+   Only on this surface, and only while the screen is that short — everywhere else
+   the site-wide behaviour is unchanged. */
+
+@media (max-height: 560px) and (min-width: 561px) {
+  .biz-sel-trigger[data-showroom='true'] {
+    top: calc(0.5rem + env(safe-area-inset-top));
+    bottom: auto;
+    min-height: 40px;
+  }
+}

@@ -50,6 +50,7 @@ import {
   type PublicProduct,
 } from '../../lib/business/api';
 import { businessPath } from '../../lib/business/routes';
+import { kindForCategory } from '../../lib/business/selection';
 import { AddToSelectionButton } from './BusinessSelectionPanel';
 import {
   BizCard,
@@ -316,7 +317,7 @@ export const BusinessProductDetail = ({ publicId }: { publicId: string }) => {
                 </BizLinkButton>
                 <AddToSelectionButton
                   publicId={product.publicId}
-                  kind={product.categoryId === 'services' ? 'service' : product.categoryId === 'packages' ? 'package' : 'product'}
+                  kind={kindForCategory(product.categoryId)}
                   name={product.name}
                 />
               </div>

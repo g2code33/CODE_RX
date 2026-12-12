@@ -1,8 +1,9 @@
+import fs from "node:fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin, type Connect } from "vite";
 import { viteSingleFile } from "vite-plugin-singlefile";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -46,8 +47,70 @@ if (!process.env.VITE_API_URL) {
 }
 
 // https://vite.dev/config/
+
+/**
+ * Serve the showroom chunk to the dev server.
+ *
+ * Why this exists
+ * ---------------
+ * The showroom is a **second Vite project** (`showroom/vite.config.ts`) that builds
+ * into `dist/showroom/`. In production that is exactly right: the host page imports
+ * `/showroom/showroom.js` at the moment the customer enters, and the engine stays
+ * off the main page's critical path.
+ *
+ * But `npm run dev` serves the site with Vite's root at the repository root, and
+ * `dist/showroom/` is not part of that root. So a request for
+ * `/showroom/showroom.js` matched Vite's SPA fallback and came back as
+ * **`index.html` with `text/html`** — a 200, so nothing looked broken, but the
+ * dynamic `import()` of an HTML document always fails. The result was a dev
+ * environment where the showroom showed "The 3D showroom could not download" no
+ * matter what the engine code did, which is indistinguishable from a code
+ * regression and cost real time to diagnose.
+ *
+ * Serving the built chunk here — with the right content type, and with a loud 503
+ * instead of HTML when it has not been built — makes `npm run dev` show the real
+ * 3D room, and makes the one failure mode that remains self-explanatory.
+ */
+const showroomChunk = (): Plugin => ({
+  name: 'showroom-chunk',
+  apply: 'serve',
+  configureServer(server) {
+    const types: Record<string, string> = {
+      '.js': 'text/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.map': 'application/json; charset=utf-8',
+    };
+    server.middlewares.use((req: Connect.IncomingMessage, res, next) => {
+      const url = String(req.url || '').split('?')[0];
+      if (!url.startsWith('/showroom/') || url === '/showroom/' || url === '/showroom/index.html') {
+        next();
+        return;
+      }
+      const file = path.join(__dirname, 'dist', url.replace(/^\//, ''));
+      if (!file.startsWith(path.join(__dirname, 'dist', 'showroom'))) {
+        next();
+        return;
+      }
+      if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
+        res.statusCode = 503;
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.end(
+          `The showroom chunk is not built: ${url}\n\n`
+          + 'Run "npm run build:showroom" (or "npm run build"), then reload.\n'
+          + 'It is a separate Vite project, so the dev server cannot compile it on demand.\n',
+        );
+        return;
+      }
+      res.statusCode = 200;
+      res.setHeader('Content-Type', types[path.extname(file)] || 'application/octet-stream');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.end(fs.readFileSync(file));
+    });
+  },
+});
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), viteSingleFile()],
+  plugins: [react(), tailwindcss(), viteSingleFile(), showroomChunk()],
   server: {
     allowedHosts: true,
     proxy: {

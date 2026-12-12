@@ -27,8 +27,18 @@ import {
 import { BUSINESS_NAME, BUSINESS_PARENT } from '../../data/business';
 
 /** The pages that appear in the header. */
+/**
+ * The division's own navigation — one list, so the rail, the mobile sheet and the
+ * footer cannot disagree.
+ *
+ * Phase 12 added Build Your Setup and Contact: the brief asks a customer to be able
+ * to move between the overview, the departments, setup configuration, the
+ * selection, the quotation and support without losing their place, and the two
+ * missing entries meant "build a setup" and "talk to a person" were only reachable
+ * from the footer.
+ */
 const NAV_PAGES = BUSINESS_PAGES.filter((page) =>
-  (['home', 'businesses', 'solutions', 'products', 'services', 'quotations'] as BusinessPageId[])
+  (['home', 'businesses', 'solutions', 'products', 'setup', 'services', 'quotations', 'contact'] as BusinessPageId[])
     .includes(page.id));
 
 /** The pages that appear in the footer's own column. */

@@ -21,13 +21,27 @@ export interface DimTarget {
   materials: THREE.MeshStandardMaterial[];
 }
 
+/**
+ * Secondary objects during inspection.
+ *
+ * The brief asks for two things that pull in opposite directions: surrounding
+ * objects must become "softer or less prominent", and the showroom must remain
+ * "recognisable" — the customer must not feel they have left the room. An earlier
+ * 0.2 opacity satisfied the first and broke the second: in the inspection
+ * screenshot the counter, the shelving and the wall behind the subject had all but
+ * dissolved into the white, and the product read as a model floating in fog rather
+ * than as an object in a shop.
+ *
+ * 0.62 keeps the furniture legible as furniture while removing it as a competitor
+ * for attention, and it keeps the room's shadows, which is what actually sells the
+ * space. Measured in the live render: the counter face sat at 232/255 grey at 0.46
+ * and reads as a surface again at 0.62, while the subject stays five times more
+ * contrasty. The emissive lift goes to 0.55 rather than to nothing for the same
+ * reason: a white counter with no emissive under a bright key light reads as a hole.
+ */
 const DIM = {
-  // Measured against a white room: 0.34 left a neighbour clearly readable and
-  // competing with the subject. 0.2 with the emissive lift removed reads as
-  // "present but secondary", which is the brief's requirement — the objects stay
-  // in the environment, they stop being candidates.
-  opacity: 0.2,
-  emissiveIntensity: 0.05,
+  opacity: 0.62,
+  emissiveIntensity: 0.55,
   /** Secondary objects keep their shadow: removing it makes them look deleted. */
   castShadow: true,
 } as const;

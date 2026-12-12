@@ -43,6 +43,7 @@ const OVERVIEW_ZONES: DepartmentId[] = [
   'software', 'printers',
 ];
 import { buildZone, releaseZone, MAX_RESIDENT_ZONES, type ZoneRecord } from './zones';
+import { PLACEMENT_INDEX, neighboursOf } from './catalogue';
 import { applyFocus, prepareForDimming, type DimTarget } from './focus';
 import { QualityController, type QualityLevel } from './quality';
 
@@ -141,6 +142,28 @@ export class Stage {
 
   /** True once the overview's ring of zones has been built. */
   private overviewPopulated = false;
+
+  /**
+   * How far the subject is displaced from the frame centre during inspection.
+   *
+   * Positive pushes the product to the left, leaving the right of the frame for the
+   * information panel. Set from the host, which knows whether the panel is a right-
+   * hand card or a bottom sheet.
+   */
+  private frameShift = 0.16;
+
+  /** Vertical composition offset, from the host. See `inspectionComposition`. */
+  private frameLift = 0.14;
+
+  /**
+   * Distance multiplier for the current inspection, solved by `reframeInspection`.
+   *
+   * > 1 means the camera had to back off because the product is larger than the free
+   * area — on a phone the business desktop is wider than the canvas, and cropping it
+   * would fail the brief's "inspect the product".
+   */
+  private frameZoom = 1;
+
 
   /** The department the camera is currently framing, for shadow focus. */
   private focusPoint = new THREE.Vector2(0, -2);
@@ -412,7 +435,7 @@ export class Stage {
 
   /* --------------------------------------------------------- selection */
 
-  selectProduct(publicId: string | null): void {
+  selectProduct(publicId: string | null, options: { travelMs?: number } = {}): void {
     if (this.disposed) return;
     if (publicId === null) {
       this.clearSelection();
@@ -422,33 +445,194 @@ export class Stage {
     if (!zoneId) return;
 
     // Selecting a product in another department moves the customer to it, then
-    // inspects. That is how a search result or a chip from elsewhere should behave.
+    // inspects. That is how a neighbour, a chip or a search result behaves when the
+    // record lives somewhere else — and it is what stops the panel from showing a
+    // product the customer cannot see.
     if (zoneId !== this.department) {
       this.department = zoneId;
       this.ensureZone(zoneId);
       this.options.onDepartment?.(zoneId);
       this.releaseDistantZones();
+    } else {
+      // Re-entering a zone that was released rebuilds it before we aim at a point
+      // inside it, or the anchor would be stale.
+      this.ensureZone(zoneId);
     }
 
     const zone = this.zones.get(zoneId);
     const anchor = zone?.anchors.get(publicId);
     if (!anchor) return;
 
+    // A new subject starts from the default framing, never from the previous
+    // product's solved offsets: a memory card's close-up zoom applied to a crate
+    // would put the camera inside it.
+    if (this.selectedId !== publicId) this.resetInspectionFraming();
     this.selectedId = publicId;
     this.focusElapsed = 0;
 
-    const placement = zone?.content.placements.find((p) => p.publicId === publicId);
-    const distance = placement?.inspect?.distance ?? 1.5;
-    const pitch = placement?.inspect?.pitchDeg ?? (placement?.model === 'wallPanel' ? 2 : 10);
-    this.rig.travelTo(CameraRig.inspectPose(anchor, distance, pitch), 700);
+    this.rig.travelToInspection(this.inspectionPose(publicId, anchor), options.travelMs ?? 760);
 
     this.applySelectionFocus();
     this.options.onSelect?.({ publicId, department: zoneId });
   }
 
+  /**
+   * Where the camera stands to inspect one product.
+   *
+   * Three decisions, each for a reason the brief states:
+   *
+   *   · **Off centre.** The information panel occupies the right of the frame, so
+   *     the product is composed into the left. `shift` does that by aiming the
+   *     camera past the product; the product does not move.
+   *   · **From the front.** The view direction is derived from where the product
+   *     sits in its zone (products on the back wall are seen from +Z, products on
+   *     the side wall from +X), so an inspection never starts behind the thing.
+   *   · **Far enough to keep the room.** The distance is a multiple of the object's
+   *     own size rather than a constant, so a cash drawer and a desktop tower are
+   *     both framed with their surroundings visible. That is the difference between
+   *     inspecting a product *in the showroom* and looking at a floating model.
+   */
+  private inspectionPose(
+    publicId: string,
+    anchor: THREE.Vector3,
+    shift = this.frameShift,
+    lift = this.frameLift,
+    zoom = this.frameZoom,
+  ): Pose {
+    const zoneId = zoneOf(publicId);
+    const department = zoneId ? departmentById(zoneId) : departmentById(this.department);
+    const placement = PLACEMENT_INDEX.get(publicId);
+
+    // Size comes from the built geometry, not from the catalogue: a display
+    // enlargement must not make the camera believe the product is 2 m wide.
+    const group = zoneId ? this.zones.get(zoneId)?.placementGroups.get(publicId) : undefined;
+    const box = group ? new THREE.Box3().setFromObject(group) : null;
+    const size = box ? box.getSize(new THREE.Vector3()) : new THREE.Vector3(0.3, 0.3, 0.3);
+    const extent = Math.max(size.x, size.y, size.z);
+    // 2.1x the largest dimension, floored so tiny accessories are still legible and
+    // capped so a counter-sized package does not push the camera into the aisle.
+    /**
+     * Distance from the subject, derived from the FOV rather than guessed.
+     *
+     * An object of size `extent` subtends `2·atan(extent / 2d)`. To make it cover a
+     * *fraction* of the viewport that is legible for inspection — but not so much
+     * that the room disappears — solve for `d`:
+     *
+     *     d = extent / (2 · tan(fill · fov / 2))
+     *
+     * At the measured 52° vertical FOV and a fill of 0.46, a 0.31 m till lands
+     * ~0.63 m away, which is about a third of the frame — the size at which a
+     * product is unambiguously the subject while the counter it stands on is still
+     * visible behind it. The earlier `extent × 2.5` was not derived from anything:
+     * it left the till at 14 % of the canvas and a memory card at 0.4 %, which fails
+     * the brief's "larger and more prominent" outright.
+     *
+     * The floor stops a very small accessory being pushed so close that the near
+     * plane (0.1 m) or the object's own depth clips it.
+     */
+    const fov = THREE.MathUtils.degToRad(this.rig.camera.fov);
+    const DISTANCE_FILL = 0.58;
+    const distance = THREE.MathUtils.clamp(
+      extent / (2 * Math.tan((DISTANCE_FILL * fov) / 2)),
+      // Close inspection is the point: an accessory 4 cm across has to be walked
+      // up to. The floor is above the 0.1 m near plane, so nothing clips.
+      0.24,
+      2.6,
+    ) * zoom;
+
+    // Which side of the product the customer stands on. A zone's authored eye point
+    // is on the aisle side by construction (see `layout.ts`), so its direction from
+    // the zone centre is the right approach vector for every product in that zone.
+    const side = new THREE.Vector3(
+      department.view.eye[0] - department.center[0],
+      0,
+      department.view.eye[2] - department.center[1],
+    );
+    if (side.lengthSq() < 0.01) side.set(0, 0, 1);
+    side.normalize();
+
+    // Looking slightly *down* at a counter device keeps its top face and screen
+    // readable and lifts the camera above the counter's front panel, which
+    // otherwise fills the bottom of the frame and hides the product behind its own
+    // furniture.
+    const pitchDeg = placement?.inspect?.pitchDeg ?? 14;
+
+    // A selection's anchor is the object's centre; lift the aim slightly so the
+    // target sits on the object's mass rather than its contact shadow.
+    const target = anchor.clone();
+    // Aim at the object's upper mass, not its geometric centre. The chip row and the
+    // category bar occupy the bottom of the viewport, so centring a counter device
+    // on the frame puts its base behind the chrome.
+    target.y = box ? box.min.y + size.y * 0.62 : anchor.y;
+
+    return CameraRig.inspectionComposition({
+      anchor: target,
+      distance,
+      pitchDeg,
+      side,
+      shift,
+      lift,
+      minEyeY: 1.12,
+    });
+  }
+
+  /**
+   * Re-compose the current inspection for a new viewport.
+   *
+   * The panel changes side on a phone (it becomes a bottom sheet), and the free
+   * area of the frame changes with it. Re-running the composition keeps the product
+   * out from under the panel instead of relying on one layout that is wrong in the
+   * other orientation.
+   */
+  /** Forget the previous product's solved framing. Called when the subject changes. */
+  resetInspectionFraming(): void {
+    this.frameShift = 0.16;
+    this.frameLift = 0.14;
+    this.frameZoom = 1;
+  }
+
+  setFrameShift(shift: number, lift = this.frameLift): void {
+    if (this.frameShift === shift && this.frameLift === lift) return;
+    this.frameShift = shift;
+    this.frameLift = lift;
+    if (!this.selectedId) return;
+    const zoneId = zoneOf(this.selectedId);
+    const anchor = zoneId ? this.zones.get(zoneId)?.anchors.get(this.selectedId) : null;
+    if (!anchor) return;
+    // Not animated: this fires on resize, and a travelling camera during a resize
+    // reads as a bug.
+    this.rig.travelToInspection(this.inspectionPose(this.selectedId, anchor), 0);
+  }
+
+  /** The next/previous product in the same department, wrapping at the ends. */
+  stepSelection(direction: 1 | -1): void {
+    if (!this.selectedId) return;
+    const ids = neighboursOf(this.selectedId);
+    if (ids.length < 2) return;
+    const index = ids.indexOf(this.selectedId);
+    if (index < 0) return;
+    const next = ids[(index + direction + ids.length) % ids.length];
+    this.selectProduct(next);
+  }
+
+  /** Neighbouring products for the current selection, in display order. */
+  get selectionNeighbours(): { previous: string | null; next: string | null; index: number; total: number } {
+    if (!this.selectedId) return { previous: null, next: null, index: 0, total: 0 };
+    const ids = neighboursOf(this.selectedId);
+    const index = ids.indexOf(this.selectedId);
+    if (index < 0) return { previous: null, next: null, index: 0, total: ids.length };
+    return {
+      previous: ids[(index - 1 + ids.length) % ids.length] ?? null,
+      next: ids[(index + 1) % ids.length] ?? null,
+      index,
+      total: ids.length,
+    };
+  }
+
   private clearSelection(): void {
     this.selectedId = null;
     this.focusElapsed = 0;
+    this.rig.clearInspection();
     this.applySelectionFocus();
     // Return to the department the customer was in, not the overview: leaving an
     // inspection should put them back where they were standing.
@@ -456,15 +640,31 @@ export class Stage {
     this.options.onSelect?.(null);
   }
 
-  /** The "back to the room" control, from an inspection. */
+  /** The "return to department" control, from an inspection. */
   returnToRoom(): void {
     this.clearSelection();
   }
 
-  /** The "overview" control, from anywhere. */
+  /** Turn the product while inspecting. Clamped in the camera rig. */
+  rotateInspection(yaw: number, pitch: number): void {
+    this.rig.rotateInspection(yaw, pitch);
+  }
+
+  /** Zoom the inspection view. Clamped in the camera rig. */
+  zoomInspection(delta: number): void {
+    this.rig.zoomInspection(delta);
+  }
+
+  /** Back to the composed inspection view. */
+  resetInspection(): void {
+    this.rig.resetInspection();
+  }
+
+  /** The overview control, from anywhere. */
   goToOverview(): void {
     this.selectedId = null;
     this.focusElapsed = 0;
+    this.rig.clearInspection();
     this.applySelectionFocus();
     this.goToDepartment('overview', 1200);
   }
@@ -603,6 +803,284 @@ export class Stage {
 
     return { department, checked: zone.placementGroups.size, floating, beside, surfaces };
   }
+
+  /**
+   * Test probe: where the *selected* product lands on screen, in CSS pixels.
+   *
+   * The inspection composition makes a promise no DOM assertion can check -- that
+   * the product is visible, is not covered by the panel, and is large enough to
+   * inspect. Measured against the panel's own rectangle so the two cannot drift.
+   */
+  subjectBounds(): {
+    publicId: string | null;
+    screen: { left: number; top: number; right: number; bottom: number } | null;
+    coverage: number;
+    heightFraction: number;
+    clearOfPanel: boolean;
+    canvas: { width: number; height: number };
+  } {
+    const empty = {
+      publicId: null, screen: null, coverage: 0, heightFraction: 0,
+      clearOfPanel: true, canvas: { width: 0, height: 0 },
+    };
+    if (!this.selectedId) return empty;
+    const zoneId = zoneOf(this.selectedId);
+    const group = zoneId ? this.zones.get(zoneId)?.placementGroups.get(this.selectedId) : undefined;
+    if (!group) return { ...empty, publicId: this.selectedId };
+
+    this.rig.camera.updateMatrixWorld();
+    const box = new THREE.Box3().setFromObject(group);
+    const canvasRect = this.renderer.domElement.getBoundingClientRect();
+    const point = new THREE.Vector3();
+    let left = Infinity;
+    let right = -Infinity;
+    let top = Infinity;
+    let bottom = -Infinity;
+    for (let i = 0; i < 8; i += 1) {
+      point.set(
+        i & 1 ? box.max.x : box.min.x,
+        i & 2 ? box.max.y : box.min.y,
+        i & 4 ? box.max.z : box.min.z,
+      ).project(this.rig.camera);
+      const x = ((point.x + 1) / 2) * canvasRect.width + canvasRect.left;
+      const y = ((1 - point.y) / 2) * canvasRect.height + canvasRect.top;
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y);
+    }
+
+    const panel = document.getElementById('showroom-inspection');
+    const panelRect = panel && !panel.hidden ? panel.getBoundingClientRect() : null;
+    const overlaps = panelRect
+      ? !(right < panelRect.left || left > panelRect.right || bottom < panelRect.top || top > panelRect.bottom)
+      : false;
+
+    const area = Math.max(0, right - left) * Math.max(0, bottom - top);
+    return {
+      heightFraction: Math.round(((bottom - top) / canvasRect.height) * 1000) / 1000,
+      publicId: this.selectedId,
+      screen: {
+        left: Math.round(left), top: Math.round(top), right: Math.round(right), bottom: Math.round(bottom),
+      },
+      coverage: Math.round((area / (canvasRect.width * canvasRect.height)) * 1000) / 1000,
+      clearOfPanel: !overlaps,
+      canvas: { width: Math.round(canvasRect.width), height: Math.round(canvasRect.height) },
+    };
+  }
+
+  /**
+   * Re-compose the current inspection with the current frame shift.
+   *
+   * Called when the panel's real size becomes known (it is measured after it
+   * renders, not before). A no-op when the shift and lift are unchanged, so it is
+   * safe to call on every render.
+   */
+  reframeInspection(free: { left: number; top: number; right: number; bottom: number }): boolean {
+    /**
+     * Compose the selected product into the area the panel and the chrome leave free.
+     *
+     * This is solved, not tuned. Every hand-set constant was wrong on some device:
+     * 0.16 put the product under a right-hand card, and centring it left it behind
+     * the bottom sheet on a phone. The requirement is measurable — the product's own
+     * projected box must sit inside the free rectangle — so this predicts the
+     * projection of a candidate pose on a throwaway camera and corrects the aim by
+     * the residual.
+     *
+     * Two details matter:
+     *
+     *   - It predicts rather than measures the live camera, because the live camera
+     *     is usually *mid-travel* when this runs, and measuring a moving camera makes
+     *     the correction chase its own tail. A predicted pose is the pose the travel
+     *     will actually arrive at.
+     *   - Signs are fixed by construction: increasing `shift` aims past the product
+     *     to its left, which moves the product left; increasing `lift` aims below it,
+     *     which moves it up.
+     */
+    if (!this.selectedId) return false;
+    /*
+     * Never solve against a moving camera.
+     *
+     * The camera spends 760 ms flying to the inspection pose, and during that flight
+     * it passes the product at close range. A solve run then measures a product
+     * filling the frame, decides it must back off, and — doing that repeatedly as the
+     * camera advances — drives the distance multiplier to its clamp. The customer
+     * arrived at a 5x-distant view of a till occupying 3 % of the screen. The fix is
+     * to refuse to measure until the flight has ended; the host's poll will call back.
+     */
+    if (this.rig.moving) return false;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (!rect.width || !rect.height) return false;
+    if (free.right - free.left < 40 || free.bottom - free.top < 40) return false;
+
+    const zoneId = zoneOf(this.selectedId);
+    const anchor = zoneId ? this.zones.get(zoneId)?.anchors.get(this.selectedId) : null;
+    if (!anchor) return false;
+
+    const corner = new THREE.Vector3();
+    const box = this.selectionBox(this.selectedId);
+    if (!box) return false;
+
+    const wantX = (free.left + free.right) / 2;
+    const wantY = (free.top + free.bottom) / 2;
+    const freeW = free.right - free.left;
+    const freeH = free.bottom - free.top;
+
+    const anchorVec = anchor;
+    const apply = (shift: number, lift: number, zoom: number) => {
+      this.frameShift = shift;
+      this.frameLift = lift;
+      this.frameZoom = zoom;
+      this.rig.travelToInspection(this.inspectionPose(this.selectedId!, anchorVec), 0);
+    };
+
+    /**
+     * Where the product lands right now, in CSS pixels.
+     *
+     * The travel used by `apply` is instantaneous, so this always describes the pose
+     * just requested — which is what lets the loop below converge. An analytic model
+     * of the projection was tried first and was wrong by about a third: the camera's
+     * field of view is animated, so `rect.height / (2 tan(fov / 2))` is not a
+     * constant, and the correction kept overshooting into its clamps.
+     */
+    const measure = () => {
+      this.rig.camera.updateMatrixWorld();
+      let left = Infinity; let right = -Infinity; let top = Infinity; let bottom = -Infinity;
+      for (let i = 0; i < 8; i += 1) {
+        corner.set(
+          i & 1 ? box.max.x : box.min.x,
+          i & 2 ? box.max.y : box.min.y,
+          i & 4 ? box.max.z : box.min.z,
+        ).project(this.rig.camera);
+        const x = rect.left + ((corner.x + 1) / 2) * rect.width;
+        const y = rect.top + ((1 - corner.y) / 2) * rect.height;
+        left = Math.min(left, x); right = Math.max(right, x);
+        top = Math.min(top, y); bottom = Math.max(bottom, y);
+      }
+      return { cx: (left + right) / 2, cy: (top + bottom) / 2, w: right - left, h: bottom - top };
+    };
+
+    let shift = this.frameShift;
+    let lift = this.frameLift;
+    let zoom = this.frameZoom;
+
+    // Sensitivity of the projection to each control, measured rather than assumed:
+    // nudge one control, see how far the product moves, nudge back.
+    const DELTA = 0.15;
+    let base;
+    try {
+      apply(shift, lift, zoom);
+      base = measure();
+    } catch {
+      return false;
+    }
+    apply(shift + DELTA, lift, zoom);
+    const shifted = measure();
+    apply(shift, lift + DELTA, zoom);
+    const lifted = measure();
+    apply(shift, lift, zoom);
+
+    // Both slopes are negative: aiming further past the product pushes it the other
+    // way. Guard the degenerate case where a nudge moves nothing measurable.
+    const slopeShift = (shifted.cx - base.cx) / DELTA || -1;
+    const slopeLift = (lifted.cy - base.cy) / DELTA || -1;
+
+    /*
+     * Fit first, then centre.
+     *
+     * A product larger than the free area cannot be both whole and inside it: on a
+     * 390 px phone the business desktop is wider than the canvas. Cropping half a
+     * computer is not an inspection, so the camera backs off until it fits — which is
+     * the opposite of what "close inspection" wants, and correct when the alternative
+     * is a product the customer cannot see.
+     */
+    for (let pass = 0; pass < 6; pass += 1) {
+      const now = measure();
+      const overW = now.w / freeW;
+      const overH = now.h / freeH;
+      if (overW <= 1.02 && overH <= 1.02) break;
+      zoom = THREE.MathUtils.clamp(zoom * Math.max(overW, overH) * 1.03, 1, 5);
+      apply(shift, lift, zoom);
+    }
+
+    for (let pass = 0; pass < 5; pass += 1) {
+      const now = measure();
+      // Signed residuals: how far the product must move, in pixels. Positive is
+      // right / up. Both slopes are measured, so neither sign is assumed here.
+      const dx = wantX - now.cx;
+      const dy = wantY - now.cy;
+      if (Math.abs(dx) <= 2 && Math.abs(dy) <= 2) break;
+      shift = THREE.MathUtils.clamp(shift + dx / slopeShift, -0.9, 0.9);
+      lift = THREE.MathUtils.clamp(lift + dy / slopeLift, -0.9, 1.9);
+      apply(shift, lift, zoom);
+    }
+
+    return true;
+  }
+
+  /** The world-space box of a placed product, for measuring its screen footprint. */
+  private selectionBox(publicId: string): THREE.Box3 | null {
+    const zoneId = zoneOf(publicId);
+    const group = zoneId ? this.zones.get(zoneId)?.placementGroups.get(publicId) : undefined;
+    if (!group) return null;
+    return new THREE.Box3().setFromObject(group);
+  }
+
+  /**
+   * Is the selected product wholly inside the free frame right now?
+   *
+   * The host polls this after composing, because the layout keeps settling: the sheet
+   * resizes, the canvas box changes when the page's own chrome reflows, and the zone's
+   * geometry can be replaced. A solve that was correct when it ran can be 40 px wrong
+   * a second later, so the honest test is a re-measurement, not a flag.
+   */
+  inspectionInsideFrame(free: { left: number; top: number; right: number; bottom: number }): boolean {
+    /*
+     * Never judge a composition mid-travel.
+     *
+     * The camera takes 760 ms to fly to the inspection pose, and for most of that it
+     * is looking at the department, not at the product. A measurement taken then says
+     * "clear of the panel" — truthfully, because the product is tiny and in the
+     * middle — and the poll stopped, leaving the customer to arrive at a pose nobody
+     * had checked. That produced an inspected till occupying 7 % of the view height.
+     */
+    if (this.rig.moving) return false;
+    const bounds = this.subjectBounds();
+    if (!bounds.screen) return false;
+    /*
+     * A product smaller than 15 % of the view height is not in an inspection
+     * composition, whatever the numbers say. This catches the case where the poll
+     * sampled the camera on the frame the travel ended, before the render loop had
+     * applied the arriving pose: `moving` was false and the projected box was
+     * "inside" the frame only because the product was still tiny and central.
+     */
+    if (bounds.heightFraction < 0.15) return false;
+    const slack = 6;
+    return bounds.screen.left >= free.left - slack
+      && bounds.screen.right <= free.right + slack
+      && bounds.screen.top >= free.top - slack
+      && bounds.screen.bottom <= free.bottom + slack;
+  }
+
+  /** Test probe: has the inspection view been turned or zoomed? */
+  inspectionState(): {
+    active: boolean; moved: boolean; shift: number; lift: number;
+    zoom: number; aspect: number; frame: number;
+    /** True while the camera is still flying to the inspection pose. */
+    moving: boolean;
+  } {
+    return {
+      active: this.selectedId !== null,
+      moved: this.rig.inspectionMoved,
+      moving: this.rig.moving,
+      shift: this.frameShift,
+      lift: this.frameLift,
+      zoom: this.frameZoom,
+      aspect: this.rig.camera.aspect,
+      frame: this.rig.camera.fov,
+    };
+  }
+
 
   /** Test probe: the live camera pose, for suites that assert where it may go. */
   cameraPose(): { eye: [number, number, number]; target: [number, number, number]; fov: number } {

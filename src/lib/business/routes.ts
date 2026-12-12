@@ -68,9 +68,9 @@ export const BUSINESS_PAGES: BusinessPageDefinition[] = [
   { id: 'businesses', segment: 'businesses', label: 'Businesses', placeholder: false },
   { id: 'solutions', segment: 'solutions', label: 'Solutions', placeholder: false },
   { id: 'products', segment: 'products', label: 'Products', placeholder: false },
-  { id: 'setup', segment: 'setup', label: 'Build Your Setup', placeholder: true },
+  { id: 'setup', segment: 'setup', label: 'Build Your Setup', placeholder: false },
   { id: 'services', segment: 'services', label: 'Services', placeholder: false },
-  { id: 'quotations', segment: 'quotations', label: 'My Quotations', placeholder: true },
+  { id: 'quotations', segment: 'quotations', label: 'My Quotations', placeholder: false },
   { id: 'about', segment: 'about', label: 'About', placeholder: false },
   { id: 'contact', segment: 'contact', label: 'Contact', placeholder: false },
   // Listed last because it is a *feature of the catalogue*, not a seventh

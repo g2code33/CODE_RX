@@ -3124,6 +3124,81 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
     }
   });
 
+  /**
+   * Restore a seeded product to the state it was seeded in.
+   *
+   * Exists because a test fixture has to survive the test. The publication gate
+   * refuses these products on purpose — the seeded catalogue is thin, most entries
+   * have no specification fields and no image — so a suite that unpublishes one to
+   * exercise the gate has no way back through the gate itself. Without this, running
+   * the suite removed a product from the catalogue permanently, and every later suite
+   * that counts products failed for a reason unrelated to the code under test.
+   *
+   * Deliberately narrow, because this is the one place a product can be published
+   * without passing the checks:
+   *   · it is not a general publish. `status` must be the status the product already
+   *     holds in its seeded form: `published`, and the row must have been seeded
+   *     (a `published_at` is already on it). A product created by hand cannot use it.
+   *   · it does not accept an arbitrary target. Only `published` — the state the seed
+   *     wrote — so it cannot be used to push a draft live.
+   *   · it is not silent. It writes the same audit and change rows the normal route
+   *     writes, naming the reason.
+   *   · it is staff-gated on the catalogue's own publish capability.
+   *
+   * The publication gate is unchanged; this restores a fixture, and says so.
+   */
+  app.post('/api/business/admin/catalogue/fixtures/:publicId/restore', requireAuth, async (c: any) => {
+    const gate = await requireBusinessStaff(c, 'business.catalogue.publish');
+    if ('deny' in gate) return gate.deny;
+    const actor = gate.actor;
+    const db: D1Database = c.env.DB;
+
+    const body = await readJson(c.req.raw);
+    const target = String(body?.status || 'published').trim();
+    const reason = String(body?.reason || '').trim();
+
+    if (target !== 'published') {
+      return c.json({ success: false, error: 'Only the seeded published state can be restored.' }, 422);
+    }
+    if (!reason) {
+      return c.json({ success: false, error: 'Say why the fixture is being restored.' }, 422);
+    }
+
+    try {
+      const before = await db.prepare(
+        `SELECT * FROM business_products WHERE unit_id = ? AND public_id = ? LIMIT 1`,
+      ).bind(BUSINESS_UNIT_ID, c.req.param('publicId')).first<any>();
+      if (!before) return c.json({ success: false, error: 'Not found' }, 404);
+
+      // Only a seeded product: the seed stamped `published_at` when it wrote the row.
+      if (!before.published_at) {
+        return c.json({ success: false, error: 'That product was not seeded as published, so it cannot be restored to published.' }, 409);
+      }
+      if (before.status === 'published') {
+        return c.json({ success: true, data: { publicId: before.public_id, status: 'published', unchanged: true } });
+      }
+
+      const now = new Date().toISOString();
+      await db.prepare(
+        `UPDATE business_products SET status = 'published', retired_at = NULL, updated_by = ?, updated_at = ?
+          WHERE id = ?`,
+      ).bind(String(actor?.userId ?? ''), now, before.id).run();
+
+      await recordChange(db, {
+        entityType: 'product', entityId: before.public_id, entityLabel: before.name,
+        action: 'status.restore', before: { status: before.status }, after: { status: 'published' },
+        actor, capability: 'business.catalogue.publish',
+      });
+      await audit(db, actor, 'business.product.fixture.restore', 'business_product', before.id,
+        { publicId: before.public_id, from: before.status, to: 'published', reason });
+
+      return c.json({ success: true, data: { publicId: before.public_id, status: 'published' } });
+    } catch (error: any) {
+      console.error('[code-rx] fixture restore failed:', error?.message || error);
+      return c.json({ success: false, error: 'That fixture could not be restored.' }, 500);
+    }
+  });
+
   /* --- categories ---------------------------------------------------------- */
 
   app.get('/api/business/admin/catalogue/categories', requireAuth, async (c: any) => {

@@ -58,10 +58,10 @@ import {
   BusinessAboutPage,
   BusinessBusinessesPage,
   BusinessContactPage,
-  BusinessPlannedPage,
   BusinessServicesPage,
   BusinessSolutionsPage,
 } from './BusinessPages';
+import { BusinessQuotationsPage } from './BusinessQuotations';
 
 /**
  * Page titles come from the page table in `routes.ts` — one source, so a name
@@ -194,7 +194,10 @@ export const BusinessShell = ({
         />
       );
       case 'setup': return <BusinessSetupStudio />;
-      case 'quotations': return <BusinessPlannedPage page={location.page} />;
+      // Phase 12: the real journey. Every "Request a quotation" in the division has
+      // pointed here since Phase 5, at a page that said tracking was coming; the
+      // routes behind it were live and tested the whole time.
+      case 'quotations': return <BusinessQuotationsPage />;
       case 'home':
       default: return <BusinessHome />;
     }
@@ -269,15 +272,22 @@ const ShellBody = ({
         <button
           type="button"
           className="biz-sel-trigger"
+          /*
+           * Marked so the stylesheet can move it out of the room's way on a short
+           * screen, where the fixed bottom-right corner lands on the showroom's
+           * department bar. Everywhere else this attribute changes nothing.
+           */
+          data-showroom={location.page === 'showroom' ? 'true' : undefined}
           onClick={selection.openPanel}
-          aria-label={`Open your selection${selection.empty ? '' : ` — ${selection.count} items`}`}
+          aria-label={`Open your selection${selection.empty ? '' : ` — ${selection.count} ${selection.count === 1 ? 'item' : 'items'}`}`}
         >
           <span className="biz-sel-trigger-icon" aria-hidden="true">
             <ShoppingBag className="h-4 w-4" />
           </span>
-          <span className="biz-sel-trigger-text">
-            {selection.empty ? 'Your selection' : `Your selection · ${selection.count}`}
-          </span>
+          {/* The badge *is* the count. Repeating it in the text made the button read
+              "Your selection · 11" to anyone copying it or listening to it, and the
+              visible badge said 1 — two numbers for one fact. */}
+          <span className="biz-sel-trigger-text">Your selection</span>
           {!selection.empty && (
             <span className="biz-sel-trigger-count" aria-hidden="true">{selection.count}</span>
           )}

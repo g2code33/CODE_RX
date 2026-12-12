@@ -17,12 +17,54 @@ import { ensureStyles } from './styles';
 import { assessCapability, failureMessage, type ShowroomRefusal } from './capability';
 import { Stage, type StageMetrics } from './stage';
 import { BAR_ORDER, DEPARTMENTS, departmentById, type DepartmentId } from './layout';
-import { ZONES, PLACEMENT_INDEX } from './catalogue';
+import { ZONES, PLACEMENT_INDEX, neighboursOf } from './catalogue';
+import { InspectionSource } from './inspection-data';
+import { InspectionPanel } from './inspection-panel';
+import { SetupBench, type BenchState } from './setup-bench';
+import { ServicesStation, toServiceSummary, type ServicesState } from './services-station';
+import { checkPairings, isBenchable, type BenchProduct, type PairingNote } from './setup-data';
 
 interface ShowroomHost {
   dispose(): void;
   select(publicId: string | null): void;
   goTo(department: DepartmentId): void;
+  /**
+   * The selection the showroom has asked the site to hold.
+   *
+   * The showroom does not own the selection — `selection.ts` does, and the site is
+   * what persists it. So the showroom emits an intent and the site performs it;
+   * nothing here writes storage, and a second cart is never created.
+   */
+  onAddToSelection?: (listener: (detail: {
+    publicId: string; name: string; kind: 'product' | 'service' | 'package'; quantity: number;
+  }) => void) => () => void;
+  /** Called when the inspection opens or closes, so the page can react (e.g. focus). */
+  onInspectionChange?: (listener: (open: boolean) => void) => () => void;
+  /** The page's current selection, so the panel can say "2 in your selection". */
+  setSelectionUnits?: (units: Record<string, number>) => void;
+
+  /**
+   * The selection as lines, pushed by the page whenever it changes.
+   *
+   * `setSelectionUnits` gives counts, which is enough for the panel's "2 in your
+   * selection" line but not for a bench, which has to show *which* records and let
+   * the customer change quantities and remove them. Both are pushes of the site's
+   * one selection; neither is a copy of it, and nothing here is ever written back
+   * to storage.
+   */
+  setSelectionLines?: (lines: Array<{ publicId: string; name: string; kind: 'product' | 'service' | 'package'; quantity: number }>) => void;
+
+  /** The page performs these, because `selection.ts` owns the rules. */
+  onSelectionCommand?: (listener: (command: {
+    type: 'add' | 'remove' | 'setQuantity';
+    publicId: string;
+    name?: string;
+    kind?: 'product' | 'service' | 'package';
+    quantity?: number;
+  }) => void) => () => void;
+
+  /** Open the site's own selection panel. Never a second one. */
+  openSelectionPanel?: () => void;
   /**
    * Read-only measurement for browser suites.
    *
@@ -34,8 +76,14 @@ interface ShowroomHost {
     framing(department: DepartmentId): ReturnType<Stage['framing']> | null;
     cameraPose(): ReturnType<Stage['cameraPose']> | null;
     support(department: DepartmentId): ReturnType<Stage['support']> | null;
+    subjectBounds(): ReturnType<Stage['subjectBounds']>;
+    freeFrame(): { left: number; top: number; right: number; bottom: number };
+    inspectionState(): ReturnType<Stage['inspectionState']>;
+    /** Test-only: run the composition solver now and report whether it landed. */
+    forceReframe(): boolean;
     department(): DepartmentId;
     selection(): string | null;
+    bench(): { open: boolean; lines: string[]; notes: PairingNote[] | null };
   };
 }
 
@@ -217,6 +265,10 @@ const boot = (): ShowroomHost | null => {
       },
       onMetrics: (m: StageMetrics) => {
         if (!metricsEl) return;
+        // The element is present for the suites but hidden for the customer (see the
+        // mount point in BusinessShowroom.tsx); no frame statistics are written into a
+        // surface a visitor can see.
+        if (metricsEl.hidden) return;
         metricsEl.textContent = `${m.fps} fps · ${m.quality} @${m.pixelRatio.toFixed(2)}x`
           + ` · ${m.drawCalls} calls · ${m.triangles.toLocaleString()} tris`
           + ` · ${m.residentZones} zones · ${m.modelKinds} models`
@@ -256,6 +308,20 @@ const boot = (): ShowroomHost | null => {
         host.dispatchEvent(new CustomEvent('showroom:select', {
           detail: selection ? { publicId: selection.publicId, department: selection.department } : { publicId: null },
         }));
+        if (selection) {
+          void renderPanel();
+          // Focus follows the panel when it opens, so a keyboard user lands on the
+          // thing that just appeared rather than being left on the canvas.
+          window.setTimeout(() => panel.focusIfOutside(), 60);
+        } else {
+          delete host.dataset.inspecting;
+          const hadFocus = panel.contains(document.activeElement);
+          panel.hide();
+          inspectionListeners.forEach((listener) => listener(false));
+          // Returning to the room should put the keyboard back where it was, not
+          // drop it on <body>.
+          if (hadFocus) canvas.focus({ preventScroll: true });
+        }
       },
       onZoneState: (id, state) => {
         host.dispatchEvent(new CustomEvent('showroom:zone', { detail: { department: id, state } }));
@@ -272,9 +338,616 @@ const boot = (): ShowroomHost | null => {
     return { dispose: () => { stage?.dispose(); styles.release(); }, select: () => {}, goTo: () => {} };
   }
 
+  /* --------------------------------------------------------- setup bench */
+
+  /**
+   * The bench reads and writes the *site's* selection, never its own.
+   *
+   * Three pieces make that true, and they are worth stating because the whole round
+   * depends on them:
+   *
+   *   · `selectionLines` is pushed in by the page on every change. The showroom holds
+   *     it only to render the bench; it is a view, and it is replaced wholesale.
+   *   · every mutation is emitted as a command and performed by the page through
+   *     `selection.ts` (`addLine` merges duplicates by raising quantity, so a second
+   *     add of the same till cannot create a second line).
+   *   · nothing here reads or writes `localStorage`. The draft key stays owned by
+   *     `draft.ts` and the provider.
+   */
+  let selectionLines: Array<{
+    publicId: string; name: string; kind: 'product' | 'service' | 'package'; quantity: number;
+  }> = [];
+
+  const selectionCommandListeners = new Set<(command: {
+    type: 'add' | 'remove' | 'setQuantity';
+    publicId: string;
+    name?: string;
+    kind?: 'product' | 'service' | 'package';
+    quantity?: number;
+  }) => void>();
+
+  const emitSelection = (command: {
+    type: 'add' | 'remove' | 'setQuantity';
+    publicId: string;
+    name?: string;
+    kind?: 'product' | 'service' | 'package';
+    quantity?: number;
+  }) => {
+    selectionCommandListeners.forEach((listener) => listener(command));
+  };
+
+  /** Catalogue records the bench may offer. Filled from the same source as the panel. */
+  let benchCatalogue: BenchProduct[] = [];
+  let benchCatalogueLoaded = false;
+
+  let benchNotes: PairingNote[] | null = null;
+  /** The bench's line ids at the last pairing check, so a re-render does not re-ask. */
+  let lastPairingIds = '';
+  let benchNotesState: BenchState['notesState'] = 'idle';
+  let benchToken = 0;
+
+  const kindFor = (categoryId: string): 'product' | 'service' | 'package' =>
+    categoryId === 'services' ? 'service' : categoryId === 'packages' ? 'package' : 'product';
+
+  /** The bench's view of the selection: equipment only, with confirmed prices. */
+  const benchState = (): BenchState => {
+    const lines = selectionLines
+      .map((line) => {
+        const product = benchCatalogue.find((entry) => entry.publicId === line.publicId);
+        return {
+          publicId: line.publicId,
+          name: line.name,
+          categoryId: product?.categoryId ?? 'other',
+          quantity: line.quantity,
+          price: product?.price
+            ? { formatted: product.price.formatted ?? `${product.price.currency} ${(product.price.minor / 100).toFixed(2)}` }
+            : null,
+        };
+      })
+      // Equipment only: a licence or a service is in the selection, but it is not a
+      // thing that stands on a bench. It is counted and mentioned, not listed.
+      .filter((line) => isBenchable({ publicId: line.publicId, name: line.name, categoryId: line.categoryId }));
+
+    return {
+      lines,
+      otherCount: selectionLines.length - lines.length,
+      notes: benchNotes ?? [],
+      notesState: benchNotesState,
+      available: benchCatalogue,
+      loading: !benchCatalogueLoaded,
+      offline: inspectionSource.offline && benchCatalogue.length === 0,
+    };
+  };
+
+  const renderBench = () => {
+    bench.render(benchState());
+    const toggle = host.querySelector<HTMLButtonElement>('#showroom-setup-toggle');
+    if (toggle) {
+      const count = selectionLines
+        .filter((line) => {
+          const product = benchCatalogue.find((entry) => entry.publicId === line.publicId);
+          return product ? isBenchable(product) : false;
+        })
+        .reduce((n, line) => n + line.quantity, 0);
+      const badge = toggle.querySelector('.setup-toggle-count');
+      toggle.setAttribute('aria-expanded', bench.isOpen ? 'true' : 'false');
+      if (badge instanceof HTMLElement) {
+        badge.textContent = String(count);
+        badge.hidden = count === 0;
+      }
+    }
+  };
+
+  /**
+   * Re-check the pairings on the bench.
+   *
+   * Debounced, because a customer dragging a quantity stepper should not fire a
+   * request per click. A token guards against out-of-order responses: the last
+   * request to be *started* is the only one allowed to write its answer.
+   */
+  let pairingTimer = 0;
+  const refreshPairings = () => {
+    window.clearTimeout(pairingTimer);
+    const ids = benchState().lines.map((line) => line.publicId);
+    if (ids.length < 2) {
+      benchNotes = [];
+      benchNotesState = 'ready';
+      renderBench();
+      return;
+    }
+    benchNotesState = 'loading';
+    renderBench();
+    const token = (benchToken += 1);
+    pairingTimer = window.setTimeout(async () => {
+      const notes = await checkPairings(ids);
+      if (token !== benchToken) return;
+      benchNotes = notes;
+      benchNotesState = notes === null ? 'failed' : 'ready';
+      renderBench();
+    }, 220);
+  };
+
+  const bench = new SetupBench(host, {
+    add: (publicId) => {
+      const product = benchCatalogue.find((entry) => entry.publicId === publicId);
+      if (!product) return;
+      emitSelection({
+        type: 'add',
+        publicId,
+        name: product.name,
+        kind: kindFor(product.categoryId),
+        quantity: 1,
+      });
+    },
+    remove: (publicId) => emitSelection({ type: 'remove', publicId }),
+    setQuantity: (publicId, quantity) => emitSelection({ type: 'setQuantity', publicId, quantity }),
+    inspect: (publicId) => {
+      // Inspect from the bench means: take the customer to the product in the room.
+      // The bench stays open, so they can come straight back to what they were doing.
+      stage?.selectProduct(publicId);
+    },
+    addSetupToSelection: () => {
+      for (const line of benchState().lines) {
+        emitSelection({ type: 'add', publicId: line.publicId, name: line.name, quantity: line.quantity });
+      }
+      canvas.focus();
+    },
+    close: () => {
+      bench.setOpen(false);
+      renderBench();
+      stage?.reframeInspection(freeFrame());
+      canvas.focus();
+    },
+    openSelection: () => {
+      // The site's own panel. There is no second panel to open, and this is the only
+      // "review" path — the bench does not draw a summary of its own.
+      host.dispatchEvent(new CustomEvent('showroom:open-selection', { bubbles: true }));
+    },
+  });
+
+  /** The way in. Built here so the bench owns its own trigger. */
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.id = 'showroom-setup-toggle';
+  toggle.setAttribute('aria-expanded', 'false');
+  toggle.setAttribute('aria-controls', 'showroom-setup');
+  toggle.innerHTML = '<span aria-hidden="true">Build a setup</span><span class="setup-toggle-count" hidden></span>';
+  toggle.addEventListener('click', () => {
+    const next = !bench.isOpen;
+    // One station at a time. The services station already closes the bench when it
+    // opens; without the mirror of that rule, opening the bench over an open station
+    // leaves two panels on one edge, overlapping on a laptop and on top of each other
+    // entirely on a phone.
+    if (next && services.open) {
+      services.setOpen(false);
+      renderServices();
+    }
+    bench.setOpen(next);
+    renderBench();
+    if (next) {
+      void loadBenchCatalogue().then(() => {
+        refreshPairings();
+        bench.focusIfOutside();
+      });
+    }
+    stage?.reframeInspection(freeFrame());
+  });
+  host.appendChild(toggle);
+
+  /**
+   * Load the catalogue for the bench.
+   *
+   * The same two requests the inspection panel makes, through the same source, so
+   * the showroom still adds no new load to the site.
+   */
+  const loadBenchCatalogue = async (): Promise<void> => {
+    if (benchCatalogueLoaded) return;
+    await inspectionSource.load();
+    benchCatalogue = (inspectionSource.allProducts() ?? []).map((product) => ({
+      publicId: product.publicId,
+      name: product.name,
+      categoryId: product.categoryId,
+      price: product.price ?? null,
+      summary: product.summary ?? undefined,
+    }));
+    benchCatalogueLoaded = true;
+    renderBench();
+  };
+
+  /* ------------------------------------------------- services station */
+
+  /**
+   * The services department's information station.
+   *
+   * Built from the same `InspectionSource` the panel uses, so the six services it
+   * lists are the six the catalogue publishes — not a list written here. Keeping it
+   * on that source also means the showroom still makes exactly the two catalogue
+   * requests it always made, once.
+   */
+  const services = new ServicesStation(host, {
+    inspect: (publicId) => {
+      // The real panel, on the real record. The station does not re-describe a
+      // service; it opens the thing that already does.
+      stage?.selectProduct(publicId);
+    },
+    add: (publicId) => {
+      const data = inspectionSource.inspectionFor(publicId);
+      emitSelection({
+        type: 'add',
+        publicId,
+        name: data?.product.name ?? nameOf(publicId),
+        kind: 'service',
+        quantity: 1,
+      });
+      renderServices();
+    },
+    openSelection: () => {
+      host.dispatchEvent(new CustomEvent('showroom:open-selection', { bubbles: true }));
+    },
+    contact: () => {
+      // The division's own Contact page — the same one in the navigation. The
+      // showroom does not carry a support address of its own.
+      window.location.href = '/business/contact';
+    },
+    close: () => {
+      services.setOpen(false);
+      renderServices();
+      stage?.reframeInspection(freeFrame());
+      canvas.focus();
+    },
+  });
+
+  const servicesState = (): ServicesState => {
+    if (!servicesLoaded) {
+      return inspectionSource.offline ? { status: 'offline' } : { status: servicesLoading ? 'loading' : 'idle' };
+    }
+    if (inspectionSource.offline && servicesLoaded) return { status: 'offline' };
+    const records = inspectionSource.allProducts()
+      .filter((product) => product.categoryId === 'services');
+    const published = records
+      .map(toServiceSummary)
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+    const selected: Record<string, number> = {};
+    for (const line of selectionLines) selected[line.publicId] = line.quantity;
+    return {
+      status: 'ready',
+      services: published,
+      // The number the department is *meant* to hold, from the room's own placement
+      // table. If the catalogue publishes fewer, the station says "3 of 6" rather
+      // than quietly presenting three as the whole offer.
+      total: (ZONES.find((zone) => zone.department === 'services')?.placements ?? []).length,
+      selected,
+    };
+  };
+
+  const renderServices = () => {
+    const badge = servicesToggle.querySelector('.services-toggle-count');
+    if (badge instanceof HTMLElement) {
+      const chosen = selectionLines
+        .filter((line) => line.kind === 'service')
+        .reduce((n, line) => n + line.quantity, 0);
+      badge.textContent = String(chosen);
+      badge.hidden = chosen === 0;
+    }
+    servicesToggle.setAttribute('aria-expanded', services.open ? 'true' : 'false');
+    if (!services.open) return;
+    services.render(servicesState());
+  };
+
+  let servicesLoaded = false;
+  let servicesLoading = false;
+
+  /** Read the catalogue the first time the station is opened, then keep it. */
+  const loadServices = async (): Promise<void> => {
+    if (servicesLoaded || servicesLoading) return;
+    servicesLoading = true;
+    renderServices();
+    await inspectionSource.load();
+    servicesLoaded = true;
+    servicesLoading = false;
+    renderServices();
+  };
+
+  /** The way in. Its own trigger, beside the bench's, top-left under the frame. */
+  const servicesToggle = document.createElement('button');
+  servicesToggle.type = 'button';
+  servicesToggle.id = 'showroom-services-toggle';
+  servicesToggle.setAttribute('aria-expanded', 'false');
+  servicesToggle.setAttribute('aria-controls', 'showroom-services');
+  servicesToggle.innerHTML = '<span aria-hidden="true">Services</span><span class="services-toggle-count" hidden></span>';
+  servicesToggle.addEventListener('click', () => {
+    const next = !services.open;
+    // One station at a time: two non-modal panels beside a room is a desk, not a
+    // showroom, and on a phone they would overlap outright.
+    if (next && bench.isOpen) {
+      bench.setOpen(false);
+      renderBench();
+    }
+    services.setOpen(next);
+    renderServices();
+    if (next) {
+      void loadServices().then(() => services.focusIfOutside());
+    }
+    stage?.reframeInspection(freeFrame());
+  });
+  host.appendChild(servicesToggle);
+
+  /* ----------------------------------------------------------- inspection */
+
+  /**
+   * The catalogue source for the panel.
+   *
+   * Loaded lazily on the first inspection rather than at boot: a customer who
+   * walks around the room without selecting anything never pays for the two
+   * catalogue requests, and the room's own startup is unchanged.
+   */
+  const inspectionSource = new InspectionSource();
+  // The site mounts this chunk inside its shell, with the catalogue behind it. The
+  // standalone prototype page does not, and says so through the probe it is handed.
+  // The prototype page (`/showroom/`) has no catalogue behind it; the site's shell
+  // does. The suite's static server only ever serves the former, so that is detected
+  // by the absence of the shell rather than by a request that is certain to 404.
+  inspectionSource.catalogueAvailable = Boolean(host.closest('[data-testid="showroom-shell"]'));
+  const panelActions = {
+    close: () => { stage?.returnToRoom(); },
+    previous: () => { stage?.stepSelection(-1); },
+    next: () => { stage?.stepSelection(1); },
+    backToDepartment: () => { stage?.returnToRoom(); },
+    rotate: (yaw: number, pitch: number) => { stage?.rotateInspection(yaw, pitch); },
+    zoom: (delta: number) => { stage?.zoomInspection(delta); },
+    resetView: () => { stage?.resetInspection(); },
+    add: (quantity: number) => {
+      if (!currentSelection) return;
+      // Remember the quantity so the next render (or the next visit to this
+      // product in the department) opens on the same number.
+      quantities.set(currentSelection, quantity);
+      const data = inspectionSource.inspectionFor(currentSelection);
+      // `services` is the site's own rule for a service line (see
+      // `recommend.ts` and `BusinessSetupStudio`). The showroom reuses it rather
+      // than inventing a second taxonomy.
+      // The site's own mapping, character for character: `services` is a service
+      // line and `packages` is a proposed bundle (see `BusinessProductDetail`).
+      // Getting this wrong files a bundle as a product in the quotation.
+      const categoryId = data?.product.categoryId;
+      const kind = categoryId === 'services' ? 'service'
+        : categoryId === 'packages' ? 'package'
+          : 'product';
+      const name = data?.product.name ?? nameOf(currentSelection);
+      const detail = { publicId: currentSelection, name, kind, quantity } as const;
+      addListeners.forEach((listener) => listener(detail));
+      canvas.focus();
+      void revealAdded(detail);
+    },
+  };
+
+  const panel = new InspectionPanel(host, panelActions);
+  const addListeners = new Set<(detail: {
+    publicId: string; name: string; kind: 'product' | 'service' | 'package'; quantity: number;
+  }) => void>();
+  const inspectionListeners = new Set<(open: boolean) => void>();
+
+  let compatToken = 0;
+
+  /** Quantities chosen per product, so navigating the department keeps them. */
+  const quantities = new Map<string, number>();
+
+  const layoutFor = (): 'side' | 'sheet' =>
+    (window.matchMedia('(max-width: 860px)').matches ? 'sheet' : 'side');
+
+  /**
+   * How far to move the product across and up the frame, given where the panel is.
+   *
+   * A side card takes the right of the frame, so the product moves left: `shift`.
+   * A bottom sheet takes the bottom, so the product moves *up*: `lift`. The lift is
+   * computed from the sheet's real height over the canvas's, because the sheet is
+   * sized in `vh` and shrinks on short viewports — a fixed constant put the product
+   * behind the sheet on a 390 × 844 phone, where the sheet covers the bottom 40 % of
+   * the canvas and the product had been centred straight into it.
+   *
+   * The divisor of 2 is the half-frame: `lift` is expressed in units where 0.5 is
+   * half a frame of the free area.
+   */
+  /**
+   * The area of the canvas the product may use.
+   *
+   * Everything the interface puts over the canvas is measured here, so the
+   * composition answers to the real chrome rather than to a breakpoint constant:
+   * the card or the sheet, the chip row, and the category bar. The chip row is the
+   * awkward one — it is laid out by flexbox around the selected product's own chip,
+   * so it wraps to two or three rows on a phone and its height cannot be predicted
+   * from a media query. `getBoundingClientRect` knows.
+   */
+  const freeFrame = (
+    layout: 'side' | 'sheet' = layoutFor(),
+  ): { left: number; top: number; right: number; bottom: number } => {
+    const rect = canvas.getBoundingClientRect();
+    const inset = 12;
+    const free = {
+      left: rect.left + inset,
+      top: rect.top + inset,
+      right: rect.right - inset,
+      bottom: rect.bottom - inset,
+    };
+
+    const box = panel.bounds();
+    const measured = box.width > 0;
+
+    if (layout === 'sheet') {
+      /*
+       * The sheet floats above the canvas's bottom edge, so its *top* edge is what
+       * matters. Measured when it exists; otherwise estimated from the same numbers
+       * the stylesheet uses, because the camera is posed at the moment of selection —
+       * before the panel has been laid out — and a composition solved against a
+       * zero-height sheet put the product straight underneath it.
+       */
+      const top = measured
+        ? box.top
+        : rect.bottom - 96 - Math.min(window.innerHeight * 0.46, 340);
+      free.bottom = Math.min(free.bottom, top - 6);
+      const chips = host.querySelector<HTMLElement>('#showroom-product-list');
+      // `offsetParent` is null when CSS has hidden the row, and a hidden row occupies
+      // no space — counting it as free area would shrink the frame for nothing.
+      const chipsTop = chips && chips.offsetParent ? chips.getBoundingClientRect().top : 0;
+      if (chipsTop > rect.top && chipsTop < rect.bottom) free.bottom = Math.min(free.bottom, chipsTop - 4);
+    } else {
+      // A side card: it takes the right, from its real left edge when it has one.
+      const left = measured ? box.left : rect.right - 14 - Math.min(320, rect.width - 28);
+      free.right = Math.min(free.right, left - 14);
+    }
+    return free;
+  };
+
+  /**
+   * Re-render the panel for the current selection.
+   *
+   * Called on selection, on department change and on resize. All of its data comes
+   * from `inspectionSource`; nothing about the product is derived from the scene.
+   */
+  const renderPanel = async () => {
+    const id = currentSelection;
+    if (!id) {
+      delete host.dataset.inspecting;
+      panel.hide();
+      inspectionListeners.forEach((listener) => listener(false));
+      return;
+    }
+
+    panel.setLayout(layoutFor());
+    // On a phone the sheet covers the chip row, and the panel already carries
+    // Previous / Next / Back. Leaving the chips underneath it is chrome the customer
+    // can neither see nor reach, and it steals the height the product needs.
+    host.dataset.inspecting = layoutFor();
+
+    if (!inspectionSource.loaded) {
+      panel.render({
+        data: null, offline: false, loading: true, index: 0, total: 0,
+        quantity: 1, addedQuantity: 0, compatibility: [], compatibilityLoading: false,
+      });
+      await inspectionSource.load();
+      if (currentSelection !== id) return;
+    }
+
+    const data = inspectionSource.inspectionFor(id);
+    const neighbours = neighboursOf(id);
+    const index = Math.max(0, neighbours.indexOf(id));
+    // Restore whatever quantity the customer had already dialled in for this
+    // product; default to one.
+    panel.setQuantity(quantities.get(id) ?? 1);
+
+    panel.render({
+      data,
+      offline: inspectionSource.offline,
+      loading: false,
+      index,
+      total: neighbours.length,
+      quantity: quantities.get(id) ?? 1,
+      addedQuantity: addedCount(id),
+      compatibility: data?.compatibility ?? [],
+      compatibilityLoading: Boolean(data),
+    });
+    composeInspection(id);
+    inspectionListeners.forEach((listener) => listener(true));
+
+    // Verified pairings, asked of the server. `needs_verification` answers are
+    // filtered out by the source, so this list only ever contains real claims.
+    const token = (compatToken += 1);
+    if (data) {
+      const siblings = neighbours.filter((other) => other !== id).slice(0, 4);
+      const notes = await inspectionSource.compatibility(id, siblings);
+      if (token !== compatToken || currentSelection !== id) return;
+      panel.render({
+        data: { ...data, compatibility: notes },
+        offline: inspectionSource.offline,
+        loading: false,
+        index,
+        total: neighbours.length,
+        quantity: quantities.get(id) ?? 1,
+        addedQuantity: addedCount(id),
+        compatibility: notes,
+        compatibilityLoading: false,
+      });
+      panel.setQuantity(quantities.get(id) ?? 1);
+    }
+  };
+
+  /**
+   * How many of each product the site's selection already holds.
+   *
+   * The showroom never keeps its own copy. The page pushes this in whenever its
+   * selection changes, so the panel and the selection panel cannot disagree — and
+   * the showroom cannot drift into being a second cart.
+   */
+  let selectionUnits: Record<string, number> = {};
+
+  const addedCount = (publicId: string): number => selectionUnits[publicId] ?? 0;
+
+  /** Reflect an addition back into the panel's own line, without a navigation. */
+  /**
+   * Compose the current selection into the free frame, retrying until it lands.
+   *
+   * Two phases. The first solve runs immediately against an *estimated* panel box,
+   * because the camera is posed at the moment of selection — before the panel has
+   * been laid out — and a composition solved against a zero-height sheet put the
+   * product straight underneath it. The poll then corrects against the measured box
+   * and keeps correcting while the layout settles: on a phone the sheet's height and
+   * the canvas's box both change after the panel is populated. It stops the first
+   * time the product is genuinely inside the free frame.
+   */
+  const composeInspection = (publicId: string) => {
+    stage?.reframeInspection(freeFrame(layoutFor()));
+    let attempts = 0;
+    let settled = 0;
+    const timer = window.setInterval(() => {
+      attempts += 1;
+      if (currentSelection !== publicId || attempts > 30) {
+        window.clearInterval(timer);
+        return;
+      }
+      const free = freeFrame();
+      if (stage?.inspectionInsideFrame(free)) {
+        settled += 1;
+        if (settled >= 3) window.clearInterval(timer);
+        return;
+      }
+      settled = 0;
+      stage?.reframeInspection(free);
+    }, 150);
+  };
+
+  const revealAdded = async (detail: {
+    publicId: string; name: string; kind: 'product' | 'service' | 'package'; quantity: number;
+  }) => {
+    const current = addedCount(detail.publicId);
+    panel.confirmAdded(detail.name, detail.quantity, current + detail.quantity);
+    // The site persists asynchronously; re-render on the next tick so the inline
+    // "in your selection" line reflects what the page actually holds.
+    window.setTimeout(() => {
+      if (currentSelection === detail.publicId) void renderPanel();
+    }, 240);
+  };
+
   /* ------------------------------------------------------------- controls */
 
   const controls = host.querySelector<HTMLElement>('#showroom-controls');
+
+  /*
+   * Tell the stylesheet how tall the bottom strip really is.
+   *
+   * The sheets that dock above it (inspection, bench, services) were positioned with
+   * a hard-coded `bottom`, and every change to the strip — taller pills for touch, a
+   * wrapped category bar, a two-line chip list — silently broke the clearance and let
+   * a panel sit on the navigation. The height is knowable, so it is measured instead
+   * of guessed, and the CSS reads `--showroom-controls-h`. A ResizeObserver keeps it
+   * true through wrapping, font loading and rotation.
+   */
+  if (controls && typeof ResizeObserver !== 'undefined') {
+    const publishControlsHeight = () => {
+      host.style.setProperty('--showroom-controls-h', `${Math.ceil(controls.getBoundingClientRect().height)}px`);
+    };
+    new ResizeObserver(publishControlsHeight).observe(controls);
+    publishControlsHeight();
+    window.addEventListener('resize', publishControlsHeight, { passive: true });
+  }
 
   // Category bar: click a department. This is the primary navigation and it is a
   // real set of buttons, so it works with a keyboard and a screen reader.
@@ -304,16 +977,56 @@ const boot = (): ShowroomHost | null => {
   let lastY = 0;
   let moved = 0;
 
+  /**
+   * Live pointers, by id.
+   *
+   * Two of them is a pinch. The showroom supported a one-finger drag from the
+   * start (it is a pointer event, so touch was always covered), but zoom on a
+   * phone had no gesture at all — a pinching customer closed the panel by
+   * accident, because the browser's own pinch zoom took the gesture. Tracking
+   * pointers lets the second finger become a zoom and stops the pinch from being
+   * read as a drag that ends in a stray selection.
+   */
+  const pointers = new Map<number, { x: number; y: number }>();
+  let pinchDistance = 0;
+
   const onPointerDown = (event: PointerEvent) => {
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      pinchDistance = Math.hypot(a.x - b.x, a.y - b.y);
+      // A pinch is never a click, whatever it is preceded by.
+      moved = Infinity;
+    }
     dragging = true;
-    moved = 0;
+    moved = pointers.size === 2 ? Infinity : 0;
     lastX = event.clientX;
     lastY = event.clientY;
-    canvas.setPointerCapture(event.pointerId);
+    // Capture keeps a fast drag tracked outside the canvas. It throws when the
+    // pointer is already gone — a real race on touch (a second finger lifting during
+    // the first), and always the case for synthesised events. Losing capture is not
+    // worth losing the gesture over.
+    try { canvas.setPointerCapture(event.pointerId); } catch { /* not capturable */ }
   };
 
   const onPointerMove = (event: PointerEvent) => {
-    if (!dragging || !stage) return;
+    if (!stage) return;
+    if (pointers.has(event.pointerId)) pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      const distance = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinchDistance > 0) {
+        // Fingers apart zooms in, which is the direction every map and photo viewer
+        // on the platform uses — so a growing distance must be a *positive* zoom.
+        stage.dolly((distance - pinchDistance) * 0.0022);
+      }
+      pinchDistance = distance;
+      dragging = false;
+      return;
+    }
+
+    if (!dragging) return;
     const dx = event.clientX - lastX;
     const dy = event.clientY - lastY;
     lastX = event.clientX;
@@ -323,7 +1036,12 @@ const boot = (): ShowroomHost | null => {
   };
 
   const onPointerUp = (event: PointerEvent) => {
-    if (!dragging) return;
+    pointers.delete(event.pointerId);
+    if (pointers.size < 2) pinchDistance = 0;
+    if (!dragging) {
+      try { canvas.releasePointerCapture(event.pointerId); } catch { /* released */ }
+      return;
+    }
     dragging = false;
     try { canvas.releasePointerCapture(event.pointerId); } catch { /* released */ }
     // A drag must never select: 6 px separates a shaky click from a pan.
@@ -338,7 +1056,12 @@ const boot = (): ShowroomHost | null => {
   const onWheel = (event: WheelEvent) => {
     if (!stage) return;
     event.preventDefault();
-    stage.dolly(event.deltaY * 0.0008);
+    // The rig routes this to the inspection zoom while a product is selected, and to
+    // the room dolly otherwise. The two want opposite signs: scrolling *down* walks
+    // the camera into the room, but on a product it must back away — which is what
+    // every photo viewer on the platform does. Measured, not assumed: the first
+    // version magnified on a downward scroll and shrank on an upward one.
+    stage.dolly((currentSelection ? -event.deltaY : event.deltaY) * 0.0008);
   };
 
   canvas.addEventListener('pointerdown', onPointerDown);
@@ -353,12 +1076,36 @@ const boot = (): ShowroomHost | null => {
   // without a pointer and without seeing the room.
   const onKeyDown = (event: KeyboardEvent) => {
     if (!stage) return;
+    // While the panel is open, a key pressed inside it belongs to its own controls:
+    // arrow keys must not orbit the room while the customer is on the quantity
+    // stepper, and typing in a field must never move the camera.
+    const inPanel = event.target instanceof Element && event.target.closest('#showroom-inspection');
+    if (inPanel) return;
+
+    // Arrow keys are already the camera's, so paging a department is bound to the
+    // Page keys — the same keys a customer would use to page a deck or a document.
+    // Shift is not needed, and Escape closes, which is the convention the whole
+    // site uses.
+    if (currentSelection && (event.key === 'PageUp' || event.key === 'PageDown')) {
+      event.preventDefault();
+      stage.stepSelection(event.key === 'PageUp' ? -1 : 1);
+      return;
+    }
+
     switch (event.key) {
       case 'ArrowLeft': stage.orbit(-0.08, 0); event.preventDefault(); break;
       case 'ArrowRight': stage.orbit(0.08, 0); event.preventDefault(); break;
       case 'ArrowUp': stage.orbit(0, -0.04); event.preventDefault(); break;
       case 'ArrowDown': stage.orbit(0, 0.04); event.preventDefault(); break;
-      case 'Escape': stage.returnToRoom(); break;
+      case 'Escape': if (currentSelection) stage.returnToRoom(); else stage.goToOverview(); break;
+      case 'Enter': {
+        // Open the first product of the department from the canvas, so the room is
+        // usable without hunting for a chip.
+        if (currentSelection) break;
+        const first = ZONES.find((z) => z.department === currentDepartment)?.placements[0];
+        if (first) { stage.selectProduct(first.publicId); event.preventDefault(); }
+        break;
+      }
       case '+': case '=': stage.dolly(0.1); event.preventDefault(); break;
       case '-': case '_': stage.dolly(-0.1); event.preventDefault(); break;
       case '[': stage.goToDepartment(previousDepartment(currentDepartment)); break;
@@ -370,18 +1117,92 @@ const boot = (): ShowroomHost | null => {
 
   // The overview button in the bar is the overview department, so the separate
   // reset control from the prototype is no longer needed.
+  // Re-compose on resize: the panel moves from a right-hand card to a bottom
+  // sheet, so the free area of the frame changes with it.
+  let lastLayout = layoutFor();
+  const onResize = () => {
+    const next = layoutFor();
+    if (next !== lastLayout) {
+      lastLayout = next;
+      if (currentSelection) void renderPanel();
+      return;
+    }
+    // Same layout, new size: the free area changed, so the composition must too.
+    if (currentSelection) stage?.reframeInspection(freeFrame());
+  };
+  window.addEventListener('resize', onResize);
+
   syncBar('overview');
   buildChips('overview');
 
   return {
     select: (publicId: string | null) => stage?.selectProduct(publicId),
     goTo: (department: DepartmentId) => stage?.goToDepartment(department),
+    /** The page pushes its current selection in; the panel reads it, never owns it. */
+    setSelectionLines: (lines) => {
+      /*
+       * Replace the view wholesale rather than diffing.
+       *
+       * The page is the owner; this is a projection of its state. Diffing would mean
+       * keeping a second notion of what the list "should" be, which is exactly the
+       * drift this design exists to avoid.
+       */
+      const changed = JSON.stringify(lines) !== JSON.stringify(selectionLines);
+      selectionLines = lines.map((line) => ({ ...line }));
+      const next = benchState();
+      const ids = next.lines.map((line) => line.publicId).join(',');
+      if (changed && ids !== lastPairingIds) {
+        lastPairingIds = ids;
+        refreshPairings();
+      }
+      renderBench();
+      renderServices();
+    },
+    onSelectionCommand: (listener) => {
+      selectionCommandListeners.add(listener);
+      return () => selectionCommandListeners.delete(listener);
+    },
+    openSelectionPanel: () => host.dispatchEvent(new CustomEvent('showroom:open-selection', { bubbles: true })),
+    setSelectionUnits: (units: Record<string, number>) => {
+      const changed = JSON.stringify(units) !== JSON.stringify(selectionUnits);
+      selectionUnits = { ...units };
+      if (changed && currentSelection) void renderPanel();
+    },
+    onAddToSelection: (listener) => {
+      addListeners.add(listener);
+      return () => addListeners.delete(listener);
+    },
+    onInspectionChange: (listener) => {
+      inspectionListeners.add(listener);
+      return () => inspectionListeners.delete(listener);
+    },
     probe: {
       framing: (department: DepartmentId) => stage?.framing(department) ?? null,
       cameraPose: () => stage?.cameraPose() ?? null,
       support: (department: DepartmentId) => stage?.support(department) ?? null,
+      subjectBounds: () => stage?.subjectBounds() ?? {
+        publicId: null, screen: null, coverage: 0, heightFraction: 0,
+        clearOfPanel: true, canvas: { width: 0, height: 0 },
+      },
+      freeFrame: () => {
+        const f = freeFrame();
+        const c = canvas.getBoundingClientRect();
+        return {
+          left: Math.round(f.left - c.left), top: Math.round(f.top - c.top),
+          right: Math.round(f.right - c.left), bottom: Math.round(f.bottom - c.top),
+        };
+      },
+      forceReframe: () => stage?.reframeInspection(freeFrame()) ?? false,
+      inspectionState: () => stage?.inspectionState() ?? {
+        active: false, moved: false, moving: false, shift: 0, lift: 0, zoom: 1, aspect: 0, frame: 0,
+      },
       department: () => currentDepartment,
       selection: () => currentSelection,
+      bench: () => ({
+        open: bench.isOpen,
+        lines: benchState().lines.map((line) => line.publicId),
+        notes: benchNotes,
+      }),
     },
     dispose: () => {
       canvas.removeEventListener('pointerdown', onPointerDown);
@@ -393,6 +1214,11 @@ const boot = (): ShowroomHost | null => {
       bar?.removeEventListener('click', onBarClick);
       productList?.removeEventListener('click', onChipClick);
       backButton?.removeEventListener('click', onBack);
+      window.removeEventListener('resize', onResize);
+      window.clearTimeout(pairingTimer);
+      panel.dispose();
+      bench.dispose();
+      toggle.remove();
       stage?.dispose();
       stage = null;
       styles.release();

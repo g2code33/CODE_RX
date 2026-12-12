@@ -190,6 +190,12 @@ export const ROUTE_CAPABILITIES = {
   // editor can write a description without being able to quote a figure to the world.
   'POST /api/business/admin/catalogue/products/:publicId/price': 'business.catalogue.publish',
   'GET /api/business/admin/catalogue/products/:publicId/price-history': 'business.catalogue.view',
+  // Restores a *seeded* product to the published state the seed wrote, so a test that
+  // exercises the publication gate can leave the catalogue as it found it. Same
+  // authority as publishing, because it is the one route that can put a product on the
+  // public site without passing the gate — it refuses anything that was not seeded
+  // published, and refuses any target other than that state.
+  'POST /api/business/admin/catalogue/fixtures/:publicId/restore': 'business.catalogue.publish',
 
   'GET /api/business/admin/catalogue/categories': 'business.catalogue.view',
   'PUT /api/business/admin/catalogue/categories/:id': 'business.catalogue.edit',

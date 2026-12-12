@@ -19,6 +19,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, Box, Loader2 } from 'lucide-react';
+import { useSelection } from '../../lib/business/useSelection';
 
 /** The chunk the showroom's separate Vite build emits. */
 const SHOWROOM_URL = '/showroom/showroom.js';
@@ -27,8 +28,32 @@ type Phase = 'checking' | 'fallback' | 'starting' | 'ready' | 'failed';
 
 interface ShowroomApi {
   dispose(): void;
-  select(index: number): void;
+  select(publicId: string | null): void;
+  goTo(department: string): void;
+  /** The page pushes its selection in; the showroom never keeps its own copy. */
+  setSelectionUnits?: (units: Record<string, number>) => void;
+  onAddToSelection?: (listener: (detail: {
+    publicId: string; name: string; kind: 'product' | 'service' | 'package'; quantity: number;
+  }) => void) => () => void;
+  onInspectionChange?: (listener: (open: boolean) => void) => () => void;
+  /** The same selection as lines, for the setup bench. Still one object. */
+  setSelectionLines?: (lines: Array<{
+    publicId: string; name: string; kind: 'product' | 'service' | 'package'; quantity: number;
+  }>) => void;
+  /** Bench mutations, performed here through `selection.ts`. */
+  onSelectionCommand?: (listener: (command: SelectionCommand) => void) => () => void;
+  /** Open the site's own selection panel — never a second one. */
+  openSelectionPanel?: () => void;
 }
+
+/** A change the bench asks the site to make to its one selection. */
+type SelectionCommand = {
+  type: 'add' | 'remove' | 'setQuantity';
+  publicId: string;
+  name?: string;
+  kind?: 'product' | 'service' | 'package';
+  quantity?: number;
+};
 
 interface HostElement extends HTMLElement {
   __showroom?: ShowroomApi;
@@ -68,6 +93,16 @@ const REFUSAL_COPY: Record<string, string> = {
 };
 
 export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) => {
+  /*
+   * Frame statistics are for the suites, not the customer.
+   *
+   * Read once from the address bar: `?metrics=1` shows the engine's live readout, in
+   * the standalone prototype page and here. A customer never sees it, and the suites
+   * still can.
+   */
+  const showMetrics = typeof window !== 'undefined'
+    && new URLSearchParams(window.location.search).get('metrics') === '1';
+  const selection = useSelection();
   const [phase, setPhase] = useState<Phase>('checking');
   const [reason, setReason] = useState<string>('engine-failed');
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -75,6 +110,56 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
   /** Guards against a second import resolving after unmount, which would mount
    *  a stage the user has already left — and leak its loop. */
   const aliveRef = useRef(true);
+
+  /**
+   * The selection's `add` and current units, held in refs.
+   *
+   * The engine registers its listener once, when the chunk resolves. Passing the
+   * live `add` directly would freeze the first render's closure — and every add
+   * after the first would be a no-op against a stale state. Refs keep the listener
+   * stable and the data current.
+   */
+  const addRef = useRef(selection.add);
+  addRef.current = selection.add;
+  const setQtyRef = useRef(selection.setQty);
+  setQtyRef.current = selection.setQty;
+  const removeRef = useRef(selection.remove);
+  removeRef.current = selection.remove;
+  const openPanelRef = useRef(selection.openPanel);
+  openPanelRef.current = selection.openPanel;
+
+  /**
+   * What the showroom is told about the selection: `publicId -> units`.
+   *
+   * The showroom does not own a selection and must never become a second cart, so
+   * the page pushes this in and the panel reads it. Derived from the one model in
+   * `selection.ts`.
+   */
+  const units = selection.state.lines.reduce<Record<string, number>>((acc, line) => {
+    acc[line.publicId] = line.quantity;
+    return acc;
+  }, {});
+  const unitsRef = useRef(units);
+  unitsRef.current = units;
+
+  /**
+   * The selection as lines, for the bench.
+   *
+   * Derived from the same `state.lines` the panel reads. It is passed through as-is
+   * rather than recomputed into a new shape, so there is one description of a line in
+   * the whole division.
+   */
+  const lines = selection.state.lines.map((line) => ({
+    publicId: line.publicId,
+    name: line.name,
+    kind: line.kind,
+    quantity: line.quantity,
+  }));
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
+  const linesKey = JSON.stringify(lines);
+  /** Serialised so the effect below only fires on a real change, not on new identity. */
+  const unitsKey = JSON.stringify(units);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -107,6 +192,52 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
           return;
         }
         apiRef.current = api;
+        // The engine asks the page to perform the addition; the page owns the
+        // selection, so there is exactly one cart and one storage key.
+        api.onAddToSelection?.((detail) => {
+          addRef.current({
+            publicId: detail.publicId,
+            kind: detail.kind,
+            name: detail.name,
+            quantity: detail.quantity,
+          });
+        });
+        api.setSelectionUnits?.(unitsRef.current);
+        api.setSelectionLines?.(linesRef.current);
+        // "Review your selection" on the bench opens the division's one panel. The
+        // showroom does not render a selection list of its own, so there is nothing
+        // that could disagree with the panel the rest of the site uses.
+        host.addEventListener('showroom:open-selection', onOpenSelection);
+        openPanelRef.current = selection.openPanel;
+        // Every bench mutation is performed here, through the same functions the
+        // catalogue and the Studio call. The showroom never touches storage and never
+        // keeps its own copy, so a product added in the room and one added on the
+        // catalogue page are the same line by construction.
+        // Two channels, because they mean different things and neither duplicates
+        // the other:
+        //   · `onAddToSelection` — a single product the customer inspected and added,
+        //     which the showroom then reveals in place;
+        //   · `onSelectionCommand` — an explicit add/remove/setQuantity from the setup
+        //     bench, which the page executes verbatim.
+        // Both end in `selection.ts`, so the merge rules apply to either path.
+        api.onSelectionCommand?.((command: SelectionCommand) => {
+          if (command.type === 'remove') {
+            removeRef.current(command.publicId);
+            return;
+          }
+          if (command.type === 'setQuantity') {
+            if (typeof command.quantity === 'number') {
+              setQtyRef.current(command.publicId, command.quantity);
+            }
+            return;
+          }
+          addRef.current({
+            publicId: command.publicId,
+            kind: command.kind ?? 'product',
+            name: command.name ?? command.publicId,
+            quantity: command.quantity ?? 1,
+          });
+        });
         // The engine may already have refused *during* its own boot — it runs
         // synchronously on import, so its `showroom:refused` event fires before
         // this promise resolves. Setting 'ready' unconditionally here overrode
@@ -133,6 +264,18 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
     };
   }, []);
 
+  /**
+   * The bench asks for the selection panel; the shell owns it.
+   *
+   * Stable across renders so the effect below can add and remove the same identity.
+   * The showroom never touches React state directly — it emits an event, and the
+   * shell does what the rest of the division does when a customer reviews a
+   * selection.
+   */
+  const onOpenSelection = useCallback(() => {
+    openPanelRef.current();
+  }, []);
+
   // The engine reports refusal and failure by event, because those happen after
   // this component's own check and are the engine's to describe.
   useEffect(() => {
@@ -150,11 +293,25 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
     };
     host.addEventListener('showroom:refused', onRefused);
     host.addEventListener('showroom:failed', onFailed);
+    host.addEventListener('showroom:open-selection', onOpenSelection);
     return () => {
+      host.removeEventListener('showroom:open-selection', onOpenSelection);
       host.removeEventListener('showroom:refused', onRefused);
       host.removeEventListener('showroom:failed', onFailed);
     };
-  }, [phase]);
+  }, [phase, onOpenSelection]);
+
+  /**
+   * Push every selection change into the showroom.
+   *
+   * This is what makes "2 in your selection" true inside the panel, including for
+   * lines added on the catalogue page before the showroom was opened. It is a
+   * push, not a poll: the showroom has no way to read storage and no reason to.
+   */
+  useEffect(() => {
+    apiRef.current?.setSelectionUnits?.(unitsRef.current);
+    apiRef.current?.setSelectionLines?.(linesRef.current);
+  }, [unitsKey, linesKey]);
 
   const exit = useCallback(() => {
     apiRef.current?.dispose();
@@ -202,11 +359,17 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
           Catalogue
         </button>
-        <p className="text-xs font-medium text-slate-500">3D showroom — prototype</p>
+        {/* No "prototype" label. This is the division's own showroom, presented to a
+            customer; a build label in the header is a note to ourselves. */}
+        <p className="text-xs font-medium text-slate-500">Walk around, then ask for a written quotation.</p>
       </div>
 
       {/* The engine's mount point. Its height is fixed here rather than by the
-          engine, so the page does not reflow when the canvas arrives. */}
+          engine, so the page does not reflow when the canvas arrives — and it is a
+          custom property, not a literal, so a short viewport can size the room to
+          the screen instead of to 78% of it. On a landscape phone the literal put the
+          category bar below the fold; the `max-height` rule in `index.css` brings the
+          whole surface onto one screen. */}
       <div
         className="relative mx-auto max-w-5xl px-4 sm:px-6"
         style={{ paddingBottom: '0.75rem' }}
@@ -216,7 +379,13 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
           ref={mountRef}
           data-state={busy ? 'starting' : 'ready'}
           className="relative overflow-hidden rounded-2xl border border-slate-200 bg-[#f2f0ec] shadow-sm"
-          style={{ height: 'min(78vh, 700px)' }}
+          /*
+           * The height comes from `--showroom-h`, which defaults where the variable is
+           * defined (src/index.css). It cannot be set here: an inline height beats any
+           * stylesheet rule, so a media query could never shrink the room on a short
+           * screen — measured at 780×390, the bar stayed 44 px below the fold.
+           */
+          style={{ height: 'var(--showroom-h)' }}
         >
           <canvas
             id="showroom-canvas"
@@ -283,7 +452,21 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
               />
             </div>
 
-            <p id="showroom-metrics" aria-hidden="true" className="absolute bottom-3 left-3 rounded bg-white/70 px-1.5 py-1 font-mono text-[10.5px] text-slate-500" />
+            {/*
+              Frame statistics for the suites, not for the customer.
+
+              This used to sit in the corner of the room showing frame rate, draw calls
+              and the resident model count to anyone browsing. That is instrumentation,
+              and a business owner looking at a showroom should not be shown "0.8 fps ·
+              248 calls". It is kept in the DOM — the visual and performance suites
+              read it — but it is not rendered unless `?metrics=1` asks for it.
+            */}
+            <p
+              id="showroom-metrics"
+              aria-hidden="true"
+              hidden={!showMetrics}
+              className="absolute bottom-3 left-3 rounded bg-white/70 px-1.5 py-1 font-mono text-[10.5px] text-slate-500"
+            />
           </div>
         </div>
       </div>

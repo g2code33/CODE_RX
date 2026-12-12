@@ -38,6 +38,7 @@ const {
   emptySelection, parseSelection, addLine, setQuantity, removeLine,
   setLineNote, setLineChoice, setNote, setStudioBusinessType, setStudioRequirement,
   clearSelection, totalUnits, isEmpty, mergeSelections, toStorableSelection,
+  kindForCategory,
 } = mod;
 
 let passed = 0;
@@ -451,6 +452,19 @@ section('16. Merge is deterministic');
 }
 
 // ---------------------------------------------------------------------------
+section('16b. One line kind per category, everywhere');
+
+// This existed as three inline ternaries and two of them dropped packages, so a
+// package added from the Setup Studio was stored as a product. One helper, one
+// answer, tested directly.
+check('a services category is a service', kindForCategory('services') === 'service');
+check('a packages category is a package', kindForCategory('packages') === 'package');
+check('equipment is a product', kindForCategory('pos') === 'product');
+check('computer equipment is a product', kindForCategory('computers') === 'product');
+check('an unknown category falls back to product, not to nothing',
+  kindForCategory('something-new') === 'product');
+check('a missing category does not throw', kindForCategory(undefined) === 'product');
+
 section('17. No financial vocabulary anywhere in the model');
 // ---------------------------------------------------------------------------
 {

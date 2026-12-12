@@ -26,6 +26,14 @@ export interface CataloguePrices {
   currency: string;
   /** True while the catalogue is still loading, so a subtotal can say so. */
   loading: boolean;
+  /**
+   * True when the catalogue could not be read at all.
+   *
+   * Distinct from "nothing has a price": one is a fact about the catalogue, the
+   * other is a fact about this browser's connection. A caller that renders the
+   * second when the first is true is stating something it cannot know.
+   */
+  unavailable: boolean;
 }
 
 /** The same formatting rule the server uses, so a total cannot read two ways. */
@@ -43,6 +51,7 @@ const formatGhs = (minorUnits: number, currency = 'GHS'): string => {
 export const useCataloguePrices = (): CataloguePrices => {
   const [products, setProducts] = useState<PublicProduct[]>([]);
   const [loading, setLoading] = useState(true);
+  const [unavailable, setUnavailable] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -50,6 +59,7 @@ export const useCataloguePrices = (): CataloguePrices => {
       const result = await businessApi.products();
       if (cancelled) return;
       if (result.ok) setProducts(result.data);
+      else setUnavailable(true);
       setLoading(false);
     })();
     return () => { cancelled = true; };
@@ -67,6 +77,7 @@ export const useCataloguePrices = (): CataloguePrices => {
       format: (minorUnits: number) => formatGhs(minorUnits, 'GHS'),
       currency: 'GHS',
       loading,
+      unavailable,
     };
-  }, [products, loading]);
+  }, [products, loading, unavailable]);
 };

@@ -191,8 +191,18 @@ export const SelectionProvider = ({
     };
   }, [saver]);
 
-  /** Every mutation goes through here: update state, then schedule the save. */
+  /**
+   * Every mutation goes through here: update state, then schedule the save.
+   *
+   * The ref is written *here*, synchronously, not only on the next render. Every
+   * mutation computes from `stateRef.current`, and React batches renders — so two
+   * adds in the same tick both read the same pre-render ref and the second one
+   * silently overwrote the first. Adding a whole setup (one add per line) lost all
+   * but the last item because of it. Writing the ref as part of the update makes
+   * each mutation see the previous one, with or without a render in between.
+   */
   const update = useCallback((next: SelectionState) => {
+    stateRef.current = next;
     setState(next);
     saver.schedule(next);
   }, [saver]);

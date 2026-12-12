@@ -96,6 +96,89 @@ export interface SavedSelection {
   updatedAt: string | null;
 }
 
+/* ------------------------------------------------------------------------- */
+/* The quotation journey                                                      */
+/*                                                                            */
+/* These are the shapes of the routes that already existed (`/api/business/   */
+/* requests`, `/lookup`, `/verify`, `/track`, `/respond`). Nothing here adds  */
+/* a second quotation system: the customer's form posts to the same endpoint  */
+/* the division has always used, and tracking reads the same verified-session */
+/* route.                                                                     */
+/* ------------------------------------------------------------------------- */
+
+/** A line as the request endpoint accepts it. Prices are never sent. */
+export interface QuotationLineInput {
+  publicId: string;
+  quantity: number;
+  choices?: Record<string, string | string[]>;
+  note?: string;
+}
+
+export interface QuotationSubmission {
+  businessName: string;
+  contactPerson: string;
+  whatsapp: string;
+  telephone: string;
+  email?: string;
+  businessType?: string | null;
+  /** The configuration the customer entered, carried through as context. */
+  note?: string;
+  lines: QuotationLineInput[];
+  studioRequirements?: Record<string, string>;
+  consent: boolean;
+  /** The honeypot. A person leaves it empty; the server answers a bot neutrally. */
+  website?: string;
+  /** Stable per attempt, so a retry after a timeout cannot create two enquiries. */
+  idempotencyKey: string;
+}
+
+export interface QuotationReceipt {
+  reference: string;
+  publicId: string;
+  status: string;
+  statusLabel: string;
+  submittedAt: string;
+  duplicate?: boolean;
+  tracking: { hint: string; channels: string[] };
+}
+
+/** A field-keyed refusal, so the form can put each message beside its input. */
+export interface QuotationRefusal {
+  error: string;
+  fields?: Record<string, string>;
+  retryAfterSeconds?: number;
+}
+
+export interface LookupResult {
+  message: string;
+  channel: string | null;
+  hint: string | null;
+  delivered?: boolean;
+  deliveryNote?: string | null;
+  support?: string | null;
+  expiresInSeconds?: number;
+}
+
+export interface TrackedRequest {
+  reference: string;
+  status: string;
+  statusLabel: string;
+  statusDescription: string;
+  submittedAt: string;
+  updatedAt: string;
+  businessType: string | null;
+  itemSummary: string;
+  contact: { whatsapp: string; email: string | null };
+  lines: Array<{ name: string; quantity: number; priceStatus: string; note: string | null }>;
+  quotation: {
+    reference: string; version: number; status: string; currency: string;
+    totalMinor: number; subtotalMinor: number; validUntil: string | null;
+    issuedAt: string | null; answerable: boolean;
+  } | null;
+  history: Array<{ status: string; label: string; at: string }>;
+  sessionExpiresAt: string;
+}
+
 export type Result<T> =
   | { ok: true; data: T }
   | { ok: false; error: string; status?: number };
@@ -198,6 +281,83 @@ export const businessApi = {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${getToken() || ''}` },
   }),
+
+  // --- the quotation journey (guest-capable throughout) ------------------
+  //
+  // Kept apart from the `cached()` calls above on purpose: none of these may be
+  // cached. A submission must reach the server every time (a cached "success"
+  // would be a receipt for a request that does not exist), and a tracking view
+  // is the customer's live status.
+
+  /**
+   * Submit the selection as a quotation request.
+   *
+   * Unlike the other calls here this one needs the *server's* field-keyed
+   * refusals, not a single sentence: a customer who mistyped a phone number
+   * should see the message beside the phone field. So it resolves the raw body
+   * and returns the refusal shape instead of flattening it.
+   */
+  submitQuotation: async (submission: QuotationSubmission): Promise<
+    { ok: true; data: QuotationReceipt } | ({ ok: false } & QuotationRefusal)
+  > => {
+    try {
+      const response = await fetch(`${API_BASE}/api/business/requests`, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify(submission),
+      });
+      const text = await response.text();
+      let json: any = null;
+      try { json = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
+
+      if (response.ok && json?.success) return { ok: true, data: json.data as QuotationReceipt };
+
+      return {
+        ok: false,
+        error: typeof json?.error === 'string' && json.error
+          ? json.error
+          : `We could not send that request (${response.status}). Please try again, or call us on 053 734 5524.`,
+        fields: json?.fields && typeof json.fields === 'object' ? json.fields : undefined,
+        retryAfterSeconds: typeof json?.retryAfterSeconds === 'number' ? json.retryAfterSeconds : undefined,
+      };
+    } catch {
+      return {
+        ok: false,
+        error: 'We could not reach CodeRx. Check your connection and try again — your selection is still saved in this browser.',
+      };
+    }
+  },
+
+  /** Ask for a one-time code. The answer is the same whether or not the reference exists. */
+  lookupRequest: (reference: string) =>
+    request<LookupResult>('/api/business/requests/lookup', {
+      method: 'POST',
+      body: JSON.stringify({ reference }),
+    }),
+
+  /** Exchange the code for a short-lived tracking token. */
+  verifyRequest: (reference: string, code: string) =>
+    request<{ token: string; expiresAt: string }>('/api/business/requests/verify', {
+      method: 'POST',
+      body: JSON.stringify({ reference, code }),
+    }),
+
+  /**
+   * The verified view. The token, not the reference, is the credential — it is
+   * passed as a header so it never lands in a URL, a history entry or a log.
+   */
+  trackRequest: (token: string) =>
+    request<TrackedRequest>('/api/business/requests/track', {
+      headers: { Accept: 'application/json', 'x-tracking-token': token },
+    }),
+
+  /** Accept or decline a quotation. Creates no order, no payment and no revenue. */
+  respondToQuotation: (token: string, decision: 'accept' | 'decline', reason?: string) =>
+    request<{ status: string; statusLabel?: string; message?: string }>('/api/business/requests/respond', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-tracking-token': token },
+      body: JSON.stringify({ decision, reason }),
+    }),
 
   /** Drop everything cached. Used when a page needs a fresh view. */
   clearCache: () => { cache.clear(); },

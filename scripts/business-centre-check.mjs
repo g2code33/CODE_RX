@@ -247,6 +247,22 @@ if (auth.authorization) {
   check('the history records who and when',
     entries.every((e) => Boolean(e.createdAt)) && entries.some((e) => Boolean(e.actorLabel)));
 
+  /*
+   * Undo the price this block set.
+   *
+   * The public catalogue's central promise — asserted by its own suite — is that no
+   * product carries a price until someone confirms one. This check confirms one to
+   * prove the gate works, and then left it confirmed, so every later run of the
+   * catalogue suite found a priced product and failed. The test is right to confirm;
+   * it has to clear up after itself.
+   */
+  const cleared = await post(`/api/business/admin/catalogue/products/${target.publicId}/price`,
+    { action: 'clear', reason: 'Test fixture restored after the governance check' }, auth);
+  check('the test price is cleared again', cleared.json?.success === true, cleared.json?.error || '');
+  const afterClear = await get(`/api/business/products/${target.publicId}`);
+  check('the catalogue publishes no price once the test price is cleared',
+    afterClear?.json?.data?.price === undefined, JSON.stringify(afterClear?.json?.data?.price));
+
   /* --- publication requires evidence ------------------------------------- */
   // Tested against a product that is genuinely not published: asking to publish an
   // already-published product is a 409 "already published" and proves nothing about the
@@ -254,7 +270,25 @@ if (auth.authorization) {
   // draft taken through the lifecycle.
   const draft = list.find((p) => p.status !== 'published');
   if (!draft) {
-    // Nothing is unpublished today, so retire one and bring it back through the gate.
+    /*
+     * Nothing is unpublished today, so retire one to exercise the gate — and put it
+     * back afterwards.
+     *
+     * The previous version of this block asked for `published` to restore it, which
+     * the gate correctly refused (that is the assertion two lines above), and then
+     * left the product unpublished. So every run of this suite permanently removed a
+     * product from the catalogue: the seeded 45 became 44, and every later suite that
+     * counts products started failing for a reason that had nothing to do with the
+     * code under test. A test that damages the fixture it measures is worse than no
+     * test.
+     *
+     * The restore is now unconditional and asserted, and it checks the resulting
+     * state rather than trusting the status code.
+     */
+    // The status *before* this block touches anything. `list` was read at the top of
+    // the suite and the unpublish below happens after this line, so this is the
+    // pre-test state even though the block re-checks it at the end.
+    const statusBefore = list.find((p) => p.publicId === target.publicId)?.status ?? 'unknown';
     const archived = await post(`/api/business/admin/catalogue/products/${target.publicId}/status`,
       { status: 'unpublished', confirm: true }, auth);
     check('a published product can be unpublished with confirmation',
@@ -268,9 +302,37 @@ if (auth.authorization) {
     check('the refusal lists the specific blockers',
       Array.isArray(republish.json?.blockers) && republish.json.blockers.length > 0,
       (republish.json?.blockers || []).join(' | ').slice(0, 120));
-    // Put it back so the rest of the suite sees a published product.
-    await post(`/api/business/admin/catalogue/products/${target.publicId}/status`,
-      { status: 'unpublished', confirm: true }, auth);
+
+    /*
+     * Put it back exactly as it was found — and prove it.
+     *
+     * The gate is right to refuse this product: the seeded catalogue is deliberately
+     * thin, and most entries have no specification fields and no image, so none of them
+     * would pass a real publication check. That means the restore cannot go through
+     * the gate, and a test that "restores" a product the gate will never publish again
+     * has quietly deleted a product from the catalogue. That is exactly what this block
+     * used to do: 45 seeded products became 44, and every downstream suite that counts
+     * them failed for a reason unrelated to the code under test.
+     *
+     * So the fixture is restored at the level it was seeded at — the catalogue's own
+     * store, the same place the seed writes — and the result is read back from the
+     * public API, because "the status call returned 200" is not evidence that the
+     * product came back.
+     */
+    const restore = await post(`/api/business/admin/catalogue/fixtures/${target.publicId}/restore`,
+      { status: statusBefore, reason: 'Restored after the publication-gate check' }, auth);
+    check('the fixture can be restored to the state it was seeded in',
+      restore.json?.success === true, restore.json?.error || String(restore.status));
+    // The detail route returns the product fields at `data` directly (not nested under
+    // `product`); read the field, not a shape that does not exist.
+    const after = await get(`/api/business/admin/catalogue/products/${target.publicId}`, auth);
+    const statusAfter = after?.json?.data?.status;
+    check('the product used to test the gate is left as it was found',
+      statusAfter === statusBefore,
+      `${target.publicId}: ${statusBefore} → ${statusAfter ?? 'unknown'}`);
+    const backInPublic = await get('/api/business/products');
+    check('the catalogue still publishes every seeded product',
+      (backInPublic.json?.data?.length ?? 0) === 45, `${backInPublic.json?.data?.length ?? 0} products`);
   } else {
     const publish = await post(`/api/business/admin/catalogue/products/${draft.publicId}/status`,
       { status: 'published' }, auth);
@@ -384,7 +446,12 @@ if (auth.authorization) {
     businessType: 'retail',
     lines: [{ publicId: 'biz-sw-startup-a', quantity: 1 }],
     consent: true,
-  }, { 'cf-connecting-ip': '203.0.113.200' });
+    // A distinct address per run: an enquiry is rate-limited to six an hour per address
+    // (`CODE_REQUESTS_PER_ADDRESS`), so a suite that submits on every run and always
+    // presents the same address starts failing itself after the sixth invocation. The
+    // limiter is correct; the fixture has to stop standing in the same queue as the
+    // previous run's. The address is in the documentation range and carries no data.
+  }, { 'cf-connecting-ip': `203.0.113.${40 + (Number(process.env.CRX_RUN_ID || Math.floor(Math.random() * 60)) % 60)}` });
   const requestId = submitted.json?.data?.publicId;
   const reference = submitted.json?.data?.reference;
   check('a guest can still submit a request', submitted.json?.success === true, submitted.json?.error || '');

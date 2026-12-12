@@ -281,6 +281,19 @@ export const setStudioRequirement = (
 export const clearSelection = (now: Date = new Date()): SelectionState => emptySelection(now);
 
 /** Total units, which is what a summary counts ("7 items, 9 units"). */
+/**
+ * The line kind for a catalogue category.
+ *
+ * One answer, in the model, so every place that adds a product files it the same
+ * way. It existed three times as an inline ternary and two of the three quietly
+ * dropped packages — a package added from the Setup Studio was stored as a
+ * `product`, which changes how the selection is described and quoted.
+ */
+export const kindForCategory = (categoryId: string | null | undefined): SelectionKind =>
+  categoryId === 'services' ? 'service'
+    : categoryId === 'packages' ? 'package'
+      : 'product';
+
 export const totalUnits = (state: SelectionState): number =>
   state.lines.reduce((sum, line) => sum + line.quantity, 0);
 

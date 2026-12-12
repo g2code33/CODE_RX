@@ -84,6 +84,9 @@ const watch = async (page) => {
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e.message || e).slice(0, 260)));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`.slice(0, 260)); });
+  // Which URL 404s matters: a bare "Failed to load resource" hides whether the
+  // showroom asked for a missing asset or the browser asked for a favicon.
+  page.on('response', (r) => { if (r.status() === 404) errors.push(`404: ${r.url()}`); });
   return errors;
 };
 

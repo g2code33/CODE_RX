@@ -40,6 +40,18 @@ export const ORBIT_LIMITS = {
   azimuth: 0.42,
   polar: { min: -0.12, max: 0.3 },
   dolly: { min: -0.7, max: 0.5 },
+  /**
+   * Inspection rotation.
+   *
+   * 60° each way is enough to see the side and back of a counter device without
+   * presenting a silhouette the customer cannot interpret. Pitch is tighter still:
+   * looking at the underside of a till teaches nothing and puts the camera under
+   * the counter.
+   */
+  inspectYaw: 1.05,
+  inspectPitch: { min: -0.28, max: 0.34 },
+  /** Fraction of the view distance. Never more than 40 % closer: that clips. */
+  inspectZoom: { min: -0.4, max: 0.22 },
 } as const;
 
 export class CameraRig {
@@ -103,6 +115,10 @@ export class CameraRig {
    * makes some customers unwell.
    */
   travelTo(pose: Pose, travelMs = 1100): void {
+    // Any travel that is not `travelToInspection` leaves inspection mode: the
+    // customer is going back to a room viewpoint, so the room's own orbit rules
+    // must come back with it.
+    this.clearInspection();
     const ms = this.reducedMotion ? 0 : travelMs;
     // Orbit offsets belong to the viewpoint being left.
     this.azimuth = 0;
@@ -143,6 +159,12 @@ export class CameraRig {
   /** Small orbit around the current viewpoint, from a normalised drag. */
   orbit(azimuthDelta: number, polarDelta: number): void {
     if (this.path) return;
+    // While inspecting, a drag turns the *product*, not the room. Same gesture,
+    // and the customer never has to learn a second one.
+    if (this.inspectBase) {
+      this.rotateInspection(azimuthDelta * 1.6, polarDelta * 0.9);
+      return;
+    }
     this.azimuth = THREE.MathUtils.clamp(
       this.azimuth + azimuthDelta, -ORBIT_LIMITS.azimuth, ORBIT_LIMITS.azimuth,
     );
@@ -154,6 +176,10 @@ export class CameraRig {
 
   dollyBy(delta: number): void {
     if (this.path) return;
+    if (this.inspectBase) {
+      this.zoomInspection(delta * 0.8);
+      return;
+    }
     this.dolly = THREE.MathUtils.clamp(
       this.dolly + delta, ORBIT_LIMITS.dolly.min, ORBIT_LIMITS.dolly.max,
     );
@@ -183,6 +209,155 @@ export class CameraRig {
         target.z + Math.cos(pitch) * distance,
       ),
     };
+  }
+
+  /**
+   * Frame a product for *inspection*, given the space the chrome leaves.
+   *
+   * Two compositions in one: the product is placed in the viewport's free area
+   * rather than at its centre, so the information panel never covers it, and the
+   * camera keeps enough of the room in frame for the customer to know they are
+   * still standing in the showroom.
+   *
+   * `side` is the axis the camera looks along — products on a back wall are viewed
+   * from +Z, products on a side wall from +X. `shift` is a fraction of the frame
+   * the subject is displaced by: positive pushes the product left (leaving the
+   * right for the panel). It is applied by rotating the camera slightly off the
+   * product, not by moving the product, so the composition stays a real camera.
+   */
+  static inspectionComposition(options: {
+    anchor: THREE.Vector3;
+    distance: number;
+    pitchDeg?: number;
+    /** Unit vector, horizontal, pointing from the product toward the viewer. */
+    side: THREE.Vector3;
+    /** 0..0.4 of the half-frame. Positive puts the product left of centre. */
+    shift?: number;
+    /**
+     * Vertical composition, same units as `shift`. Positive raises the subject in
+     * the frame by aiming below it — which is how a product is kept clear of the
+     * chip row and the category bar along the bottom of the viewport.
+     */
+    lift?: number;
+    /** Height of the floor, to stop the camera drifting below eye level. */
+    minEyeY?: number;
+  }): Pose {
+    const {
+      anchor, distance, pitchDeg = 9, side, shift = 0, lift = 0, minEyeY = 1.12,
+    } = options;
+    const pitch = THREE.MathUtils.degToRad(pitchDeg);
+    const target = anchor.clone();
+    const position = new THREE.Vector3(
+      anchor.x + side.x * Math.cos(pitch) * distance,
+      Math.max(anchor.y + Math.sin(pitch) * distance, minEyeY),
+      anchor.z + side.z * Math.cos(pitch) * distance,
+    );
+
+    // Displace the subject across the frame by aiming to one side of it.
+    //
+    // The camera's right vector for a view direction of `-side` is
+    // `up × (-side)`, i.e. `(side.z, 0, -side.x)`. Getting this backwards — which
+    // the first version did — pushed the product *toward* the panel instead of away
+    // from it, and the panel then covered the thing it was describing.
+    if (shift !== 0) {
+      const right = new THREE.Vector3(side.z, 0, -side.x).normalize();
+      target.addScaledVector(right, shift * distance);
+    }
+    // Aiming below the subject raises it in the frame. The camera height is fixed
+    // by the pitch, so this moves the aim rather than the eye — the view stays the
+    // same distance from the product.
+    target.y -= lift * distance;
+    return { target, position };
+  }
+
+  /**
+   * Turn the camera around the subject without moving it.
+   *
+   * Inspection rotation is deliberately *not* the orbit used in the room: the room
+   * orbit shifts the camera sideways within a small range, while inspection turns
+   * the view of the object through a full axis. Both are clamped; neither allows
+   * uncontrolled movement. Bounds are set by the caller so a flat wall-mounted
+   * object is not turned past its own silhouette.
+   */
+  rotateInspection(yawDelta: number, pitchDelta: number): void {
+    this.inspectYaw = THREE.MathUtils.clamp(
+      this.inspectYaw + yawDelta, -ORBIT_LIMITS.inspectYaw, ORBIT_LIMITS.inspectYaw,
+    );
+    this.inspectPitch = THREE.MathUtils.clamp(
+      this.inspectPitch + pitchDelta, ORBIT_LIMITS.inspectPitch.min, ORBIT_LIMITS.inspectPitch.max,
+    );
+    this.applyInspection();
+  }
+
+  /** Zoom the inspection view by moving along the view axis. Clamped, always. */
+  zoomInspection(delta: number): void {
+    this.inspectZoom = THREE.MathUtils.clamp(
+      this.inspectZoom + delta, ORBIT_LIMITS.inspectZoom.min, ORBIT_LIMITS.inspectZoom.max,
+    );
+    this.applyInspection();
+  }
+
+  /** Reset rotation and zoom to the composed view, keeping the customer in place. */
+  resetInspection(): void {
+    this.inspectYaw = 0;
+    this.inspectPitch = 0;
+    this.inspectZoom = 0;
+    this.applyInspection();
+  }
+
+  /** True when the inspection view has been turned or zoomed from its composition. */
+  get inspectionMoved(): boolean {
+    return this.inspectYaw !== 0 || this.inspectPitch !== 0 || this.inspectZoom !== 0;
+  }
+
+  private applyInspection(): void {
+    if (!this.inspectBase) return;
+    const { position, target } = this.inspectBase;
+    // Spherical offset around the target: yaw about the vertical axis through the
+    // subject, pitch about its horizontal axis, zoom along the radius.
+    const radius = position.distanceTo(target) * (1 - this.inspectZoom);
+    const current = position.clone().sub(target).normalize();
+    const up = new THREE.Vector3(0, 1, 0);
+    const right = new THREE.Vector3().crossVectors(current, up).normalize();
+    const pitchAxis = right.lengthSq() > 0.0001 ? right : new THREE.Vector3(1, 0, 0);
+
+    const direction = current.clone()
+      .applyAxisAngle(up, this.inspectYaw)
+      .applyAxisAngle(pitchAxis, this.inspectPitch)
+      .normalize();
+
+    this.camera.position.copy(target).addScaledVector(direction, Math.max(radius, 0.25));
+    this.camera.lookAt(target);
+  }
+
+  /** Hold the composed inspection pose so rotation and zoom have a stable base. */
+  private inspectBase: Pose | null = null;
+
+  private inspectYaw = 0;
+
+  private inspectPitch = 0;
+
+  private inspectZoom = 0;
+
+  /**
+   * Travel to an inspection composition.
+   *
+   * The composition is remembered as the base that rotation and zoom work from, so
+   * turning the product and then letting go does not drift the view.
+   */
+  travelToInspection(pose: Pose, travelMs = 700): void {
+    // `travelTo` clears inspection state, so the composition has to be set up
+    // *after* it, not before.
+    this.travelTo(pose, travelMs);
+    this.inspectBase = { position: pose.position.clone(), target: pose.target.clone() };
+  }
+
+  /** Leave inspection: the base is dropped so room orbit resumes normally. */
+  clearInspection(): void {
+    this.inspectBase = null;
+    this.inspectYaw = 0;
+    this.inspectPitch = 0;
+    this.inspectZoom = 0;
   }
 
   private lookTarget(anchor: Pose): THREE.Vector3 {

@@ -581,8 +581,20 @@ for (const dom of opened) {
     check('and the page is still the leadership page, not the console', stillOnSite, page.body().slice(0, 220));
     check('Admin Core did not take over the screen', !/PHANTOM CONTROL|Admin Core/i.test(page.body()),
       page.body().slice(0, 220));
+    /*
+     * Signing in re-renders the page, and the seat grid is fetched by a component that
+     * mounts again — so for a moment there is a header, a signed-in state and no seats
+     * yet. Reading the link count immediately after the dialog closes measured that
+     * moment and reported "0 links" while the page was in fact showing six.
+     *
+     * This waits for the grid the way the earlier (signed-out) check does, then
+     * counts. A page that genuinely lost its seats still fails, on the timeout.
+     */
+    const seatCount = () => page.window.document.querySelectorAll('a[href^="#founders/"]').length;
+    const seatsShown = await page.waitForCondition(() => seatCount() === 6, 20_000);
     const seats = page.window.document.querySelectorAll('a[href^="#founders/"]');
-    check('the six seats are there, signed in', seats.length === 6, `${seats.length} links`);
+    check('the six seats are there, signed in', seatsShown && seats.length === 6,
+      `${seats.length} links`);
 
     // The report "admin login not showing": the console must be reachable
     // WITHOUT signing out. It used to be reachable only by signing out.

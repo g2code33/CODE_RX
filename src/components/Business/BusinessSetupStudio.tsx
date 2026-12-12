@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { businessApi, type CompatibilityAnswer, type PublicProduct } from '../../lib/business/api';
 import { businessPath } from '../../lib/business/routes';
+import { kindForCategory } from '../../lib/business/selection';
 import { useSelection } from '../../lib/business/useSelection';
 import {
   RECOMMENDATION_DISCLAIMER,
@@ -349,7 +350,7 @@ export const BusinessSetupStudio = () => {
                                     chosen={chosenIds.has(entry.product.publicId)}
                                     onAdd={() => add({
                                       publicId: entry.product.publicId,
-                                      kind: entry.product.categoryId === 'services' ? 'service' : 'product',
+                                      kind: kindForCategory(entry.product.categoryId),
                                       name: entry.product.name,
                                     })}
                                     price={prices.forProduct(entry.product.publicId)}
@@ -380,7 +381,7 @@ export const BusinessSetupStudio = () => {
                                   chosen={chosenIds.has(product.publicId)}
                                   onAdd={() => add({
                                     publicId: product.publicId,
-                                    kind: 'package',
+                                    kind: kindForCategory(product.categoryId),
                                     name: product.name,
                                   })}
                                   price={prices.forProduct(product.publicId)}

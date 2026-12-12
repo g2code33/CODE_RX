@@ -169,6 +169,18 @@ export const PLACEMENT_INDEX = new Map<string, Placement>(
 /** Total placed records, asserted by the test suite against the catalogue's 44. */
 export const PLACED_COUNT = ZONES.reduce((total, zone) => total + zone.placements.length, 0);
 
+/**
+ * The other products in a record's own department, in display order.
+ *
+ * Neighbouring products are *departmental* neighbours, not category neighbours:
+ * the brief asks that "neighbouring products should be visually related to the
+ * active department", and the department is what the customer is standing in.
+ */
+export const neighboursOf = (publicId: string): string[] => {
+  const zone = ZONES.find((entry) => entry.placements.some((p) => p.publicId === publicId));
+  return zone ? zone.placements.map((p) => p.publicId) : [];
+};
+
 /** The zone a record belongs to, for "take me to that product". */
 export const zoneOf = (publicId: string): Exclude<DepartmentId, 'overview'> | null => {
   const zone = ZONES.find((entry) => entry.placements.some((p) => p.publicId === publicId));
