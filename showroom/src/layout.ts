@@ -170,7 +170,7 @@ export const OVERVIEW: Department = {
   // Eye 2.2 m, aimed at 0.85 m four metres back: a slightly steeper downward
   // pitch than the earlier 1.05 m target, which put the ceiling in the top 40 % of
   // the frame and left the hall reading as empty space above the displays.
-  view: { eye: [0, 2.2, 6.1], target: [0, 0.85, -3.4] },
+  view: { eye: [0, 2.30, 1.55], target: [0, 0.80, -3.30] },
   fixture: 'counter',
 };
 

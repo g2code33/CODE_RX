@@ -4268,12 +4268,55 @@ h3.vault-rich-text {
   left: 0.9rem;
   right: 0.9rem;
   bottom: 0.8rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.7rem;
   padding: 0.55rem 0.7rem;
   border-radius: 0.7rem;
   background: rgba(4, 7, 4, 0.72);
   border: 1px solid rgba(202, 255, 133, 0.16);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
+}
+
+/*
+ * The way into the showroom, from the hero's own panel.
+ *
+ * A lime pill on the dark plate: the plate is the one dark surface in the division,
+ * and this is the only thing on it a customer is meant to press. It is an <a>, not a
+ * button, so it opens in a new tab and reads as a link.
+ */
+.biz-ecosystem-enter {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex: 0 0 auto;
+  padding: 0.34rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid rgba(202, 255, 133, 0.4);
+  background: rgba(202, 255, 133, 0.12);
+  color: var(--biz-stage-ink-lime);
+  font-size: 0.7rem;
+  font-weight: 700;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.biz-ecosystem-enter:hover {
+  background: rgba(202, 255, 133, 0.22);
+  border-color: rgba(202, 255, 133, 0.7);
+}
+
+.biz-ecosystem-enter:focus-visible {
+  outline: 2px solid var(--biz-stage-ink-lime);
+  outline-offset: 2px;
+}
+
+/* On a narrow plate the caption stacks rather than squeezing the pill to nothing. */
+@media (max-width: 420px) {
+  .biz-ecosystem-caption { flex-direction: column; align-items: flex-start; gap: 0.45rem; }
 }
 
 .biz-ecosystem-caption-title {

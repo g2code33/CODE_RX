@@ -36,6 +36,7 @@ import { useCallback, useState } from 'react';
 import { motion, useScroll, useTransform } from 'framer-motion';
 import type { MotionValue, PanInfo } from 'framer-motion';
 import {
+  ArrowRight,
   Cpu,
   HardDrive,
   Laptop,
@@ -51,6 +52,7 @@ import {
   X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { businessPath } from '../../lib/business/routes';
 import {
   BUSINESS_ECOSYSTEM,
   ECOSYSTEM_ASSET_COUNT,
@@ -247,12 +249,23 @@ export const BusinessEcosystem = () => {
         </div>
 
         <div className="biz-ecosystem-caption">
-          <p className="biz-ecosystem-caption-title">A complete business setup</p>
-          <p className="biz-ecosystem-caption-body">
-            {ECOSYSTEM_ASSET_COUNT === 0
-              ? 'Twelve drawn objects, not photographs — product photography is pending approval.'
-              : `${ECOSYSTEM_TOTAL} objects in the setup.`}
-          </p>
+          <div className="min-w-0">
+            <p className="biz-ecosystem-caption-title">A complete business setup</p>
+            <p className="biz-ecosystem-caption-body">
+              {ECOSYSTEM_ASSET_COUNT === 0
+                ? 'Twelve drawn objects, not photographs — product photography is pending approval.'
+                : `${ECOSYSTEM_TOTAL} objects in the setup.`}
+            </p>
+          </div>
+          {/* The door into the room.
+              This panel is a diagram; it is not the showroom. Given how much the
+              platform's launch material talks about walking the showroom, a customer
+              arriving here had no way to reach it — so the panel now says, in its own
+              footer, what it is not, and offers the way in. */}
+          <a className="biz-ecosystem-enter" href={businessPath('showroom')}>
+            Walk through it
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </a>
         </div>
       </div>
 

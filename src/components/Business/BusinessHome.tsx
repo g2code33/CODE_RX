@@ -84,14 +84,22 @@ export const BusinessHome = () => (
               the commercial division of {BUSINESS_PARENT}, we quote every setup
               in writing before anything is agreed.
             </p>
-            {/* The two routes the phase names: into the offer, and into the
-                studio. Both are enquiry paths — nothing here buys anything. */}
+            {/* The routes into the offer: the departments, the 3D room, and the
+                studio. All are enquiry paths — nothing here buys anything.
+
+                The showroom is *first*, because it is the thing the division is
+                selling by showing. It was previously absent from this hero and from
+                the navigation entirely, which left the whole room reachable only from
+                one quiet button on the quotation page. */}
             <div className="mt-7 flex flex-col gap-3 sm:flex-row sm:items-center">
-              <BizLinkButton to={businessPath('solutions')} variant="primary">
-                Explore solutions
+              <BizLinkButton to={businessPath('showroom')} variant="primary">
+                Enter the showroom
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </BizLinkButton>
-              <BizLinkButton to={businessPath('setup')} variant="secondary">
+              <BizLinkButton to={businessPath('solutions')} variant="secondary">
+                Explore solutions
+              </BizLinkButton>
+              <BizLinkButton to={businessPath('setup')} variant="quiet" inline>
                 Build your setup
               </BizLinkButton>
             </div>

@@ -217,9 +217,54 @@ export class Stage {
       if (child instanceof THREE.Mesh) this.islandDisposables.push(child.geometry);
     });
 
-    // One welcome plinth on the island, so the centre of the room is not empty.
+    /*
+     * The island is a *display counter*, so it is dressed like one.
+     *
+     * It used to carry a single small service terminal in the middle of a 4.4 × 1.6 m
+     * top — measured in the establishing shot, that read as a large blank slab with a
+     * speck on it, and it dominated the bottom third of the frame. A display counter
+     * holds a spread of product at different heights, which is what gives it a
+     * silhouette and a reason to be in the middle of the room.
+     *
+     * Everything here comes from the existing model builders, at catalogue-scale
+     * dimensions. Nothing new is invented and nothing is added to the selection: the
+     * island is set dressing, and `catalogueId` stays null so it can never be picked.
+     */
     const welcome = new THREE.Group();
-    welcome.add(getModel('serviceStation', this.palette));
+
+    /** One item on the counter, with a slight rotation so the row is not a grid. */
+    const dress = (
+      model: Parameters<typeof getModel>[0],
+      x: number,
+      z: number,
+      yaw: number,
+      scale = 1,
+    ): void => {
+      const item = getModel(model, this.palette);
+      item.position.set(x, 0, z);
+      item.rotation.y = yaw;
+      if (scale !== 1) item.scale.setScalar(scale);
+      item.userData.catalogueId = null;
+      welcome.add(item);
+    };
+
+    // The centrepiece: the till the whole counter is arranged around, angled toward
+    // the entrance.
+    dress('posTerminal', 0, 0.1, Math.PI - 0.18);
+    // A worked example either side: the devices a till is connected to.
+    dress('receiptPrinter', -0.78, -0.22, Math.PI + 0.3);
+    dress('cashDrawer', 0.92, 0.24, Math.PI - 0.06);
+    dress('customerDisplay', 1.5, -0.2, Math.PI - 0.5);
+    dress('barcodeScanner', -0.34, 0.34, Math.PI + 0.12);
+    dress('handPos', -1.45, 0.16, Math.PI + 0.42);
+    // A second rank further back, so the counter has depth rather than one row.
+    dress('laptop', -1.1, -0.42, Math.PI + 0.1);
+    dress('tablet', 0.55, -0.44, Math.PI - 0.24);
+    dress('desktopComputer', 1.85, 0.3, Math.PI + 0.7);
+    // The information terminal, kept: it is what tells a visitor what they are
+    // looking at, and it is the tallest thing on the counter.
+    dress('serviceStation', -2.0, -0.1, Math.PI - 0.1);
+
     // On the island's top surface (0.9 m), not floating at the old doubled height.
     welcome.position.set(ISLAND.center[0], 0.9, ISLAND.center[1]);
     welcome.userData.catalogueId = null;

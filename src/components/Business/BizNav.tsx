@@ -31,14 +31,14 @@ import { BUSINESS_NAME, BUSINESS_PARENT } from '../../data/business';
  * The division's own navigation — one list, so the rail, the mobile sheet and the
  * footer cannot disagree.
  *
- * Phase 12 added Build Your Setup and Contact: the brief asks a customer to be able
- * to move between the overview, the departments, setup configuration, the
- * selection, the quotation and support without losing their place, and the two
- * missing entries meant "build a setup" and "talk to a person" were only reachable
- * from the footer.
+ * The showroom is in this list for a reason worth stating plainly: it was not, and
+ * so the whole 3D room was reachable only from one quiet button on the quotation
+ * page. Everything about it was built and tested and none of that mattered, because
+ * a customer landing on /business had no way in. A feature with no door is not a
+ * feature. A suite asserts this list now, so it cannot happen again.
  */
 const NAV_PAGES = BUSINESS_PAGES.filter((page) =>
-  (['home', 'businesses', 'solutions', 'products', 'setup', 'services', 'quotations', 'contact'] as BusinessPageId[])
+  (['home', 'businesses', 'solutions', 'products', 'showroom', 'setup', 'services', 'quotations', 'contact'] as BusinessPageId[])
     .includes(page.id));
 
 /** The pages that appear in the footer's own column. */
