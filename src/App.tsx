@@ -716,6 +716,22 @@ function App() {
       return true;
     }
 
+    // An administrator who signs in from the bare root asked for the console.
+    // There is no page in the address for them to be sent back to, and the
+    // Console door they just used is the one control that should be rewarded
+    // with the console rather than with the home page. Before this branch
+    // existed the console was still reachable — the header keeps its door — but
+    // the sign-in itself appeared to do nothing except change the button to
+    // "Sign out". `return false` hands control to the caller, whose next step
+    // for an administrator is `openConsole('controller')`.
+    //
+    // Only the bare root qualifies: `#home` and every other public hash are
+    // deliberate destinations and must keep winning (a link someone sent must
+    // not turn into the console).
+    if (!hash || hash === '#') {
+      if (isAdminUser(authenticatedUser)) return false;
+    }
+
     // A public page — including `#leadership` and a seat's own `#founders/…`
     // page — is the destination, whoever just signed in.
     if (!hash || hash === '#' || isPublicSiteHash(hash)) {
