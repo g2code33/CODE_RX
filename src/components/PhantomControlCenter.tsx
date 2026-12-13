@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, Archive, ArrowLeft, Bell, Briefcase, Check, ClipboardCheck, Crown, Edit3, Globe, Globe2, GraduationCap, Home, Image, KeyRound, Lock, Menu, MessageCircle, PanelLeftClose, Phone, Plus, Recycle, RefreshCw, ScrollText, Settings2, Share2, ShieldCheck, Smile, Store, Trash2, Trophy, UserCog, UserPlus, Users, X } from 'lucide-react';
+import { Activity, Archive, ArrowLeft, Bell, Briefcase, Check, ClipboardCheck, Crown, Edit3, Globe, Globe2, GraduationCap, Home, Image, KeyRound, Lock, Menu, MessageCircle, Phone, Plus, Recycle, RefreshCw, ScrollText, Settings2, Share2, ShieldCheck, Smile, Store, Trash2, Trophy, UserCog, UserPlus, Users, X } from 'lucide-react';
 import { db } from '../lib/cloudflare';
 import { appDialog, useModalBehaviour } from './AppDialog';
 import { RecentItems } from './RecentItems';
@@ -152,8 +152,12 @@ export const PhantomControlCenter = ({
   };
 
   return <div className="min-h-screen bg-[#f7faf8]">
-    <header className="sticky top-0 z-40 border-b border-emerald-100 bg-white/95 px-4 py-3 backdrop-blur sm:px-7">
-      <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-3">
+    {/* A 56px control strip, not a masthead. The workspace needs the height for
+        the section, not for its own furniture; each control is a single row of
+        icon-plus-label, and the labels drop away before the bar is allowed to
+        wrap. */}
+    <header className="sticky top-0 z-40 h-14 border-b border-emerald-100 bg-white/95 px-3 backdrop-blur sm:px-5">
+      <div className="mx-auto flex h-14 max-w-[1600px] items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           {/* The section list is a drawer only below `lg`. On a desktop it is a
               column that is always there, so the control that opens it is
@@ -161,43 +165,38 @@ export const PhantomControlCenter = ({
               which is why the founder workspace looked like a hamburger with a
               page behind it. The drawer control now sits with the other
               controls on the right, and only on a phone. */}
+          {/* ONE control, at every width. It used to be two: a phone drawer
+              toggle on the left and a desktop "fold" square on the right. The
+              founder asked for the sidebar to be hideable so the screen can be
+              used whole, and two controls that do the same thing is how a bar
+              ends up with nothing but buttons in it. */}
           <button
             onClick={() => setNavigationOpen((current) => !current)}
-            className="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-emerald-800 hover:bg-emerald-100 lg:hidden"
-            aria-label={navigationOpen ? 'Hide PHANTOM navigation' : 'Show PHANTOM navigation'}
+            className="inline-flex h-9 w-9 shrink-0 place-items-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 transition hover:bg-emerald-100"
+            aria-label={navigationOpen ? 'Hide the section list' : 'Show the section list'}
             aria-expanded={navigationOpen}
+            title={navigationOpen ? 'Hide the section list' : 'Show the section list'}
             data-testid="phantom-nav-toggle"
-          ><Menu className="h-5 w-5" /></button>
-          {onBack && <button onClick={onBack} aria-label="Back" className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-black text-slate-600 hover:bg-slate-50"><ArrowLeft className="h-4 w-4" aria-hidden="true" /><span className="hidden sm:inline">Back</span></button>}
+          ><Menu className="h-4 w-4" aria-hidden="true" /></button>
+          {onBack && <button onClick={onBack} aria-label="Back" className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-xs font-black text-slate-600 hover:bg-slate-50"><ArrowLeft className="h-4 w-4" aria-hidden="true" /><span className="hidden xl:inline">Back</span></button>}
           {(onHome || onBack) && <button onClick={onHome || onBack} aria-label="Admin home" className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs font-black text-emerald-800 hover:bg-emerald-100" title="Admin home"><Home className="h-4 w-4" aria-hidden="true" /><span className="hidden md:inline">Home</span></button>}
           {/* The console covers the website, including to the people who run
               it. This is the way back to reading it: the leadership seats, the
               About page, any section a link points at. */}
           {onViewSite && (
-            <button onClick={() => onViewSite('home')} className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-black text-slate-600 hover:bg-slate-50" title="View the public website" data-testid="phantom-view-site">
-              <Globe className="h-4 w-4" /><span className="hidden md:inline">View site</span>
+            <button onClick={() => onViewSite('home')} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-xs font-black text-slate-600 hover:bg-slate-50" title="View the public website" data-testid="phantom-view-site">
+              <Globe className="h-4 w-4" aria-hidden="true" /><span className="hidden 2xl:inline">View site</span>
             </button>
           )}
-          <img src="/CODE%20RX11.png" alt="Code Rx Society" className="h-10 w-10 shrink-0 object-contain" loading="lazy" decoding="async" />
-          <div className="min-w-0"><p className="truncate text-sm font-black tracking-wide text-slate-900">PHANTOM CONTROL</p><p className="truncate text-[9px] font-black uppercase tracking-[0.16em] text-emerald-700">Wide founder workspace</p></div>
+          <img src="/CODE%20RX11.png" alt="Code Rx Society" className="h-8 w-8 shrink-0 object-contain" loading="lazy" decoding="async" />
+          <div className="min-w-0">
+            <p className="truncate text-[13px] font-black leading-tight tracking-wide text-slate-900">PHANTOM CONTROL</p>
+            <p className="truncate text-[9px] font-black uppercase leading-tight tracking-[0.14em] text-emerald-700">{TABS.find(([id]) => id === tab)?.[1] || 'Overview'}</p>
+          </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          {onOpenCommunity && <button onClick={onOpenCommunity} className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs font-black text-emerald-800 hover:bg-emerald-100" title="Open Code Rx Community"><MessageCircle className="h-4 w-4" /><span className="hidden sm:inline">Community</span></button>}
-          <button onClick={() => void refresh()} disabled={refreshing} className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-white px-3 py-2.5 text-xs font-black uppercase tracking-wider text-emerald-800 hover:bg-emerald-50 disabled:opacity-60"><RefreshCw className="h-4 w-4" /><span className="hidden sm:inline">{refreshing ? 'Refreshing…' : 'Refresh'}</span></button>
-          {/* Desktop: one compact control that folds the column away when a
-              section needs the whole width. Deliberately a square icon button
-              with a real label for assistive tech, sitting with the other
-              controls instead of being bolted to the far left of the bar. */}
-          <button
-            onClick={() => setNavigationOpen((current) => !current)}
-            className="hidden h-10 w-10 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white text-slate-500 transition hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-700 lg:grid"
-            aria-label={navigationOpen ? 'Hide the section list' : 'Show the section list'}
-            aria-expanded={navigationOpen}
-            title={navigationOpen ? 'Hide the section list' : 'Show the section list'}
-            data-testid="phantom-nav-collapse"
-          >
-            <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
-          </button>
+          {onOpenCommunity && <button onClick={onOpenCommunity} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2 text-xs font-black text-emerald-800 hover:bg-emerald-100" title="Open Code Rx Community"><MessageCircle className="h-4 w-4" aria-hidden="true" /><span className="hidden lg:inline">Community</span></button>}
+          <button onClick={() => void refresh()} disabled={refreshing} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-2 text-xs font-black uppercase tracking-wider text-emerald-800 hover:bg-emerald-50 disabled:opacity-60" title="Reload this section from the server"><RefreshCw className="h-4 w-4" aria-hidden="true" /><span className="hidden lg:inline">{refreshing ? 'Refreshing…' : 'Refresh'}</span></button>
         </div>
       </div>
     </header><div className="mx-auto w-full max-w-[1600px] px-3 py-4 sm:px-6 lg:px-8">
@@ -220,7 +219,7 @@ export const PhantomControlCenter = ({
         displayed; its geometry comes from the grid either way. Folded means
         folded at every width, so the body gets the full page and the control in
         the header is the way back. */}
-    <div className={`lg:grid lg:items-start lg:gap-6 ${navigationOpen ? 'lg:grid-cols-[250px_minmax(0,1fr)]' : 'lg:grid-cols-[minmax(0,1fr)]'}`}>
+    <div className={`lg:grid lg:items-start lg:gap-4 ${navigationOpen ? 'lg:grid-cols-[250px_minmax(0,1fr)]' : 'lg:grid-cols-[minmax(0,1fr)]'}`}>
       {navigationOpen && (
         <button
           type="button"
@@ -233,8 +232,14 @@ export const PhantomControlCenter = ({
       <aside
         data-testid="phantom-nav"
         className={navigationOpen
-          ? 'fixed inset-y-0 left-0 z-50 w-[86%] max-w-[320px] overflow-y-auto border-r border-slate-200 bg-white px-3 py-4 lg:sticky lg:top-[84px] lg:z-0 lg:block lg:h-[calc(100vh-104px)] lg:w-auto lg:overflow-y-auto lg:rounded-2xl lg:border lg:border-slate-100 lg:bg-white lg:px-2.5 lg:py-3 lg:shadow-sm'
-          : 'hidden'}>
+          ? 'fixed inset-y-0 left-0 z-50 w-[86%] max-w-[320px] overflow-y-auto border-r border-slate-200 bg-white px-3 py-4 lg:sticky lg:top-[64px] lg:z-0 lg:block lg:h-[calc(100vh-76px)] lg:w-auto lg:overflow-y-auto lg:rounded-2xl lg:border lg:border-slate-100 lg:bg-white lg:px-2.5 lg:py-3 lg:shadow-sm'
+          : 'hidden'}
+        aria-hidden={!navigationOpen}
+        // An off-screen drawer that is `hidden` at the phone width is still in
+        // the tab order at the desktop width, where the same element is the
+        // sticky column. `inert` is the one property that removes a subtree from
+        // both the pointer and the keyboard without changing its geometry.
+        inert={!navigationOpen}>
         <div className="mb-2 flex items-center justify-between px-3 py-2">
           <p className="text-[10px] font-black uppercase tracking-[0.18em] text-slate-400">Founder controls</p>
           <button onClick={() => setNavigationOpen(false)} aria-label="Hide the PHANTOM section list" className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 lg:hidden"><X className="h-4 w-4" aria-hidden="true" /></button>
@@ -290,7 +295,7 @@ export const PhantomControlCenter = ({
         );
       })}
       </aside>
-      <main className="min-w-0 rounded-2xl border border-slate-100 bg-white p-5 shadow-sm sm:p-7 lg:h-[calc(100vh-96px)] lg:overflow-y-auto lg:p-6">
+      <main className="min-w-0 rounded-2xl border border-slate-100 bg-white p-4 shadow-sm sm:p-5 lg:h-[calc(100vh-96px)] lg:overflow-y-auto lg:p-6">
         {/* Every section is its own page, and every page says which one it is. */}
         <div className="mb-5 border-b border-slate-100 pb-4">
           <p className="flex items-center gap-2 text-[10px] font-black uppercase tracking-[0.24em] text-emerald-700"><Crown className="h-3.5 w-3.5" aria-hidden="true" /> Phantom control center</p>

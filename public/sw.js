@@ -9,13 +9,34 @@
 //
 // Bump CACHE on every release: an old worker with a different cache name
 // purges its stale shell on activate.
-const CACHE = 'code-rx-v18';
+const CACHE = 'code-rx-v20';
 const CORE = [
   '/',
   '/index.html',
   // ONE logo everywhere: the official mark, and nothing else.
   '/CODE%20RX11.png',
   '/manifest.webmanifest',
+];
+
+// The 3D showroom engine, kept in a cache of its own and revalidated in the
+// background. It is a separate ~660 kB chunk that the app fetches on the
+// showroom page and nowhere else, so it cannot be left to the ordinary
+// navigate-fetch path, which only ever sees documents.
+//
+// Two things it fixes, both of which were real:
+//   · offline — the room is the one page a customer might open on a shop floor
+//     with no signal, and it used to fall back to the catalogue the moment the
+//     engine could not be fetched;
+//   · a bad connection — a failed or aborted `.js` fetch is not a "the room is
+//     broken" event, and answering it with the catalogue made it look like one.
+//
+// A missing entry is never fatal: the fetch handler below falls back to the
+// network, and the page's own fallback still exists for a first visit offline.
+const ENGINE_CACHE = 'code-rx-showroom-engine';
+const ENGINE_URL = '/showroom/showroom.js';
+const ENGINE_ASSETS = [
+  ENGINE_URL,
+  '/showroom/showroom.css',
 ];
 
 self.addEventListener('install', (event) => {
@@ -32,9 +53,24 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(
+        keys
+          // The engine cache has its own lifecycle: it is refreshed on install
+          // and on demand, never thrown away because the shell moved on.
+          .filter((k) => k !== CACHE && k !== ENGINE_CACHE)
+          .map((k) => caches.delete(k)),
+      ))
       .then(() => self.clients.claim())
   );
+});
+
+// Warm the engine cache after install. A failure here is silent: the fetch
+// handler still serves from the network, so an offline first visit is the only
+// case that loses out, and that is the case the page already handles.
+self.addEventListener('install', () => {
+  caches.open(ENGINE_CACHE)
+    .then((cache) => cache.addAll(ENGINE_ASSETS))
+    .catch(() => undefined);
 });
 
 // The page can ask a waiting worker to take over immediately.
@@ -87,8 +123,90 @@ self.addEventListener('notificationclick', (event) => {
 });
 
 // ---------------------------------------------------------------------------
+// The showroom's own catalogue, kept for offline use.
+//
+// These are the only API answers this worker stores, and they are stored
+// because the founder's requirement is that the room works offline: a customer
+// on a shop floor with no signal must still see the products Phantom uploaded.
+// Everything else under `/api/` is left to the network, so nothing else can go
+// stale — and these two are read-only listings that only ever grow.
+//
+// Each is answered network-first with a short timeout, so a normal visit is
+// always current and a dead network is served the last good copy instead of an
+// empty room.
+const CATALOGUE_CACHE = 'code-rx-showroom-catalogue';
+const CATALOGUE_URLS = ['/api/business/products', '/api/business/products/gallery'];
+const CATALOGUE_TIMEOUT_MS = 4000;
+
+const cachedCatalogue = (request) => caches.open(CATALOGUE_CACHE)
+  .then((cache) => cache.match(request))
+  .then((hit) => hit || null)
+  .catch(() => null);
+
+const networkCatalogue = (request) => new Promise((resolve) => {
+  let settled = false;
+  const timer = setTimeout(async () => {
+    if (settled) return;
+    settled = true;
+    resolve(await cachedCatalogue(request));
+  }, CATALOGUE_TIMEOUT_MS);
+  fetch(request)
+    .then(async (response) => {
+      if (settled) {
+        // The timer already answered. Refresh the copy for next time.
+        if (response && response.status === 200) {
+          const cache = await caches.open(CATALOGUE_CACHE);
+          await cache.put(request, response.clone());
+        }
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      if (response && response.status === 200) {
+        const cache = await caches.open(CATALOGUE_CACHE);
+        await cache.put(request, response.clone()).catch(() => undefined);
+        resolve(response);
+        return;
+      }
+      resolve((await cachedCatalogue(request)) || response);
+    })
+    .catch(async () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve((await cachedCatalogue(request)) || Response.error());
+    });
+});
+
+/**
+ * The showroom asks for its catalogue under a marked key.
+ *
+ * The two listings are cached for the room and for nothing else, and the room is
+ * the only caller that appends `?for=showroom`. That marker is what separates the
+ * two consumers of the same URL: the quotation page must be told "we could not
+ * check the price" when the network is down, not handed a stale catalogue that
+ * makes it announce that nothing has a confirmed price. Guessing from the client
+ * URL or the referrer was tried and is not reliable — a cold start, a shared
+ * worker and a reloaded tab all break it — so the caller says what it wants.
+ */
+const SHOWROOM_MARKER = 'for=showroom';
+const isShowroomCatalogueRequest = (request) => {
+  try {
+    return new URL(request.url).searchParams.get('for') === 'showroom';
+  } catch {
+    return false;
+  }
+};
+
+const showroomPageOpened = async () => {
+  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  return clients.some((client) => typeof client.url === 'string' && client.url.includes('/business/showroom'));
+};
+
+// ---------------------------------------------------------------------------
 // Fetch: shell network-first (a deploy is live on the next visit), content
-// cache-first with a background refresh. API traffic is never cached.
+// cache-first with a background refresh. API traffic is never cached, except
+// the showroom's two read-only catalogue listings above.
 // ---------------------------------------------------------------------------
 self.addEventListener('fetch', (event) => {
   const request = event.request;
@@ -96,7 +214,47 @@ self.addEventListener('fetch', (event) => {
 
   // Only handle same-origin GET requests; never cache API calls.
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
+  if (CATALOGUE_URLS.includes(url.pathname)) {
+    // Only the room's own marked request is cached; every other reader of this
+    // URL gets the plain network, and the plain truth when it is unavailable.
+    if (isShowroomCatalogueRequest(request)) {
+      event.respondWith(networkCatalogue(request));
+      return;
+    }
+    return;
+  }
   if (url.pathname.startsWith('/api/')) return;
+
+  // The showroom engine: cache-first, revalidated in the background. This is the
+  // one asset whose failure the visitor experiences as a broken page, so it is
+  // answered from the cache even when the network refuses.
+  if (url.pathname === ENGINE_URL || url.pathname === '/showroom/showroom.css') {
+    // Opening the showroom is the moment to have its catalogue in hand, rather
+    // than the moment it is already needed and possibly already offline.
+    if (url.pathname === ENGINE_URL) event.waitUntil(showroomPageOpened().then((open) => (open
+      ? Promise.all(CATALOGUE_URLS.map((path) => fetch(`${path}?${SHOWROOM_MARKER}`, { headers: { Accept: 'application/json' } })
+        .then((response) => (response && response.status === 200
+          ? caches.open(CATALOGUE_CACHE).then((cache) => cache.put(`${path}?${SHOWROOM_MARKER}`, response.clone()))
+          : undefined))
+        .catch(() => undefined)))
+      : undefined)));
+    event.respondWith(
+      caches.open(ENGINE_CACHE).then((cache) =>
+        cache.match(request).then((cached) => {
+          const revalidated = fetch(request)
+            .then((response) => {
+              if (response && response.status === 200) {
+                cache.put(request, response.clone()).catch(() => undefined);
+              }
+              return response;
+            })
+            .catch(() => cached);
+          return cached || revalidated;
+        }),
+      ),
+    );
+    return;
+  }
 
   const isShell = request.mode === 'navigate'
     || url.pathname === '/' || url.pathname === '/index.html';

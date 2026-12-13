@@ -294,7 +294,12 @@ const openPage = async () => {
   await wait(400);
 
   const refused = await page.evaluate(() => ({
-    error: document.querySelector('.biz-quote-error')?.innerText ?? '',
+    // Either element is a refusal, and which one depends on why the server said
+    // no: a field error arrives as `.biz-quote-error`, and a rate limit — the
+    // common case when the suites share one IP budget — as `.biz-quote-refusal`.
+    // Reading only the first made a correct, visible refusal look silent.
+    error: (document.querySelector('.biz-quote-error')?.innerText
+      || document.querySelector('.biz-quote-refusal')?.innerText || ''),
     receipt: Boolean(document.querySelector('.biz-quote-receipt')),
     lines: document.querySelectorAll('.biz-quote-line').length,
     typedName: document.getElementById('q-business')?.value ?? '',

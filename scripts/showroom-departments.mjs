@@ -41,8 +41,34 @@ const MIME = {
   '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json',
 };
 
+/**
+ * The live catalogue, proxied to a running Worker.
+ *
+ * The room shows only photographed catalogue records, so this suite has to read
+ * the same gallery the room does in order to say what each department should
+ * contain. `dist` alone cannot answer `/api/…`, so those paths are forwarded to
+ * `SHOWROOM_BASE` (default 9014) and everything else is served from the build.
+ */
+const LIVE_ORIGIN = process.env.SHOWROOM_BASE || 'http://127.0.0.1:9014';
+const LIVE_PATHS = ['/api/business/products', '/api/business/products/gallery'];
+const isLivePath = (pathname) => LIVE_PATHS.includes(pathname)
+  || pathname.startsWith('/api/business/products/photos/');
+
+const proxy = (req, res) => {
+  http.get(new URL(req.url || '/', LIVE_ORIGIN), (upstream) => {
+    res.writeHead(upstream.statusCode || 502, {
+      'Content-Type': upstream.headers['content-type'] || 'application/json',
+    });
+    upstream.pipe(res);
+  }).on('error', () => {
+    res.writeHead(503, { 'Content-Type': 'application/json' });
+    res.end('{"success":false}');
+  });
+};
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://localhost');
+  if (isLivePath(url.pathname)) { proxy(req, res); return; }
   let file = path.join(ROOT, decodeURIComponent(url.pathname));
   if (!file.startsWith(ROOT)) { res.writeHead(403).end(); return; }
   if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
@@ -130,14 +156,51 @@ const measureFraming = (id) => page.evaluate((department) => {
 
 /* --------------------------------- 2. visit every department, in order */
 
+/**
+ * How many products each department shows.
+ *
+ * Read from the live gallery, not hard-coded. The room shows a product only when
+ * Phantom has published a photograph of it — the founder's rule — so the count
+ * per department changes with the catalogue, and a fixed number here would be
+ * asserting yesterday's uploads. The number still has to equal what the server
+ * says, which is what makes this a check rather than a restatement.
+ */
+const galleryCounts = await page.evaluate(async () => {
+  try {
+    const answer = await fetch('/api/business/products/gallery', { headers: { Accept: 'application/json' } });
+    const body = await answer.json();
+    return Array.isArray(body?.data) ? body.data.map((entry) => entry.publicId) : null;
+  } catch { return null; }
+});
+const catalogueDepts = await page.evaluate(async (photographed) => {
+  try {
+    const answer = await fetch('/api/business/products', { headers: { Accept: 'application/json' } });
+    const body = await answer.json();
+    const categoryToDept = {
+      software: 'software', pos: 'pos', computers: 'computers', printers: 'printers',
+      networking: 'networking', packages: 'packages', services: 'services',
+    };
+    const counts = {};
+    for (const product of body?.data ?? []) {
+      if (!photographed.includes(product.publicId)) continue;
+      const dept = categoryToDept[product.categoryId];
+      if (dept) counts[dept] = (counts[dept] ?? 0) + 1;
+    }
+    return counts;
+  } catch { return null; }
+}, galleryCounts);
+if (!galleryCounts || !catalogueDepts) {
+  console.log('The catalogue did not answer; the department walk needs a live Worker at SHOWROOM_BASE.');
+  process.exit(1);
+}
 const DEPARTMENTS = [
-  { id: 'software', label: 'Software', expect: 5 },
-  { id: 'pos', label: 'POS Devices', expect: 6 },
-  { id: 'computers', label: 'Computers', expect: 8 },
-  { id: 'printers', label: 'Printers', expect: 4 },
-  { id: 'networking', label: 'Networking', expect: 12 },
-  { id: 'packages', label: 'Packages', expect: 3 },
-  { id: 'services', label: 'Services', expect: 6 },
+  { id: 'software', label: 'Software', expect: catalogueDepts.software ?? 0 },
+  { id: 'pos', label: 'POS Devices', expect: catalogueDepts.pos ?? 0 },
+  { id: 'computers', label: 'Computers', expect: catalogueDepts.computers ?? 0 },
+  { id: 'printers', label: 'Printers', expect: catalogueDepts.printers ?? 0 },
+  { id: 'networking', label: 'Networking', expect: catalogueDepts.networking ?? 0 },
+  { id: 'packages', label: 'Packages', expect: catalogueDepts.packages ?? 0 },
+  { id: 'services', label: 'Services', expect: catalogueDepts.services ?? 0 },
 ];
 
 const visited = [];
@@ -174,6 +237,13 @@ for (const dept of DEPARTMENTS) {
   // which is exactly what the first POS screenshot did.
   const framing = await measureFraming(dept.id);
   console.log(`  framing ${dept.id}:`, JSON.stringify(framing));
+  if (dept.expect === 0) {
+    // Nothing photographed in this department means nothing to frame, and an
+    // empty room is the correct answer rather than a defect.
+    check(`${dept.label}: an unphotographed department shows an empty room`,
+      state.chips.length === 0, `${state.chips.length} chips`);
+    continue;
+  }
   check(`${dept.label}: every product is inside the viewport`, framing.allVisible === true,
     JSON.stringify(framing));
   check(`${dept.label}: the products fill a reasonable share of the frame`,
@@ -213,13 +283,13 @@ await page.screenshot({ path: `${OUT}/22-back-to-overview.png` });
 /* --------------------------- 4. selection survives a department change */
 
 await page.evaluate(() => {
-  document.querySelector('.dept[data-department="pos"]')?.dispatchEvent(
+  document.querySelector('.dept[data-department="computers"]')?.dispatchEvent(
     new MouseEvent('click', { bubbles: true, cancelable: true }),
   );
 });
 await wait(1800);
 await page.evaluate(() => {
-  document.querySelector('.product-chip[data-public-id="biz-pos-terminal"]')?.dispatchEvent(
+  document.querySelector('.product-chip[data-public-id="biz-hw-basic-desktop"]')?.dispatchEvent(
     new MouseEvent('click', { bubbles: true, cancelable: true }),
   );
 });
@@ -227,13 +297,13 @@ await wait(1400);
 const selected = await page.evaluate(() => ({
   selected: document.getElementById('showroom-root')?.dataset.selected,
   label: document.getElementById('showroom-selection-label')?.textContent,
-  pressed: document.querySelector('.product-chip[data-public-id="biz-pos-terminal"]')?.getAttribute('aria-pressed'),
+  pressed: document.querySelector('.product-chip[data-public-id="biz-hw-basic-desktop"]')?.getAttribute('aria-pressed'),
   backHidden: document.getElementById('showroom-back')?.hidden,
 }));
-console.log('after selecting the till:', JSON.stringify(selected));
-check('selecting a product records its catalogue id', selected.selected === 'biz-pos-terminal',
+console.log('after selecting the desktop:', JSON.stringify(selected));
+check('selecting a product records its catalogue id', selected.selected === 'biz-hw-basic-desktop',
   String(selected.selected));
-check('the selection indicator names it', selected.label === 'Touch POS Terminal', selected.label);
+check('the selection indicator names it', selected.label === 'Basic Desktop', selected.label);
 check('a way back to the department appears', selected.backHidden === false);
 await page.screenshot({ path: `${OUT}/23-inspect-till.png` });
 
@@ -252,40 +322,43 @@ const afterMove = await page.evaluate(() => ({
 }));
 console.log('selection across a department change:', JSON.stringify(afterMove));
 check('the selection survives changing department', afterMove.department === 'computers'
-  && afterMove.selected === 'biz-pos-terminal', JSON.stringify(afterMove));
+  && afterMove.selected === 'biz-hw-basic-desktop', JSON.stringify(afterMove));
 check('the selection indicator still names the product',
-  afterMove.label === 'Touch POS Terminal', afterMove.label);
-check('the new department lists its own products', afterMove.chips === 8,
+  afterMove.label === 'Basic Desktop', afterMove.label);
+check('the new department lists its own photographed products',
+  afterMove.chips === DEPARTMENTS.find((d) => d.id === 'computers').expect,
   `${afterMove.chips} chips`);
 await page.screenshot({ path: `${OUT}/24-selection-retained.png` });
 
-/* --------------------------- 5. representational items are marked honest */
+/* --------------------------- 5. nothing in the room is a stand-in */
 
+// The founder's rule, asserted directly: every control in the room names a real
+// catalogue record, and nothing is presented as a representational prop. The
+// service plaques and decorative crates that used to stand in for non-equipment
+// are gone; a chip that says "not equipment" is a chip that should not be here.
 await page.evaluate(() => {
-  document.querySelector('.dept[data-department="services"]')?.dispatchEvent(
+  document.querySelector('.dept[data-department="computers"]')?.dispatchEvent(
     new MouseEvent('click', { bubbles: true, cancelable: true }),
   );
 });
 await wait(1900);
-await page.evaluate(() => {
-  document.querySelector('.product-chip[data-public-id="biz-svc-maintenance"]')?.dispatchEvent(
-    new MouseEvent('click', { bubbles: true, cancelable: true }),
-  );
-});
-await wait(1200);
-const service = await page.evaluate(() => {
-  const note = document.getElementById('showroom-repr-note');
+const honesty = await page.evaluate(async () => {
+  const chips = [...document.querySelectorAll('.product-chip')];
+  const answer = await fetch('/api/business/products/gallery', { headers: { Accept: 'application/json' } });
+  const gallery = await answer.json();
+  const photographed = new Set((gallery?.data ?? []).map((entry) => entry.publicId));
   return {
-    noteHidden: note?.hidden,
-    note: note?.textContent,
-    chipDashed: document.querySelector('.product-chip[data-public-id="biz-svc-maintenance"]')
-      ?.getAttribute('data-representational'),
+    ids: chips.map((chip) => chip.dataset.publicId),
+    representational: chips.filter((chip) => chip.dataset.representational === 'true')
+      .map((chip) => chip.dataset.publicId),
+    unphotographed: chips.map((chip) => chip.dataset.publicId).filter((id) => !photographed.has(id)),
   };
 });
-console.log('service station:', JSON.stringify(service));
-check('a service is marked as not being equipment', service.noteHidden === false
-  && /not equipment/i.test(service.note || ''), JSON.stringify(service));
-check('the service chip is visually distinguished', service.chipDashed === 'true');
+console.log('honesty:', JSON.stringify(honesty));
+check('every product in the room is a published, photographed record',
+  honesty.unphotographed.length === 0, honesty.unphotographed.join(', '));
+check('nothing in the room is a representational stand-in',
+  honesty.representational.length === 0, honesty.representational.join(', '));
 
 /* --------------------------- 6. progressive loading: zones are released */
 

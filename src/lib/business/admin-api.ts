@@ -20,6 +20,9 @@ export type Result<T> =
   | { ok: true; data: T }
   | { ok: false; error: string; status?: number; blockers?: string[]; fields?: Record<string, string> };
 
+const photoUrls = new Map<string, string>();
+const photoUrlRequests = new Map<string, Promise<string | null>>();
+
 const request = async <T>(path: string, init?: RequestInit): Promise<Result<T>> => {
   try {
     const token = getToken();
@@ -288,6 +291,56 @@ export const businessAdminApi = {
       id: string; mime: string; byteSize: number; width: number | null; height: number | null;
       isPrimary: boolean; isPublic: boolean; previewUrl: string;
     }>('/api/business/admin/catalogue/media', { method: 'POST', body: form }),
+
+  /**
+   * A private photograph, as something an `<img>` can actually load.
+   *
+   * An `<img src>` cannot carry an `Authorization` header, so every private
+   * thumbnail in the editor was a 401 and rendered as a broken image — the
+   * founder's "fix the image" report. The bytes are fetched with the session
+   * token and handed to the element as an object URL instead. Cached per id, and
+   * revoked by `releasePhoto` when the editor unmounts, so switching products
+   * does not leak a blob per thumbnail.
+   */
+  photoObjectUrl: async (id: string): Promise<string | null> => {
+    const cached = photoUrls.get(id);
+    if (cached) return cached;
+    const pending = photoUrlRequests.get(id);
+    if (pending) return pending;
+    const request = (async () => {
+      try {
+        const token = getToken();
+        const response = await fetch(`/api/business/admin/catalogue/media/${encodeURIComponent(id)}/file`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        if (!response.ok) return null;
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
+        photoUrls.set(id, url);
+        return url;
+      } catch {
+        return null;
+      } finally {
+        photoUrlRequests.delete(id);
+      }
+    })();
+    photoUrlRequests.set(id, request);
+    return request;
+  },
+
+  releasePhoto: (id: string) => {
+    const url = photoUrls.get(id);
+    if (!url) return;
+    URL.revokeObjectURL(url);
+    photoUrls.delete(id);
+  },
+
+  /** Choose which photograph of a product is the one that shows on the stand. */
+  setPrimaryPhoto: (publicId: string, mediaId: string) =>
+    request<{ publicId: string; mediaId: string }>(
+      `/api/business/admin/catalogue/products/${encodeURIComponent(publicId)}/primary-photo`,
+      { method: 'POST', body: JSON.stringify({ mediaId }) },
+    ),
 
   updateMedia: (id: string, patch: Record<string, unknown>) =>
     request<{ id: string }>(`/api/business/admin/catalogue/media/${encodeURIComponent(id)}`, {

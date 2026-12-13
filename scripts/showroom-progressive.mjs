@@ -36,8 +36,29 @@ const MIME = {
   '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg',
   '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json',
 };
+/**
+ * The live catalogue, proxied.
+ *
+ * The room builds its zones from the photographed gallery, which lives behind
+ * `/api/…` on the Worker. Serving `dist` alone would give an empty room and make
+ * every residency measurement meaningless. Only those paths are forwarded.
+ */
+const LIVE_ORIGIN = process.env.SHOWROOM_BASE || 'http://127.0.0.1:9014';
+const isLivePath = (pathname) => pathname === '/api/business/products'
+  || pathname === '/api/business/products/gallery'
+  || pathname.startsWith('/api/business/products/photos/');
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://localhost');
+  if (isLivePath(url.pathname)) {
+    http.get(new URL(req.url || '/', LIVE_ORIGIN), (upstream) => {
+      res.writeHead(upstream.statusCode || 502, {
+        'Content-Type': upstream.headers['content-type'] || 'application/json',
+      });
+      upstream.pipe(res);
+    }).on('error', () => { res.writeHead(503).end(); });
+    return;
+  }
   let file = path.join(ROOT, decodeURIComponent(url.pathname));
   if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
   if (fs.existsSync(file)) {
@@ -157,18 +178,20 @@ check('the cache is bounded well below one model per product record',
 /* ---------------------- 4. a released zone rebuilds correctly */
 
 await page.evaluate(() => {
-  document.querySelector('.dept[data-department="software"]')?.dispatchEvent(
+  document.querySelector('.dept[data-department="computers"]')?.dispatchEvent(
     new MouseEvent('click', { bubbles: true, cancelable: true }),
   );
 });
 await wait(1600);
-const softwareFirst = await page.evaluate(() => ({
+const computersFirst = await page.evaluate(() => ({
   dept: document.getElementById('showroom-root')?.dataset.department,
   chips: document.querySelectorAll('.product-chip').length,
   gpu: document.getElementById('showroom-metrics')?.textContent,
 }));
-check('software loads its five products', softwareFirst.chips === 5,
-  `${softwareFirst.chips} chips`);
+// One photographed product in this department: the room shows real stock only,
+// so "loads its products" now means the count the catalogue reports.
+check('a department loads its photographed products', computersFirst.chips >= 1,
+  `${computersFirst.chips} chips`);
 
 // Go far away (releasing software), then come back.
 await page.evaluate(() => {
@@ -178,53 +201,53 @@ await page.evaluate(() => {
 });
 await wait(1600);
 await page.evaluate(() => {
-  document.querySelector('.dept[data-department="pos"]')?.dispatchEvent(
+  document.querySelector('.dept[data-department="computers"]')?.dispatchEvent(
     new MouseEvent('click', { bubbles: true, cancelable: true }),
   );
 });
 await wait(1600);
 await page.evaluate(() => {
-  document.querySelector('.dept[data-department="software"]')?.dispatchEvent(
+  document.querySelector('.dept[data-department="computers"]')?.dispatchEvent(
     new MouseEvent('click', { bubbles: true, cancelable: true }),
   );
 });
 await wait(1800);
-const softwareSecond = await page.evaluate(() => ({
+const computersSecond = await page.evaluate(() => ({
   dept: document.getElementById('showroom-root')?.dataset.department,
   chips: document.querySelectorAll('.product-chip').length,
   // A rebuilt zone must actually be in the scene, not just counted.
   ready: document.getElementById('showroom-root')?.dataset.state,
 }));
-console.log('software revisited:', JSON.stringify(softwareSecond));
+console.log('the department revisited:', JSON.stringify(computersSecond));
 check('a released department rebuilds when revisited',
-  softwareSecond.dept === 'software' && softwareSecond.chips === 5 && softwareSecond.ready === 'ready',
-  JSON.stringify(softwareSecond));
+  computersSecond.dept === 'computers' && computersSecond.chips >= 1 && computersSecond.ready === 'ready',
+  JSON.stringify(computersSecond));
 
 /* ---------------------- 5. selection survives a zone being released */
 
 // Select a POS product, then walk far enough away that the POS zone is released,
 // then check the selection is still held and still displayed.
 await page.evaluate(() => {
-  document.querySelector('.dept[data-department="pos"]')?.dispatchEvent(
+  document.querySelector('.dept[data-department="computers"]')?.dispatchEvent(
     new MouseEvent('click', { bubbles: true, cancelable: true }),
   );
 });
 await wait(1600);
 await page.evaluate(() => {
-  document.querySelector('.product-chip[data-public-id="biz-pos-scanner"]')?.dispatchEvent(
+  document.querySelector('.product-chip[data-public-id="biz-hw-basic-desktop"]')?.dispatchEvent(
     new MouseEvent('click', { bubbles: true, cancelable: true }),
   );
 });
 await wait(1200);
 
 await page.evaluate(() => {
-  document.querySelector('.dept[data-department="printers"]')?.dispatchEvent(
+  document.querySelector('.dept[data-department="networking"]')?.dispatchEvent(
     new MouseEvent('click', { bubbles: true, cancelable: true }),
   );
 });
 await wait(1500);
 await page.evaluate(() => {
-  document.querySelector('.dept[data-department="services"]')?.dispatchEvent(
+  document.querySelector('.dept[data-department="packages"]')?.dispatchEvent(
     new MouseEvent('click', { bubbles: true, cancelable: true }),
   );
 });
@@ -236,9 +259,9 @@ const farAway = await page.evaluate(() => ({
 }));
 console.log('after walking away from the selected product:', JSON.stringify(farAway));
 check('the selection is held while its zone is far away',
-  farAway.selected === 'biz-pos-scanner', String(farAway.selected));
+  farAway.selected === 'biz-hw-basic-desktop', String(farAway.selected));
 check('the selection indicator still names the held product',
-  farAway.label === 'Barcode Scanner', String(farAway.label));
+  farAway.label === 'Basic Desktop', String(farAway.label));
 
 /* ---------------------- 6. dispose releases everything */
 

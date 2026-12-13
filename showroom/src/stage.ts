@@ -19,12 +19,12 @@
 import * as THREE from 'three';
 import { CameraRig, type Pose } from './camera';
 import { buildRoom, type RoomParts } from './room';
-import { createPalette, disposeModels, getModel, modelCacheSize, type Palette } from './models';
+import { createPalette, disposeModels, modelCacheSize, type Palette } from './models';
 import { buildIsland } from './fixtures';
 import {
   DEPARTMENTS, ISLAND, OVERVIEW, departmentById, type DepartmentId, type Department,
 } from './layout';
-import { ZONES, PLACED_COUNT, zoneOf } from './catalogue';
+import { visibleZones, PLACED_COUNT, zoneOf } from './catalogue';
 
 /**
  * The zones visible from the entrance viewpoint.
@@ -43,7 +43,7 @@ const OVERVIEW_ZONES: DepartmentId[] = [
   'software', 'printers',
 ];
 import { buildZone, releaseZone, MAX_RESIDENT_ZONES, type ZoneRecord } from './zones';
-import { PLACEMENT_INDEX, neighboursOf } from './catalogue';
+import { placementOf, neighboursOf } from './catalogue';
 import { applyFocus, prepareForDimming, type DimTarget } from './focus';
 import { QualityController, type QualityLevel } from './quality';
 
@@ -218,59 +218,26 @@ export class Stage {
     });
 
     /*
-     * The island is a *display counter*, so it is dressed like one.
+     * The island carries nothing that is not a real, uploaded product.
      *
-     * It used to carry a single small service terminal in the middle of a 4.4 × 1.6 m
-     * top — measured in the establishing shot, that read as a large blank slab with a
-     * speck on it, and it dominated the bottom third of the frame. A display counter
-     * holds a spread of product at different heights, which is what gives it a
-     * silhouette and a reason to be in the middle of the room.
+     * It used to be dressed with ten props from the model builders —
+     * `catalogueId: null`, invented shapes standing in for a till, a printer, a
+     * laptop and so on. They looked like stock, and the founder's instruction is
+     * explicit: "if no images are provided for an item show nothing, so remove
+     * all the fake items there now, only real items uploaded by PHANTOM should
+     * show". A decorative prop is a fake item with better manners.
      *
-     * Everything here comes from the existing model builders, at catalogue-scale
-     * dimensions. Nothing new is invented and nothing is added to the selection: the
-     * island is set dressing, and `catalogueId` stays null so it can never be picked.
+     * So the plinth stays — it is furniture, and it is where the welcome panel
+     * lives — and its top is left empty. Products that are actually uploaded
+     * arrive through `catalogue.ts` placements, which are keyed to real
+     * catalogue records; a product with no published image now renders nothing
+     * at all rather than rendering geometry.
      */
     const welcome = new THREE.Group();
-
-    /** One item on the counter, with a slight rotation so the row is not a grid. */
-    const dress = (
-      model: Parameters<typeof getModel>[0],
-      x: number,
-      z: number,
-      yaw: number,
-      scale = 1,
-    ): void => {
-      const item = getModel(model, this.palette);
-      item.position.set(x, 0, z);
-      item.rotation.y = yaw;
-      if (scale !== 1) item.scale.setScalar(scale);
-      item.userData.catalogueId = null;
-      welcome.add(item);
-    };
-
-    // The centrepiece: the till the whole counter is arranged around, angled toward
-    // the entrance.
-    dress('posTerminal', 0, 0.1, Math.PI - 0.18);
-    // A worked example either side: the devices a till is connected to.
-    dress('receiptPrinter', -0.78, -0.22, Math.PI + 0.3);
-    dress('cashDrawer', 0.92, 0.24, Math.PI - 0.06);
-    dress('customerDisplay', 1.5, -0.2, Math.PI - 0.5);
-    dress('barcodeScanner', -0.34, 0.34, Math.PI + 0.12);
-    dress('handPos', -1.45, 0.16, Math.PI + 0.42);
-    // A second rank further back, so the counter has depth rather than one row.
-    dress('laptop', -1.1, -0.42, Math.PI + 0.1);
-    dress('tablet', 0.55, -0.44, Math.PI - 0.24);
-    dress('desktopComputer', 1.85, 0.3, Math.PI + 0.7);
-    // The information terminal, kept: it is what tells a visitor what they are
-    // looking at, and it is the tallest thing on the counter.
-    dress('serviceStation', -2.0, -0.1, Math.PI - 0.1);
 
     // On the island's top surface (0.9 m), not floating at the old doubled height.
     welcome.position.set(ISLAND.center[0], 0.9, ISLAND.center[1]);
     welcome.userData.catalogueId = null;
-    this.welcomeIsland = welcome;
-    this.scene.add(welcome);
-
     this.applyQuality(this.quality.level);
     this.buildZoneRecords();
 
@@ -316,7 +283,10 @@ export class Stage {
       support: null,
       built: false,
     });
-    ZONES.forEach((content) => {
+    // Only the products that have a published photograph are placed. This is
+    // read at build time, so a zone built before the gallery arrives is empty
+    // and is rebuilt when the gallery lands (see `setGallery` in main.ts).
+    visibleZones().forEach((content) => {
       const department = departmentById(content.department);
       this.zones.set(content.department, {
         department,
@@ -506,7 +476,21 @@ export class Stage {
 
     const zone = this.zones.get(zoneId);
     const anchor = zone?.anchors.get(publicId);
-    if (!anchor) return;
+    if (!anchor) {
+      /*
+       * A record with no photograph has no object to fly to, and that is correct:
+       * the room only displays real photographed stock. It is still a real
+       * catalogue record, though, and the customer can reach it from a list that
+       * is not the room — the services station, a search result, a link. Moving
+       * the camera nowhere and refusing to open anything would make those lists
+       * dead ends, so the selection is announced without a camera move: the panel
+       * opens on the record, the room stays exactly where it was.
+       */
+      this.selectedId = publicId;
+      this.applySelectionFocus();
+      this.options.onSelect?.({ publicId, department: zoneId });
+      return;
+    }
 
     // A new subject starts from the default framing, never from the previous
     // product's solved offsets: a memory card's close-up zoom applied to a crate
@@ -546,7 +530,7 @@ export class Stage {
   ): Pose {
     const zoneId = zoneOf(publicId);
     const department = zoneId ? departmentById(zoneId) : departmentById(this.department);
-    const placement = PLACEMENT_INDEX.get(publicId);
+    const placement = placementOf(publicId);
 
     // Size comes from the built geometry, not from the catalogue: a display
     // enlargement must not make the camera believe the product is 2 m wide.

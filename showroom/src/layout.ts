@@ -170,7 +170,13 @@ export const OVERVIEW: Department = {
   // Eye 2.2 m, aimed at 0.85 m four metres back: a slightly steeper downward
   // pitch than the earlier 1.05 m target, which put the ceiling in the top 40 % of
   // the frame and left the hall reading as empty space above the displays.
-  view: { eye: [0, 2.30, 1.55], target: [0, 0.80, -3.30] },
+  //
+  // Retuned again for a full-screen canvas: at 1440x844 the old eye (2.30 m at
+  // 1.55 m in) put the counter's top edge across the lower third and left the
+  // upper half of the frame as empty white wall. The room now reads as a room —
+  // horizon near the upper third, a row of displays at eye level, the island in
+  // the foreground — because the camera sits lower and further in.
+  view: { eye: [0, 1.72, 3.10], target: [0, 1.02, -2.60] },
   fixture: 'counter',
 };
 
