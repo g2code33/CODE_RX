@@ -544,6 +544,7 @@ const PhotosSection = ({
     setError(null);
     setUploading(files.length);
     const failures: string[] = [];
+    const uploadedIds: string[] = [];
     // Sequential on purpose: the server assigns `sort_order` from the current
     // maximum, so parallel uploads of the same product would race for the same
     // slot and could land in a different order than the photographer chose.
@@ -555,12 +556,42 @@ const PhotosSection = ({
       form.set('altText', '');
       const result = await businessAdminApi.uploadMedia(form);
       if (!result.ok) failures.push(`${file.name}: ${result.error}`);
+      else uploadedIds.push(result.data.id);
       setUploading((n) => Math.max(0, n - 1));
     }
+    /*
+     * The first photograph of a product goes live on upload.
+     *
+     * Every upload lands as a private draft, which is the right default for an
+     * extra angle added to a product that already has pictures. It is the wrong
+     * default for the *first* one: that product has nothing the public can see,
+     * so nothing can appear in the showroom, and the person who just uploaded a
+     * photograph reasonably concludes the upload failed. The founder hit exactly
+     * that — "image uploaded but not in users showcase".
+     *
+     * So: a product with no live photograph gets its first upload published, and
+     * the rest stay drafts until somebody chooses otherwise.
+     */
+    const wasLive = detail.media.filter((asset) => asset.isPublic).length > 0;
+    let wentLive = 0;
+    if (!wasLive) {
+      // Only the files just uploaded — never the older drafts, which somebody
+      // may have deliberately held back.
+      for (const mediaId of uploadedIds) {
+        const published = await businessAdminApi.updateMedia(mediaId, { isPublic: true });
+        if (!published.ok) failures.push(`Publishing: ${published.error}`);
+        else wentLive += 1;
+      }
+    }
+
     await onReload();
     if (failures.length) setError(failures.join(' · '));
-    else onMessage(files.length === 1 ? 'Photograph uploaded. Publish it when you are ready.' : `${files.length} photographs uploaded. Publish them when you are ready.`);
-  }, [detail.publicId, onMessage, onReload]);
+    else if (wentLive) {
+      onMessage(wentLive === 1
+        ? 'Photograph uploaded and published — it is in the showroom now.'
+        : `${wentLive} photographs uploaded and published — they are in the showroom now.`);
+    } else onMessage(files.length === 1 ? 'Photograph uploaded. Publish it when you are ready.' : `${files.length} photographs uploaded. Publish them when you are ready.`);
+  }, [detail.publicId, detail.media, onMessage, onReload]);
 
   const setPrimary = async (mediaId: string) => {
     setWorking(mediaId);
@@ -684,6 +715,32 @@ const PhotosSection = ({
           </ul>
         )}
       </div>
+
+      {/* Products uploaded before the first-upload rule existed are sitting with
+          private photographs and therefore absent from the room. One button
+          fixes a product without re-uploading anything. */}
+      {count > 0 && !detail.media.some((asset) => asset.isPublic) && (
+        <button
+          type="button"
+          disabled={Boolean(working)}
+          onClick={async () => {
+            setWorking('publish-all');
+            setError(null);
+            const failures: string[] = [];
+            for (const asset of detail.media) {
+              const result = await businessAdminApi.updateMedia(asset.id, { isPublic: true });
+              if (!result.ok) failures.push(result.error);
+            }
+            setWorking(null);
+            await onReload();
+            if (failures.length) setError(failures.join(' · '));
+            else onMessage('Published. This product is in the showroom now.');
+          }}
+          className="mt-2 w-full rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+        >
+          These photographs are private, so this product is not in the showroom — publish them
+        </button>
+      )}
 
       {count > 0 && (
         <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
@@ -809,7 +866,20 @@ export const CataloguePanel = ({
                       : product.specCount}
                   </td>
                   <td className="px-3 py-2 tabular-nums text-slate-600">
-                    {product.mediaCount === 0 ? <span className="text-rose-600">none</span> : product.mediaCount}
+                    {/* Uploaded, and how many of those the public can actually
+                        see. The room shows only live pictures, so a row saying
+                        "2" while the room showed nothing was the whole of this
+                        bug in one cell: an upload is private until published. */}
+                    {product.mediaCount === 0
+                      ? <span className="text-rose-600">none</span>
+                      : (
+                        <span title={`${product.mediaCount} uploaded · ${product.mediaLive ?? 0} live`}>
+                          {product.mediaCount}
+                          {product.status === 'published' && (product.mediaLive ?? 0) === 0 && (
+                            <span className="ml-1 text-[10px] font-bold text-rose-600">not live</span>
+                          )}
+                        </span>
+                      )}
                   </td>
                 </tr>
               ))}

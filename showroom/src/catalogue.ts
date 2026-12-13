@@ -236,7 +236,8 @@ export const setGallery = (entries: GalleryEntry[]): void => {
 };
 
 /** How many products the room may show right now. Zero is a valid answer. */
-export const photographableCount = (): number => gallery.size;
+export const photographableCount = (): number =>
+  [...gallery.values()].filter((entry) => entry.photos.length > 0).length;
 
 /** The photographs for a product, or null when it has none. */
 export const photosOf = (publicId: string): GalleryEntry | null => gallery.get(publicId) ?? null;
@@ -250,7 +251,10 @@ export const photosOf = (publicId: string): GalleryEntry | null => gallery.get(p
  * without a second source of truth for "what is in the room".
  */
 /** True when the product has at least one published photograph. */
-export const hasPhoto = (publicId: string): boolean => gallery.has(publicId);
+export const hasPhoto = (publicId: string): boolean => {
+  const entry = gallery.get(publicId);
+  return Boolean(entry && entry.photos.length > 0);
+};
 
 /**
  * Which model stands for a product type.
@@ -297,10 +301,11 @@ const SLOTS: Array<[number, number]> = [
 export const visibleZones = (): ZoneContent[] =>
   ZONES.map((zone) => {
     const authored = new Map(zone.placements.map((placement) => [placement.publicId, placement]));
-    const placed: Placement[] = zone.placements.filter((placement) => gallery.has(placement.publicId));
+    const placed: Placement[] = zone.placements.filter((placement) => hasPhoto(placement.publicId));
 
     let slot = 0;
     for (const publicId of gallery.keys()) {
+      if (!hasPhoto(publicId)) continue;
       if (authored.has(publicId)) continue;
       const product = PRODUCTS_BY_DEPARTMENT.get(zone.department)?.get(publicId);
       if (!product) continue;
