@@ -74,6 +74,8 @@ export interface PublicProduct {
   audience: string[];
   mediaKind: string;
   primaryMediaId: string | null;
+  /** Derived in SQL: the live photograph that represents this product. */
+  stand_media_id?: string | null;
   specs: Record<string, string>;
   features: string[];
   /** Present **only** when a confirmed price exists. Otherwise the key is absent. */
@@ -160,7 +162,9 @@ export const toPublicProduct = (row: ProductRow): PublicProduct => {
     outcomes: parseList(row.outcomes_json),
     audience: parseList(row.audience_json),
     mediaKind: row.media_kind || 'gallery',
-    primaryMediaId: row.primary_media_id,
+    // Falls back to the media table: `primary_media_id` is legacy and empty on
+    // every row, which is why no card ever had a photograph to draw.
+    primaryMediaId: row.stand_media_id || row.primary_media_id,
     specs: parseSpecs(row.specs_json),
     features: parseList(row.features_json),
     warranty: row.warranty_text,
@@ -186,6 +190,27 @@ export const toPublicProduct = (row: ProductRow): PublicProduct => {
 
 /** The column list a public read selects — named, so `*` can never widen it. */
 const selectColumns = PUBLIC_PRODUCT_COLUMNS.join(', ');
+
+/**
+ * The photograph that stands for a product.
+ *
+ * A card, a search result and the 3D room all need one picture to represent a
+ * product, and every one of them used to fall back to a drawn "image pending"
+ * plate without ever asking whether a photograph existed. `primary_media_id` on
+ * the product row is never populated, so the answer has to come from the media
+ * itself: the one marked `is_primary`, else the earliest live one.
+ *
+ * Gated on the same definition of live as every other reader, so a product with
+ * only private photographs correctly resolves to NULL and shows no picture.
+ */
+const STAND_MEDIA_SQL = `(
+  SELECT m2.id FROM business_media_assets m2
+   WHERE m2.owner_type = 'product'
+     AND m2.owner_id = business_products.public_id
+     AND m2.is_public = 1 AND m2.status = 'published'
+   ORDER BY m2.is_primary DESC, m2.sort_order ASC, m2.created_at ASC
+   LIMIT 1
+)`;
 
 let schemaApplied: WeakSet<object> | null = null;
 
@@ -399,7 +424,8 @@ export const listPublishedProducts = async (
   const offset = Math.max(Number(options.offset) || 0, 0);
   try {
     const result = await db.prepare(
-      `SELECT ${selectColumns} FROM business_products WHERE ${where}
+      `SELECT ${selectColumns}, ${STAND_MEDIA_SQL} AS stand_media_id
+         FROM business_products WHERE ${where}
        ORDER BY sort_order ASC, name ASC LIMIT ? OFFSET ?`,
     ).bind(...bind, limit, offset).all<ProductRow>();
     return result.results || [];
@@ -415,7 +441,8 @@ export const getPublishedProduct = async (env: Env, publicId: string): Promise<P
   if (!db) return null;
   try {
     const row = await db.prepare(
-      `SELECT ${selectColumns} FROM business_products
+      `SELECT ${selectColumns}, ${STAND_MEDIA_SQL} AS stand_media_id
+         FROM business_products
        WHERE unit_id = ? AND public_id = ? AND status = 'published'
          AND EXISTS (SELECT 1 FROM business_units u WHERE u.id = business_products.unit_id AND u.lifecycle = 'active')
        LIMIT 1`,

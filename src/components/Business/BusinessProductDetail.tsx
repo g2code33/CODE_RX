@@ -92,16 +92,30 @@ const Gallery = ({ product }: { product: ProductDetail }) => {
   return (
     <div className="biz-detail-gallery">
       <div
-        className={`biz-detail-plate ${zoom ? 'is-zoomed' : ''}`}
-        role="img"
-        aria-label={hasMedia ? `${product.name}` : label}
+        className={`biz-detail-plate ${hasMedia ? 'is-photo' : ''} ${zoom ? 'is-zoomed' : ''}`}
+        role={hasMedia ? undefined : 'img'}
+        aria-label={hasMedia ? undefined : label}
       >
-        <span className="biz-product-plate-grid" aria-hidden="true" />
-        <Boxes className="biz-detail-plate-glyph" aria-hidden="true" />
-        <span className="biz-product-plate-note">
-          <ImageOff className="h-3 w-3" aria-hidden="true" />
-          {hasMedia ? 'Photograph' : 'Image pending'}
-        </span>
+        {hasMedia ? (
+          // The product's own photograph — the live one the card showed. This
+          // plate drew a placeholder over products that had pictures, so the
+          // detail page looked exactly as empty as the catalogue card did.
+          <img
+            className="biz-detail-photo"
+            src={`/api/business/products/photos/${product.primaryMediaId}`}
+            alt={product.name}
+            decoding="async"
+          />
+        ) : (
+          <>
+            <span className="biz-product-plate-grid" aria-hidden="true" />
+            <Boxes className="biz-detail-plate-glyph" aria-hidden="true" />
+            <span className="biz-product-plate-note">
+              <ImageOff className="h-3 w-3" aria-hidden="true" />
+              Image pending
+            </span>
+          </>
+        )}
         {/* Zoom is offered only when there is a real image to zoom into. */}
         {hasMedia && (
           <button
@@ -117,13 +131,19 @@ const Gallery = ({ product }: { product: ProductDetail }) => {
       </div>
 
       <div className="biz-detail-thumbs">
-        <span className="biz-detail-thumb is-active" aria-current="true">
-          <Boxes className="h-4 w-4" aria-hidden="true" />
-          <span className="sr-only">Placeholder image, selected</span>
-        </span>
+        {hasMedia ? (
+          <span className="biz-detail-thumb is-active" aria-current="true">
+            <img src={`/api/business/products/photos/${product.primaryMediaId}`} alt="" aria-hidden="true" decoding="async" />
+          </span>
+        ) : (
+          <span className="biz-detail-thumb is-active" aria-current="true">
+            <Boxes className="h-4 w-4" aria-hidden="true" />
+            <span className="sr-only">Placeholder image, selected</span>
+          </span>
+        )}
         <p className="biz-small">
           {hasMedia
-            ? 'More photographs are added as they are supplied.'
+            ? 'The photograph supplied for this product. Ask us for close-ups of any part of it.'
             : 'One drawn placeholder. No approved product photography exists for this item yet, so none is shown — and no stock picture stands in for it.'}
         </p>
       </div>
@@ -486,11 +506,22 @@ export const BusinessProductDetail = ({ publicId }: { publicId: string }) => {
                   {related.map((entry, index) => (
                     <BizReveal as="li" key={entry.publicId} delay={index * 0.04}>
                       <BizCard interactive className="flex h-full flex-col">
-                        <div className="biz-product-plate" role="img" aria-label={`Illustration placeholder for the ${entry.name}.`}>
-                          <span className="biz-product-plate-grid" aria-hidden="true" />
-                          <Icon className="biz-product-plate-glyph" aria-hidden="true" />
-                          <span className="biz-product-plate-note">Image pending</span>
-                        </div>
+                        {entry.primaryMediaId ? (
+                          <div className="biz-product-plate biz-product-plate--photo">
+                            <img
+                              src={`/api/business/products/photos/${entry.primaryMediaId}`}
+                              alt={entry.name}
+                              loading="lazy"
+                              decoding="async"
+                            />
+                          </div>
+                        ) : (
+                          <div className="biz-product-plate" role="img" aria-label={`Illustration placeholder for the ${entry.name}.`}>
+                            <span className="biz-product-plate-grid" aria-hidden="true" />
+                            <Icon className="biz-product-plate-glyph" aria-hidden="true" />
+                            <span className="biz-product-plate-note">Image pending</span>
+                          </div>
+                        )}
                         <h3 className="biz-h3 mt-3">{entry.name}</h3>
                         {entry.summary && <p className="biz-body mt-1.5 flex-1">{entry.summary}</p>}
                         <a href={`${businessPath('products')}/${entry.publicId}`} className="biz-cat-link mt-3">

@@ -327,9 +327,13 @@ await offlinePage.click('#showroom-services-toggle');
 const offline = await offlinePage.waitForFunction(() => {
   const station = document.querySelector('#showroom-services.is-open');
   if (!station) return null;
-  const note = station.querySelector('.services-station-note');
-  if (!note) return null;
-  return { note: note.innerText.trim(), cards: station.querySelectorAll('.services-station-card').length };
+  // Every note, not just the first: the explanation and the offer to speak to a
+  // person are two paragraphs, and reading one of them made a correct screen look
+  // like it had forgotten to name anybody.
+  const notes = [...station.querySelectorAll('.services-station-note')]
+    .map((node) => node.innerText.trim()).filter(Boolean);
+  if (!notes.length) return null;
+  return { note: notes.join(' '), cards: station.querySelectorAll('.services-station-card').length };
 }, { timeout: 40_000, polling: 150 }).then((handle) => handle.jsonValue()).catch(() => null);
 
 /*

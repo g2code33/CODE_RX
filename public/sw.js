@@ -9,7 +9,7 @@
 //
 // Bump CACHE on every release: an old worker with a different cache name
 // purges its stale shell on activate.
-const CACHE = 'code-rx-v20';
+const CACHE = 'code-rx-v21';
 const CORE = [
   '/',
   '/index.html',
@@ -260,9 +260,20 @@ self.addEventListener('fetch', (event) => {
     || url.pathname === '/' || url.pathname === '/index.html';
 
   if (isShell) {
+    /*
+     * The showroom is never answered from the shell cache.
+     *
+     * Its HTML is the build that ships, and serving yesterday's document after a
+     * deploy is how a visitor is handed a page whose bundle no longer matches the
+     * worker serving it. Every other page keeps the network-first-with-a-copy
+     * behaviour; the room gets the network, and offline it gets its cache entry
+     * only because there is nothing else to give it.
+     */
+    const isShowroomDocument = url.pathname.startsWith('/business/showroom');
     event.respondWith(
       fetch(request)
         .then((response) => {
+          if (isShowroomDocument) return response;
           if (response && response.status === 200 && response.type === 'basic') {
             const copy = response.clone();
             caches.open(CACHE).then((cache) => cache.put(request, copy)).catch(() => undefined);

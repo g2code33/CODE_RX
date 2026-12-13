@@ -539,11 +539,35 @@ const ProductCard = ({ product, categoryName }: { product: PublicProduct; catego
   const hasSpecs = Object.keys(product.specs).length > 0;
   return (
     <BizCard className="flex h-full flex-col">
-      <div className="biz-product-plate" role="img" aria-label={`Illustration placeholder for the ${product.name}. Product photograph not yet supplied.`}>
-        <span className="biz-product-plate-grid" aria-hidden="true" />
-        <Icon className="biz-product-plate-glyph" aria-hidden="true" />
-        <span className="biz-product-plate-note">Image pending</span>
-      </div>
+      {/*
+        The photograph, when there is one.
+
+        This card used to draw an "image pending" plate unconditionally — it never
+        asked whether a photograph existed, so a product with four published
+        pictures still announced that none had been supplied. The plate is still
+        here for the products that genuinely have no picture yet, because a card
+        with an empty hole in it reads as a broken page.
+      */}
+      {product.primaryMediaId ? (
+        <a
+          href={`${businessPath('products')}/${product.publicId}`}
+          className="biz-product-plate biz-product-plate--photo"
+          aria-label={`${product.name}`}
+        >
+          <img
+            src={`/api/business/products/photos/${product.primaryMediaId}`}
+            alt={product.name}
+            loading="lazy"
+            decoding="async"
+          />
+        </a>
+      ) : (
+        <div className="biz-product-plate" role="img" aria-label={`Illustration placeholder for the ${product.name}. Product photograph not yet supplied.`}>
+          <span className="biz-product-plate-grid" aria-hidden="true" />
+          <Icon className="biz-product-plate-glyph" aria-hidden="true" />
+          <span className="biz-product-plate-note">Image pending</span>
+        </div>
+      )}
 
       <p className="biz-small mt-3 text-[0.66rem] font-extrabold uppercase tracking-[0.14em] text-[var(--biz-muted-text)]">
         {categoryName}
