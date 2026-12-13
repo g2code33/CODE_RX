@@ -407,6 +407,54 @@ export class Stage {
     this.refreshHitTargets();
   }
 
+  /**
+   * Rebuild the room from a catalogue that has changed.
+   *
+   * The room is a function of what Phantom has uploaded, and the uploads are read
+   * over the network. Building the stage before that answer arrives means building
+   * it from an empty catalogue — and there was no way to tell it so afterwards:
+   * the comment above `buildZoneRecords` said zones are "rebuilt when the gallery
+   * lands", but nothing ever did the rebuilding. So a slow first request left the
+   * customer standing in a finished, empty room, and a fetched-then-arrived gallery
+   * was written into data no zone was reading.
+   *
+   * This tears down every built zone and the overview's ring of displays, then
+   * rebuilds them from the catalogue as it now stands. The camera, the department
+   * and the selection are deliberately kept: the visitor stays where they were,
+   * looking at the same counter, and the room simply gains its contents.
+   */
+  reloadCatalogue(): void {
+    if (this.disposed) return;
+
+    this.zones.forEach((zone, id) => {
+      const publicIds = Array.from(zone.placementGroups.keys());
+      publicIds.forEach((publicId) => this.focusTargets.delete(publicId));
+      if (zone.built) {
+        releaseZone(zone);
+        zone.built = false;
+        this.options.onZoneState?.(id, 'released');
+      }
+    });
+
+    // `overviewPopulated` guards the entrance ring. It has to be cleared or the
+    // overview is never repopulated from the new catalogue.
+    this.overviewPopulated = false;
+
+    this.buildZoneRecords();
+    // Back to where the customer was standing. `ensureZone` builds shops on
+    // demand; the overview is populated by its own pass, so it is asked for
+    // explicitly when that is the department on screen.
+    if (this.department === 'overview') this.ensureZone('overview');
+    else {
+      this.ensureZone(this.department);
+      // The entrance behind them is rebuilt too, so turning round shows stock
+      // rather than the empty counters the old catalogue built.
+      this.populateOverview();
+    }
+    this.refreshHitTargets();
+    if (this.selectedId) this.applySelectionFocus();
+  }
+
   private refreshHitTargets(): void {
     const targets: THREE.Object3D[] = [];
     this.zones.forEach((zone) => {

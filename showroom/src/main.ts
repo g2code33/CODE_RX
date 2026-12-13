@@ -30,6 +30,15 @@ interface ShowroomHost {
   select(publicId: string | null): void;
   goTo(department: DepartmentId): void;
   /**
+   * Rebuild the room from a catalogue that has just arrived.
+   *
+   * The room boots before its catalogue does (see the boot block at the bottom of
+   * this file), so it has to be told when the contents turn up. Optional because
+   * the refusal stubs return only the three methods a page needs to not crash:
+   * an engine that never built a room has no room to reload.
+   */
+  reloadCatalogue?(): void;
+  /**
    * The selection the showroom has asked the site to hold.
    *
    * The showroom does not own the selection — `selection.ts` does, and the site is
@@ -158,12 +167,43 @@ const zoneSummary = (id: DepartmentId): string => {
 };
 
 /**
+ * How long the room will wait for its catalogue before starting without it.
+ *
+ * Short on purpose. The room does not need the answer to *start* — it needs it to
+ * know what is on the counters, and it can be told later (see `reloadCatalogue`).
+ * Waiting on the network before building anything is how the showroom came to sit
+ * on "Building the room" for ever: a cold Worker has to bootstrap the catalogue
+ * schema on its first request, and on a slow connection that is tens of seconds,
+ * long past the point where the page gives up and reports a failed engine.
+ *
+ * `AbortSignal.timeout` rather than a `Promise.race`: it cancels the request, so a
+ * dead fetch cannot hold a connection open behind the room that is already built.
+ */
+const CATALOGUE_DEADLINE_MS = 3500;
+
+const fetchJson = async (url: string): Promise<any> => {
+  try {
+    const response = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal
+        ? AbortSignal.timeout(CATALOGUE_DEADLINE_MS)
+        : undefined,
+    });
+    return response.ok ? await response.json() : null;
+  } catch {
+    // A timeout, an abort, a dropped connection and a malformed body are all the
+    // same answer here: we do not know yet what has been photographed.
+    return null;
+  }
+};
+
+/**
  * Fetch the products that have a published photograph.
  *
- * Run once, before the stage is built, so the room's first frame is the room —
- * not an empty hall that fills itself in while the guest is looking at it. A
- * failure is not an error: it means nothing has been photographed yet, and the
- * honest showroom for that state is an empty one with a sentence saying so.
+ * Read once, after the room is built, and handed to `reloadCatalogue` when it
+ * answers. A failure is not an error: it means we do not yet know what has been
+ * photographed, and the honest showroom for that state is an empty one with a
+ * sentence saying so — which is what the room shows until the contents land.
  */
 const loadGallery = async (): Promise<void> => {
   // The catalogue is read alongside the gallery because a product's department
@@ -174,12 +214,8 @@ const loadGallery = async (): Promise<void> => {
   // other reader of the same URLs — the catalogue page, the quotation page — must
   // get the plain network, so none of them can be handed a stale answer.
   const [catalogue, galleryResponse] = await Promise.all([
-    fetch('/api/business/products?for=showroom', { headers: { Accept: 'application/json' } })
-      .then((response) => (response.ok ? response.json() : null))
-      .catch(() => null),
-    fetch('/api/business/products/gallery?for=showroom', { headers: { Accept: 'application/json' } })
-      .then((response) => (response.ok ? response.json() : null))
-      .catch(() => null),
+    fetchJson('/api/business/products?for=showroom'),
+    fetchJson('/api/business/products/gallery?for=showroom'),
   ]);
   try {
     const products = Array.isArray(catalogue?.data) ? catalogue.data : [];
@@ -1229,6 +1265,40 @@ const boot = (): ShowroomHost | null => {
   return {
     select: (publicId: string | null) => stage?.selectProduct(publicId),
     goTo: (department: DepartmentId) => stage?.goToDepartment(department),
+    /**
+     * The catalogue has arrived after the room was built.
+     *
+     * Everything derived from it has to be redone, not just the geometry: the chip
+     * row, the zone label, and the empty-state sentence (which must disappear the
+     * moment there is something to show). `buildZoneRecords` inside
+     * `reloadCatalogue` reads `visibleZones()`, which reads the gallery that has
+     * just been written.
+     */
+    reloadCatalogue: () => {
+      stage?.reloadCatalogue();
+
+      // The empty sentence is decided once, at boot, from an empty gallery. Undo
+      // it now that there is stock, and put it back if there genuinely is none.
+      const empty = photographableCount() === 0;
+      if (empty) {
+        if (status) {
+          status.textContent = 'No products have been photographed yet, so the room is empty. '
+            + 'Every product you add a picture to appears here.';
+        }
+        host.dataset.empty = 'true';
+      } else {
+        if (status) status.textContent = '';
+        delete host.dataset.empty;
+      }
+
+      const department = currentDepartment;
+      syncBar(department);
+      buildChips(department);
+      syncChips(currentSelection);
+      if (zoneLabel) zoneLabel.textContent = `${departmentLabel(department)} · ${zoneSummary(department)}`;
+      if (currentSelection) void renderPanel();
+      onResize();
+    },
     /** The page pushes its current selection in; the panel reads it, never owns it. */
     setSelectionLines: (lines) => {
       /*
@@ -1332,22 +1402,35 @@ const previousDepartment = (current: DepartmentId): DepartmentId => {
 export default boot;
 
 if (host) {
-  // Photographs first, then the room. `loadGallery` never rejects, so a visitor
-  // with no network still gets a showroom — an empty one, which is the truth
-  // when nothing has been photographed.
+  /*
+   * The room first, its contents second.
+   *
+   * This used to be the other way round, on the reasoning that a room built from
+   * an empty catalogue is a lie. It is not a lie — it is the truth for a moment,
+   * and the room says so ("Reading the catalogue…"). What was a lie was the page
+   * telling a customer "The 3D showroom could not download" when the engine was
+   * fine and the catalogue was merely slow.
+   *
+   * So: build the room now, publish its ready signal, and reload the zone records
+   * the moment the catalogue lands. `boot()` sets `data-state` synchronously, which
+   * is what the page is waiting for.
+   */
+  const instance = boot();
+  host.__showroom = instance;
+  // The suites reach it off the element they already drive, not off `window`.
+  (window as unknown as { __showroomProbe?: unknown }).__showroomProbe = instance?.probe ?? null;
+  if (!host.dataset.state) host.dataset.state = instance ? 'ready' : 'failed';
+  host.dispatchEvent(new CustomEvent('showroom:engine-ready'));
+
   void loadGallery().then(() => {
     // The element may be gone by the time the network answers: the customer can
-    // have left the page. Booting then would leak a Stage and a render loop.
-    if (!document.body.contains(host)) return;
-    const instance = boot();
-    host.__showroom = instance;
-    // The suites reach it off the element they already drive, not off `window`.
-    (window as unknown as { __showroomProbe?: unknown }).__showroomProbe = instance?.probe ?? null;
-    // The page waited for this: it can only treat a missing API as a failed
-    // engine once the engine has said it is done. `boot()` sets `data-state`
-    // synchronously, so this is the signal that the room exists (or refused).
-    if (!host.dataset.state) host.dataset.state = instance ? 'ready' : 'failed';
-    host.dispatchEvent(new CustomEvent('showroom:engine-ready'));
+    // have left the page. Touching a disposed stage would throw inside a promise
+    // nobody is watching.
+    if (!host.isConnected) return;
+    host.__showroom?.reloadCatalogue?.();
+    host.dispatchEvent(new CustomEvent('showroom:catalogue', {
+      detail: { products: photographableCount() },
+    }));
   });
   // A second boot on the same element would create a second Stage and therefore a
   // second animation loop. The element itself is the guard.
