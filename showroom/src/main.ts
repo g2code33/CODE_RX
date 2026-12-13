@@ -17,7 +17,8 @@ import { ensureStyles } from './styles';
 import { assessCapability, failureMessage, type ShowroomRefusal } from './capability';
 import { Stage, type StageMetrics } from './stage';
 import { BAR_ORDER, DEPARTMENTS, departmentById, type DepartmentId } from './layout';
-import { ZONES, PLACEMENT_INDEX, neighboursOf } from './catalogue';
+import { ZONES, PLACEMENT_INDEX, placementOf, neighboursOf, visibleZones, setGallery, setProducts, photographableCount, nameOfProduct, photosOf } from './catalogue';
+import { PhotoViewer } from './photos';
 import { InspectionSource } from './inspection-data';
 import { InspectionPanel } from './inspection-panel';
 import { SetupBench, type BenchState } from './setup-bench';
@@ -141,16 +142,55 @@ const NAMES: Record<string, string> = {
   'biz-svc-backup-migration': 'Backup & Migration',
 };
 
-const nameOf = (publicId: string): string => NAMES[publicId] ?? publicId;
+// The catalogue is the authority on its own names. The literal map below is kept
+// only as a fallback for a product the room knows about but the API did not
+// return (a module paused between the two requests).
+const nameOf = (publicId: string): string => nameOfProduct(publicId) ?? NAMES[publicId] ?? publicId;
 
 const departmentLabel = (id: DepartmentId): string => departmentById(id).label;
 
 /** What the HUD says about a zone, including how many records it holds. */
 const zoneSummary = (id: DepartmentId): string => {
   if (id === 'overview') return 'Whole showroom';
-  const zone = ZONES.find((z) => z.department === id);
+  const zone = visibleZones().find((z) => z.department === id);
   if (!zone) return '';
   return `${zone.placements.length} ${zone.placements.length === 1 ? 'product' : 'products'}`;
+};
+
+/**
+ * Fetch the products that have a published photograph.
+ *
+ * Run once, before the stage is built, so the room's first frame is the room —
+ * not an empty hall that fills itself in while the guest is looking at it. A
+ * failure is not an error: it means nothing has been photographed yet, and the
+ * honest showroom for that state is an empty one with a sentence saying so.
+ */
+const loadGallery = async (): Promise<void> => {
+  // The catalogue is read alongside the gallery because a product's department
+  // comes from its category, and the room needs both before it can place
+  // anything. Two requests, in parallel, once — not one per product.
+  // `?for=showroom` is not decoration: it is how the service worker knows these
+  // two requests are the room's and may be answered from its offline copy. Every
+  // other reader of the same URLs — the catalogue page, the quotation page — must
+  // get the plain network, so none of them can be handed a stale answer.
+  const [catalogue, galleryResponse] = await Promise.all([
+    fetch('/api/business/products?for=showroom', { headers: { Accept: 'application/json' } })
+      .then((response) => (response.ok ? response.json() : null))
+      .catch(() => null),
+    fetch('/api/business/products/gallery?for=showroom', { headers: { Accept: 'application/json' } })
+      .then((response) => (response.ok ? response.json() : null))
+      .catch(() => null),
+  ]);
+  try {
+    const products = Array.isArray(catalogue?.data) ? catalogue.data : [];
+    if (products.length) {
+      setProducts(products.map((p: any) => ({ publicId: p.publicId, categoryId: p.categoryId, name: p.name })));
+    }
+    const entries = Array.isArray(galleryResponse?.data) ? galleryResponse.data : [];
+    setGallery(entries);
+  } catch {
+    // A malformed answer is the same as no answer: no photographs, no products.
+  }
 };
 
 const boot = (): ShowroomHost | null => {
@@ -224,10 +264,10 @@ const boot = (): ShowroomHost | null => {
       // The overview offers every department rather than 44 chips: the bar is the
       // category control and the overview is the category overview.
       ? []
-      : (ZONES.find((z) => z.department === department)?.placements ?? []).map((p) => p.publicId);
+      : (visibleZones().find((z) => z.department === department)?.placements ?? []).map((p) => p.publicId);
 
     ids.forEach((publicId) => {
-      const placement = PLACEMENT_INDEX.get(publicId);
+      const placement = placementOf(publicId);
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'product-chip';
@@ -249,6 +289,18 @@ const boot = (): ShowroomHost | null => {
   };
 
   /* --------------------------------------------------------------- stage */
+
+  // The gallery has already been read by the time this runs — see the bottom of
+  // this file, where the boot is deferred until the photographs are known. The
+  // room therefore builds its zones once, with the right contents, instead of
+  // building empty ones and replacing them in front of the customer.
+  // Nothing photographed yet: say so, in the room's own status line, instead of
+  // presenting an empty hall that looks like a failure to load.
+  if (photographableCount() === 0 && status) {
+    status.textContent = 'No products have been photographed yet, so the room is empty. '
+      + 'Every product you add a picture to appears here.';
+    host.dataset.empty = 'true';
+  }
 
   try {
     stage = new Stage({
@@ -615,7 +667,7 @@ const boot = (): ShowroomHost | null => {
       // The number the department is *meant* to hold, from the room's own placement
       // table. If the catalogue publishes fewer, the station says "3 of 6" rather
       // than quietly presenting three as the whole offer.
-      total: (ZONES.find((zone) => zone.department === 'services')?.placements ?? []).length,
+      total: (visibleZones().find((zone) => zone.department === 'services')?.placements ?? []).length,
       selected,
     };
   };
@@ -721,6 +773,17 @@ const boot = (): ShowroomHost | null => {
   };
 
   const panel = new InspectionPanel(host, panelActions);
+
+  /**
+   * The photographs of the product being inspected.
+   *
+   * Mounted beside the panel rather than inside it: the panel is about the
+   * product's facts and the choice to add it, this is about looking at it, and
+   * keeping them separate means the photograph viewer can be shown to a customer
+   * who has only clicked a product on a counter, without also opening a quotation
+   * panel. The viewer never zooms the room — see `photos.ts`.
+   */
+  const photoViewer = new PhotoViewer();
   const addListeners = new Set<(detail: {
     publicId: string; name: string; kind: 'product' | 'service' | 'package'; quantity: number;
   }) => void>();
@@ -847,6 +910,12 @@ const boot = (): ShowroomHost | null => {
     });
     composeInspection(id);
     inspectionListeners.forEach((listener) => listener(true));
+
+    // Photographs, for this product only. Everything about them comes from the
+    // published gallery, so what is on screen is what Phantom uploaded.
+    const gallery = photosOf(id);
+    photoViewer.setPhotos(id, gallery?.photos ?? []);
+    if (photoViewer.isOpen) panel.root.insertBefore(photoViewer.root, panel.root.querySelector('.inspection-body'));
 
     // Verified pairings, asked of the server. `needs_verification` answers are
     // filtered out by the source, so this list only ever contains real claims.
@@ -1064,6 +1133,28 @@ const boot = (): ShowroomHost | null => {
     stage.dolly((currentSelection ? -event.deltaY : event.deltaY) * 0.0008);
   };
 
+  /**
+   * What the room opens on.
+   *
+   * The establishing pose aims down the hall at the island, which is right when
+   * the counters are full. When the counters are nearly empty — a new catalogue,
+   * or one that has only just started being photographed — that same pose is a
+   * close-up of an empty plinth, and it reads as a broken showroom rather than an
+   * honest one. So when the overview itself has no products but exactly one
+   * department does, the room opens in that department: the customer sees the
+   * product there is, instead of the furniture it is not standing on.
+   */
+  if (stage) {
+    // `visibleZones()` holds the seven departments; the overview places nothing.
+    const perDepartment = visibleZones().filter((zone) => zone.placements.length > 0);
+    if (perDepartment.length === 1) {
+      const only = perDepartment[0].department as DepartmentId;
+      // `goToDepartment` is the same path the department bar uses, so the bar,
+      // the chips and the camera cannot disagree about where the guest is.
+      stage.goToDepartment(only);
+    }
+  }
+
   canvas.addEventListener('pointerdown', onPointerDown);
   canvas.addEventListener('pointermove', onPointerMove);
   canvas.addEventListener('pointerup', onPointerUp);
@@ -1102,7 +1193,7 @@ const boot = (): ShowroomHost | null => {
         // Open the first product of the department from the canvas, so the room is
         // usable without hunting for a chip.
         if (currentSelection) break;
-        const first = ZONES.find((z) => z.department === currentDepartment)?.placements[0];
+        const first = visibleZones().find((z) => z.department === currentDepartment)?.placements[0];
         if (first) { stage.selectProduct(first.publicId); event.preventDefault(); }
         break;
       }
@@ -1241,10 +1332,23 @@ const previousDepartment = (current: DepartmentId): DepartmentId => {
 export default boot;
 
 if (host) {
-  const instance = boot();
-  host.__showroom = instance;
-  // The suites reach it off the element they already drive, not off `window`.
-  (window as unknown as { __showroomProbe?: unknown }).__showroomProbe = instance?.probe ?? null;
+  // Photographs first, then the room. `loadGallery` never rejects, so a visitor
+  // with no network still gets a showroom — an empty one, which is the truth
+  // when nothing has been photographed.
+  void loadGallery().then(() => {
+    // The element may be gone by the time the network answers: the customer can
+    // have left the page. Booting then would leak a Stage and a render loop.
+    if (!document.body.contains(host)) return;
+    const instance = boot();
+    host.__showroom = instance;
+    // The suites reach it off the element they already drive, not off `window`.
+    (window as unknown as { __showroomProbe?: unknown }).__showroomProbe = instance?.probe ?? null;
+    // The page waited for this: it can only treat a missing API as a failed
+    // engine once the engine has said it is done. `boot()` sets `data-state`
+    // synchronously, so this is the signal that the room exists (or refused).
+    if (!host.dataset.state) host.dataset.state = instance ? 'ready' : 'failed';
+    host.dispatchEvent(new CustomEvent('showroom:engine-ready'));
+  });
   // A second boot on the same element would create a second Stage and therefore a
   // second animation loop. The element itself is the guard.
   document.addEventListener('showroom:host-dispose', () => {
@@ -1254,4 +1358,4 @@ if (host) {
 }
 
 /** Re-exported so the test suite can assert the plan against the catalogue. */
-export { DEPARTMENTS, ZONES };
+export { DEPARTMENTS, ZONES, setGallery, photographableCount };

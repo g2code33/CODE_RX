@@ -57,7 +57,9 @@
 /* Small, persistent, top right. One of only two always-on chrome elements. */
 #showroom-selection {
   position: absolute;
-  top: 16px;
+  /* Below the page's own floating controls, which occupy the top-left corner of
+     the room on `/business/showroom`. */
+  top: 58px;
   right: 16px;
   display: inline-flex;
   align-items: center;
@@ -101,7 +103,7 @@
    is the answer to "where am I" that the brief requires. */
 #showroom-zone-label {
   position: absolute;
-  top: 16px;
+  top: 58px;
   left: 16px;
   margin: 0;
   padding: 7px 13px;
@@ -403,11 +405,11 @@
 }
 
 @media (max-width: 560px) {
-  #showroom-selection { top: 12px; right: 12px; font-size: 11px; max-width: 44vw; }
+  #showroom-selection { top: 50px; right: 12px; font-size: 11px; max-width: 44vw; }
   /* The bar is two rows here, so the strip above it needs less padding to stay
      clear of the fold. */
   #showroom-controls { padding-bottom: 10px; }
-  #showroom-zone-label { top: 12px; left: 12px; font-size: 10.5px; max-width: 44vw; }
+  #showroom-zone-label { top: 50px; left: 12px; font-size: 10.5px; max-width: 44vw; }
   #showroom-controls { padding-bottom: 12px; gap: 8px; }
   .dept { padding: 7px 8px; font-size: 11px; }
   .product-chip { padding: 7px 10px; font-size: 11px; }
@@ -489,7 +491,7 @@
   z-index: 4;
   display: flex;
   flex-direction: column;
-  width: min(320px, calc(100% - 28px));
+  width: min(340px, calc(100% - 28px));
   border-radius: 18px;
   background: rgba(255, 255, 255, 0.97);
   border: 1px solid rgba(20, 22, 26, 0.08);
@@ -1920,4 +1922,155 @@
   }
 
   #showroom-departments { padding: 5px; }
+}
+
+/* ------------------------------------------------------------- photographs */
+/*
+ * The product viewer. It sits at the top of the inspection column, above the
+ * facts, because the first question about a product is what it looks like.
+ *
+ * The frame is a fixed 4:3 box: a photograph that is 320x240, 1600x1200 or a
+ * square snapshot all occupy the same rectangle, so scrolling through a gallery
+ * does not make the panel jump up and down as the aspect ratio changes.
+ */
+.photo-viewer {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 12px 11px;
+  border-bottom: 1px solid rgba(20, 22, 26, 0.07);
+  background: #fff;
+}
+
+.photo-viewer[hidden] { display: none; }
+
+.photo-viewer-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.photo-viewer-title {
+  margin: 0;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #8a9099;
+}
+
+.photo-viewer-counter {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: #6b7280;
+}
+
+.photo-viewer-frame {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #f4f3f1;
+  cursor: grab;
+  touch-action: pan-y;
+}
+
+.photo-viewer-frame:focus-visible {
+  outline: 2px solid #1d4ed8;
+  outline-offset: 2px;
+}
+
+.photo-viewer-frame[data-dragging='true'] { cursor: grabbing; }
+
+.photo-viewer-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  transition: transform 160ms ease;
+  will-change: transform;
+  user-select: none;
+  pointer-events: none;
+}
+
+.photo-viewer-caption {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #4b5057;
+}
+
+.photo-viewer-caption[hidden] { display: none; }
+
+.photo-viewer-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.photo-viewer-button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid rgba(20, 22, 26, 0.1);
+  border-radius: 8px;
+  background: #fff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  color: #2a2d33;
+  cursor: pointer;
+}
+
+.photo-viewer-button:hover { border-color: rgba(29, 78, 216, 0.5); color: #1d4ed8; }
+.photo-viewer-button:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 1px; }
+
+.photo-viewer-zoom {
+  min-width: 42px;
+  text-align: center;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: #6b7280;
+}
+
+.photo-viewer-strip {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.photo-viewer-strip[hidden] { display: none; }
+
+.photo-viewer-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid rgba(20, 22, 26, 0.16);
+  border-radius: 50%;
+  background: #fff;
+  cursor: pointer;
+}
+
+.photo-viewer-thumb[data-active='true'] { background: #16181d; border-color: #16181d; }
+.photo-viewer-thumb:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 1px; }
+
+/*
+ * The viewer only exists in the side layout. In the phone sheet it would push
+ * the price and the Add button off the sheet, so the photograph is shown in the
+ * room itself (the picked product is already centred) and the sheet keeps to
+ * the facts.
+ */
+#showroom-inspection[data-layout='sheet'] .photo-viewer { display: none; }
+
+@media (max-height: 560px) and (min-width: 561px) {
+  .photo-viewer-frame { aspect-ratio: 16 / 9; }
 }

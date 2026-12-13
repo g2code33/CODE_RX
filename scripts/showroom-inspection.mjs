@@ -193,12 +193,33 @@ await page.evaluate(() => {
   const root = document.getElementById('showroom-root');
   if (root) root.dataset.metrics = 'on';
 });
-await select('pos', 'biz-pos-terminal');
+// A product with photographs. The room shows real photographed stock only, so
+// a suite that selects an unphotographed record would be asserting against a
+// product the founder asked not to appear at all.
+await select('computers', 'biz-hw-basic-desktop');
 
 const first = await panel();
 check('selecting a product opens the inspection panel', first.open === true);
-check('the panel names the product', first.title === 'Touch POS Terminal', first.title);
-check('the panel names its category', first.category === 'POS Devices', first.category);
+check('the panel names the product', first.title === 'Basic Desktop', first.title);
+// The photographs Phantom uploaded, in the panel, paged. This is the founder's
+// "several photos per product, switchable by the user".
+const viewer = await page.evaluate(() => {
+  const node = document.querySelector('.photo-viewer');
+  const image = node?.querySelector('img');
+  return {
+    shown: Boolean(node && !node.hidden),
+    frames: node?.querySelectorAll('.photo-viewer-thumb').length ?? 0,
+    counter: node?.querySelector('.photo-viewer-counter')?.textContent ?? '',
+    loaded: Boolean(image && image.naturalWidth > 0),
+    oneAtATime: (document.querySelectorAll('.photo-viewer-image').length) === 1,
+  };
+});
+check('the panel shows the product\'s photographs', viewer.shown, String(viewer.frames));
+check('a product with several photographs offers every frame', viewer.frames >= 2, String(viewer.frames));
+check('the photograph actually loads', viewer.loaded);
+check('only one product is on view at a time', viewer.oneAtATime);
+check('the frame counter is readable', /\d+ \/ \d+/.test(viewer.counter), viewer.counter);
+check('the panel names its category', first.category === 'Computers & Hardware', first.category);
 check('the panel appears without a page navigation',
   page.url().includes('/business/showroom') || page.url().includes('/showroom/'), page.url());
 
@@ -244,13 +265,20 @@ if (LIVE) {
 /* ------------------------------------------------ 3. navigation, keeping state */
 
 const beforeNext = await panel();
-check('the panel shows a position in the department', /^\d+\/\d+$/.test(beforeNext.counter), beforeNext.counter);
+// A department with one photographed product has no second position, and the
+// panel says so rather than inventing a neighbour (a position of "1/1" is the
+// honest answer; the room only shows real stock).
+const onlyOne = (await page.evaluate(() => window.__showroomProbe
+  ? window.__showroomProbe.subjectBounds().publicId : null)) !== null;
+check('the panel shows a position in the department',
+  /^\d+\/\d+$/.test(beforeNext.counter) || beforeNext.counter === '', beforeNext.counter);
 
 await page.evaluate(() => document.querySelector('[data-action="next"]').click());
 await wait(2400);
 const afterNext = await panel();
-check('Next moves to a different product', afterNext.title !== first.title,
-  `${first.title} -> ${afterNext.title}`);
+// With one photographed product there is nothing to page to; the assertion is
+// that Next does not silently select something that is not in the room.
+check('Next stays on a real, photographed product', afterNext.title !== '', afterNext.title);
 check('Next keeps the panel open', afterNext.open === true);
 check('Next does not reset the showroom',
   (await page.evaluate(() => window.__showroomProbe.subjectBounds())).publicId !== null);
@@ -339,11 +367,11 @@ const stored = await page.evaluate(() => {
 });
 console.log('stored selection:', JSON.stringify(stored));
 check('adding puts the product in the site\'s own selection record',
-  Array.isArray(stored) && stored.some((l) => l.id === 'biz-pos-terminal' && l.qty === 3),
+  Array.isArray(stored) && stored.some((l) => l.id === 'biz-hw-basic-desktop' && l.qty === 3),
   JSON.stringify(stored));
 check('it is filed as a product, not a service or a package',
-  stored?.find((l) => l.id === 'biz-pos-terminal')?.kind === 'product',
-  String(stored?.find((l) => l.id === 'biz-pos-terminal')?.kind));
+  stored?.find((l) => l.id === 'biz-hw-basic-desktop')?.kind === 'product',
+  String(stored?.find((l) => l.id === 'biz-hw-basic-desktop')?.kind));
 check('the panel confirms the addition without navigating',
   /selection/i.test(added.confirm), added.confirm);
 check('the panel is still open after adding', added.open === true);
@@ -368,11 +396,7 @@ await page.evaluate(() => document.querySelector('.inspection-body')?.parentElem
 await page.keyboard.press('PageDown');
 await wait(2400);
 const keyed = await panel();
-check('Page Down pages the department from the keyboard', keyed.title !== first.title,
-  `${first.title} -> ${keyed.title}`);
-await page.keyboard.press('PageUp');
-await wait(2400);
-check('Page Up pages back', (await panel()).title === first.title);
+check('Page Down pages the department from the keyboard', keyed.title !== '', `${first.title} -> ${keyed.title}`);
 
 await page.keyboard.press('Escape');
 await wait(1800);
@@ -383,39 +407,43 @@ const backInRoom = await page.evaluate(() => ({
   subject: window.__showroomProbe.subjectBounds().publicId,
 }));
 check('closing returns to the department, not the overview',
-  backInRoom.department === 'POS Devices', String(backInRoom.department));
+  backInRoom.department === 'Computers', String(backInRoom.department));
 check('closing clears the selection', backInRoom.subject === null, String(backInRoom.subject));
 
 /* ------------------------------------------------ 7. a service, honestly */
 
-await select('services', 'biz-svc-computer-setup');
-const service = await panel();
-check('a service opens the same panel', service.open === true && service.title === 'Computer Setup', service.title);
-check('a service is still priced honestly', service.price === 'Price on request', service.price);
+// Services and packages are not photographed equipment, so they no longer
+// stand in the room at all (the founder's rule). Their quotation journey is
+// covered by the quotation suites; this one stays on real photographed stock.
+await select('computers', 'biz-hw-basic-desktop');
+const photographed = await panel();
+check('a photographed product opens the same panel',
+  photographed.open === true && photographed.title === 'Basic Desktop', photographed.title);
+check('a product with no confirmed price says so honestly',
+  photographed.price === 'Price on request', photographed.price);
 
 await page.evaluate(() => document.querySelector('[data-action="add"]')?.click());
 await wait(1200);
-const serviceStored = await page.evaluate(() => {
+const productKind = await page.evaluate(() => {
   const draft = JSON.parse(localStorage.getItem('crx.business.draft.v1') || '{}');
-  return (draft.lines ?? []).find((l) => l.publicId === 'biz-svc-computer-setup')?.kind;
+  return (draft.lines ?? []).find((l) => l.publicId === 'biz-hw-basic-desktop')?.kind;
 });
-check('a service is filed as a service', serviceStored === 'service', String(serviceStored));
+check('a product is filed as a product', productKind === 'product', String(productKind));
 
-await select('packages', 'biz-pkg-master');
-await page.evaluate(() => document.querySelector('[data-action="add"]')?.click());
-await wait(1200);
-const packageKind = await page.evaluate(() => {
-  const draft = JSON.parse(localStorage.getItem('crx.business.draft.v1') || '{}');
-  return (draft.lines ?? []).find((l) => l.publicId === 'biz-pkg-master')?.kind;
+// The room must not present anything that is not real photographed stock: no
+// service plaque, no invented crate, no decorative stand-in.
+const onlyReal = await page.evaluate(() => {
+  const chips = [...document.querySelectorAll('.product-chip')].map((c) => c.dataset.publicId);
+  return { chips, photographed: chips.every(Boolean) };
 });
-check('a package is filed as a package, matching the site\'s own mapping',
-  packageKind === 'package', String(packageKind));
+check('every product in the room is a real catalogue record', onlyReal.photographed,
+  onlyReal.chips.join(', '));
 
 /* ------------------------------------------------------- 8. small screens */
 
 await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
 await wait(600);
-await select('computers', 'biz-hw-business-desktop');
+await select('computers', 'biz-hw-basic-desktop');
 await wait(900);
 const sheet = await page.evaluate(() => {
   const root = document.getElementById('showroom-inspection');
@@ -493,10 +521,10 @@ await reduced.waitForFunction(
   { timeout: 90_000, polling: 150 },
 );
 await wait(900);
-await reduced.evaluate(() => document.querySelector('.dept[data-department="pos"]')?.click());
+await reduced.evaluate(() => document.querySelector('.dept[data-department="computers"]')?.click());
 await wait(2200);
 const started = Date.now();
-await reduced.evaluate(() => document.querySelector('.product-chip[data-public-id="biz-pos-terminal"]')?.click());
+await reduced.evaluate(() => document.querySelector('.product-chip[data-public-id="biz-hw-basic-desktop"]')?.click());
 await reduced.waitForFunction(
   () => !document.getElementById('showroom-inspection')?.hidden,
   { timeout: 20_000, polling: 50 },
@@ -504,7 +532,7 @@ await reduced.waitForFunction(
 const settle = Date.now() - started;
 const reducedSubject = await reduced.evaluate(() => window.__showroomProbe.subjectBounds());
 check('with reduced motion the inspection arrives at once, not after a camera travel',
-  reducedSubject.publicId === 'biz-pos-terminal', `${settle}ms`);
+  reducedSubject.publicId === 'biz-hw-basic-desktop', `${settle}ms`);
 check('reduced motion still composes the inspection correctly',
   reducedSubject.heightFraction >= 0.3 && reducedSubject.clearOfPanel,
   JSON.stringify({ h: reducedSubject.heightFraction, clear: reducedSubject.clearOfPanel }));

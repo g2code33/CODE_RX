@@ -169,22 +169,69 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
       setPhase('fallback');
       return () => { aliveRef.current = false; };
     }
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      setReason('offline');
-      setPhase('fallback');
-      return () => { aliveRef.current = false; };
-    }
+    /**
+     * Is the engine already in hand?
+     *
+     * The service worker keeps `/showroom/showroom.js` in its own cache, so an
+     * offline visitor who has opened the room once still has it. `navigator.onLine`
+     * is not the question — on a shop floor it reports "online" on a hotspot with
+     * no route out, and it reports "offline" for a laptop whose Wi-Fi is off while
+     * the engine sits in the cache. Asking the cache is the only honest check, and
+     * a first visit offline is still handled by the catch below.
+     */
+    const engineCached = async (): Promise<boolean> => {
+      try {
+        if (!('caches' in window)) return false;
+        const cache = await caches.open('code-rx-showroom-engine');
+        return Boolean(await cache.match(SHOWROOM_URL));
+      } catch {
+        return false;
+      }
+    };
 
     setPhase('starting');
 
     // The dynamic import is the whole architecture in one line: the engine is
     // requested here and nowhere else, so no other page can pull it in.
-    import(/* @vite-ignore */ SHOWROOM_URL as string)
+    //
+    // It is attempted twice before the room is called broken. A single aborted
+    // chunk request — a tunnel, a proxy, a suspended tab — used to throw the
+    // customer straight onto the catalogue page and read as "the showroom is
+    // down", which is not what had happened.
+    const loadEngine = () => import(/* @vite-ignore */ SHOWROOM_URL as string);
+    const attempt = async () => {
+      try {
+        return await loadEngine();
+      } catch (first) {
+        // A cached copy is served by the worker without touching the network, so
+        // this retry is genuinely a second chance rather than the same request.
+        if (!(await engineCached())) throw first;
+        return loadEngine();
+      }
+    };
+
+    attempt()
       .then(() => {
         if (!aliveRef.current) return;
         const host = mountRef.current as HostElement | null;
         if (!host) return;
         // The chunk boots itself on import when it finds its host element.
+        //
+        // It no longer boots *immediately*: the room is built from published
+        // photographs, so the engine reads the gallery first and then builds
+        // itself with the right contents. That wait must not be read as a
+        // failure, so this waits for the engine's own signal before deciding.
+        const booted = host.__showroom
+          ? Promise.resolve()
+          : new Promise<void>((resolve) => {
+              let done = false;
+              const finish = () => { if (!done) { done = true; resolve(); } };
+              host.addEventListener('showroom:engine-ready', finish, { once: true });
+              // Belt and braces: a script that never signals must not hang the
+              // page in 'starting' for ever.
+              window.setTimeout(finish, 8000);
+            });
+        return booted.then(() => {
         const api = host.__showroom ?? null;
         if (!api) {
           setReason('engine-failed');
@@ -250,10 +297,13 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
           return;
         }
         setPhase('ready');
+        });
       })
-      .catch(() => {
+      .catch(async () => {
         if (!aliveRef.current) return;
-        setReason('engine-failed');
+        // Say which one it was. "The 3D showroom could not download" is true but
+        // unhelpful when the actual cause is that there is no connection.
+        setReason(await engineCached() ? 'engine-failed' : (navigator.onLine === false ? 'offline' : 'engine-failed'));
         setPhase('fallback');
       });
 
@@ -348,44 +398,46 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
     );
   }
 
+  /*
+   * The room is the page.
+   *
+   * It used to be a 976x700 card floating in a page: a 69px division header, a
+   * strip of chrome above it, a footer 311px below it, rounded corners and a
+   * border. The founder's sentence for it was "the showroom must cover the
+   * entire page", and that is what this is — the mount fills the viewport
+   * underneath the division's one control strip and nothing else is on screen.
+   *
+   * Height is expressed as `100dvh` minus the header, via a custom property, so
+   * the room is the viewport on every device rather than a fraction of it. The
+   * fallback for a browser without `dvh` is `100vh`, which is the old behaviour
+   * rather than a broken layout.
+   */
   return (
-    <div data-testid="showroom-shell" className="relative">
-      <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+    <div data-testid="showroom-shell" className="showroom-page">
+      {/* The only chrome over the room: one way back, and what to do next. It
+          floats on the canvas instead of sitting above it, so no pixel of height
+          is spent on a toolbar. */}
+      <div className="showroom-page-bar">
         <button
           type="button"
           onClick={exit}
-          className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-slate-300"
+          className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white/90 px-3 py-1.5 text-xs font-semibold text-slate-700 backdrop-blur hover:border-slate-300"
         >
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
           Catalogue
         </button>
-        {/* No "prototype" label. This is the division's own showroom, presented to a
-            customer; a build label in the header is a note to ourselves. */}
-        <p className="text-xs font-medium text-slate-500">Walk around, then ask for a written quotation.</p>
+        {/* One control, nothing else. The room carries its own department bar,
+            zone label and selection pill; a sentence up here only fought them for
+            the same corner of the screen. */}
+        <span aria-hidden="true" />
       </div>
 
-      {/* The engine's mount point. Its height is fixed here rather than by the
-          engine, so the page does not reflow when the canvas arrives — and it is a
-          custom property, not a literal, so a short viewport can size the room to
-          the screen instead of to 78% of it. On a landscape phone the literal put the
-          category bar below the fold; the `max-height` rule in `index.css` brings the
-          whole surface onto one screen. */}
-      <div
-        className="relative mx-auto max-w-5xl px-4 sm:px-6"
-        style={{ paddingBottom: '0.75rem' }}
-      >
+      <div className="showroom-page-stage">
         <div
           id="showroom-root"
           ref={mountRef}
           data-state={busy ? 'starting' : 'ready'}
-          className="relative overflow-hidden rounded-2xl border border-slate-200 bg-[#f2f0ec] shadow-sm"
-          /*
-           * The height comes from `--showroom-h`, which defaults where the variable is
-           * defined (src/index.css). It cannot be set here: an inline height beats any
-           * stylesheet rule, so a media query could never shrink the room on a short
-           * screen — measured at 780×390, the bar stayed 44 px below the fold.
-           */
-          style={{ height: 'var(--showroom-h)' }}
+          className="showroom-page-canvas relative h-full w-full overflow-hidden bg-[#f2f0ec]"
         >
           <canvas
             id="showroom-canvas"

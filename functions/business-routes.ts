@@ -325,6 +325,112 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
     });
   });
 
+  /**
+   * The pictures a customer is allowed to see, per product.
+   *
+   * This exists because the showroom has to be built out of real photographs and
+   * nothing else: "if no images are provided for an item show nothing… only real
+   * items uploaded by PHANTOM should show". The room needs to know, before it
+   * places anything on a counter, which products actually have a published image
+   * — and it needs the URLs to put on the screens and stands.
+   *
+   * One request for the whole catalogue rather than one per product: the room
+   * populates seven departments at once, and forty-five round trips is how a
+   * showroom ends up loading a blank room and filling it in front of the guest.
+   *
+   * Only `is_public = 1 AND status = 'published'` assets are listed, so a draft
+   * photograph cannot be discovered by reading this response. A product with no
+   * such asset simply does not appear.
+   */
+  app.get('/api/business/products/gallery', async (c: any) => {
+    await ensureBusinessCatalogue(c.env);
+    const db: D1Database = c.env.DB;
+    try {
+      const rows = await db.prepare(
+        `SELECT m.owner_id AS publicId, m.id, m.width, m.height, m.alt_text, m.caption,
+                m.sort_order, m.is_primary
+           FROM business_media_assets m
+           JOIN business_products p
+             ON p.public_id = m.owner_id AND p.unit_id = m.unit_id
+          WHERE m.owner_type = 'product'
+            AND m.is_public = 1
+            AND m.status = 'published'
+            AND p.status = 'published'
+            AND p.unit_id = ?
+            AND EXISTS (SELECT 1 FROM business_units u WHERE u.id = p.unit_id AND u.lifecycle = 'active')
+          ORDER BY m.owner_id ASC, m.is_primary DESC, m.sort_order ASC, m.created_at ASC`,
+      ).bind(BUSINESS_UNIT_ID).all<any>();
+
+      const byProduct = new Map<string, any[]>();
+      for (const row of rows.results || []) {
+        const list = byProduct.get(row.publicId) || [];
+        list.push({
+          id: row.id,
+          url: `/api/business/products/photos/${row.id}`,
+          width: row.width,
+          height: row.height,
+          altText: row.alt_text || '',
+          caption: row.caption || '',
+          // The one the founder marked as the shot that shows on the stand.
+          isPrimary: Number(row.is_primary) === 1,
+        });
+        byProduct.set(row.publicId, list);
+      }
+
+      const products = [...byProduct.entries()].map(([publicId, photos]) => ({
+        publicId,
+        photos,
+        primary: photos.find((photo) => photo.isPrimary) || photos[0],
+      }));
+
+      return c.json({
+        success: true,
+        data: products,
+        meta: { productsWithPhotos: products.length, photos: (rows.results || []).length },
+      });
+    } catch (error: any) {
+      console.error('[code-rx] public gallery failed:', error?.message || error);
+      return c.json({ success: false, error: 'The product pictures could not be loaded.' }, 500);
+    }
+  });
+
+  /**
+   * Serve a published product photograph.
+   *
+   * Public on purpose — a customer's browser has to be able to show it without a
+   * token — and gated on the row's own publication state, re-read per request, so
+   * unpublishing a photograph takes it off the internet immediately rather than
+   * whenever a cache decides to expire.
+   */
+  app.get('/api/business/products/photos/:id', async (c: any) => {
+    const db: D1Database = c.env.DB;
+    const bucket = c.env.BUCKET;
+    const id = c.req.param('id');
+    try {
+      const row = await db.prepare(
+        `SELECT r2_key, mime FROM business_media_assets
+          WHERE id = ? AND owner_type = 'product'
+            AND is_public = 1 AND status = 'published' LIMIT 1`,
+      ).bind(id).first<any>();
+      if (!row) return c.json({ success: false, error: 'Not found' }, 404);
+      const object = await bucket.get(row.r2_key);
+      if (!object) return c.json({ success: false, error: 'Not found' }, 404);
+      return new Response(object.body, {
+        headers: {
+          'Content-Type': row.mime || 'image/jpeg',
+          // A photograph is immutable once published under its id; if it is
+          // replaced the id changes. Long cache, but revalidate so an unpublish
+          // is honoured within a day.
+          'Cache-Control': 'public, max-age=86400',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
+    } catch (error: any) {
+      console.error('[code-rx] public photo read failed:', error?.message || error);
+      return c.json({ success: false, error: 'That picture could not be loaded.' }, 500);
+    }
+  });
+
   app.get('/api/business/products/:publicId', async (c: any) => {
     await ensureBusinessCatalogue(c.env);
     const publicId = c.req.param('publicId');
@@ -3719,11 +3825,18 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
           `SELECT id FROM business_products WHERE public_id = ? LIMIT 1`,
         ).bind(ownerId).first<any>();
         if (product) {
+          // `business_media.alt_text` is NOT NULL — it predates the asset table.
+          // Passing NULL here threw a constraint error *after* the file was
+          // safely stored, so an upload with the description left blank came back
+          // as "That image could not be saved", which was both alarming and
+          // untrue: the image had been saved. An alt text is optional on the
+          // product (the asset table allows NULL); this mirror stores the empty
+          // string and the reader treats it as absent.
           await db.prepare(
             `INSERT INTO business_media (id, product_id, kind, r2_key, alt_text, width, height, sort_order, is_primary)
              VALUES (?, ?, 'image', ?, ?, ?, ?, ?, ?)`,
           ).bind(
-            `bmd_${randomToken().slice(0, 20)}`, product.id, key, altText || null,
+            `bmd_${randomToken().slice(0, 20)}`, product.id, key, altText || '',
             sniff.width, sniff.height, sortOrder, isFirst ? 1 : 0,
           ).run();
         }
@@ -3754,8 +3867,18 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
         },
       }, 201);
     } catch (error: any) {
+      // Say what actually went wrong. "That image could not be saved" was the
+      // answer to every failure — a disk fault, a constraint violation, a size
+      // rejection — and it told nobody anything, least of all which upload to
+      // retry. The detail is developer-facing but the sentence is honest.
       console.error('[code-rx] media upload failed:', error?.message || error);
-      return c.json({ success: false, error: 'That image could not be saved.' }, 500);
+      const detail = String(error?.message || '');
+      const message = /too many|busy|locked|timeout/i.test(detail)
+        ? 'The server was busy while saving that image. Try again in a moment.'
+        : /constraint|NOT NULL|UNIQUE/i.test(detail)
+          ? 'That image could not be recorded because of a storage constraint. Nothing was lost — try again, and if it repeats, report this exact message.'
+          : 'That image could not be saved.';
+      return c.json({ success: false, error: message, detail: detail.slice(0, 200) || undefined }, 500);
     }
   });
 
@@ -3832,6 +3955,63 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
   });
 
   /** Publish, reorder or remove an asset. Removal archives; it never deletes the object. */
+  /**
+   * Choose which photograph stands for the product.
+   *
+   * The founder's requirement, verbatim: "which photo shows on the stand". It is
+   * a decision about one product, so it is one endpoint that sets exactly one
+   * primary asset and clears the rest in the same transaction-shaped pair of
+   * statements. There is no state in which two photographs both claim to be the
+   * one on the stand, which is the bug a per-asset boolean invites.
+   *
+   * The legacy `business_media.is_primary` mirror is updated with it, because
+   * that is the copy the older public product reader still consults.
+   */
+  app.post('/api/business/admin/catalogue/products/:publicId/primary-photo', requireAuth, async (c: any) => {
+    const gate = await requireBusinessStaff(c, 'business.catalogue.edit');
+    if ('deny' in gate) return gate.deny;
+    const actor = gate.actor;
+    const db: D1Database = c.env.DB;
+    const publicId = c.req.param('publicId');
+    const body = await readJson(c.req.raw);
+    const mediaId = String(body?.mediaId || '').trim();
+    if (!mediaId) return c.json({ success: false, error: 'Which photograph?' }, 422);
+
+    try {
+      const product = await db.prepare(
+        `SELECT id FROM business_products WHERE unit_id = ? AND public_id = ? LIMIT 1`,
+      ).bind(BUSINESS_UNIT_ID, publicId).first<any>();
+      if (!product) return c.json({ success: false, error: 'Not found' }, 404);
+
+      const asset = await db.prepare(
+        `SELECT id FROM business_media_assets
+          WHERE id = ? AND owner_type = 'product' AND owner_id = ? AND status != 'archived' LIMIT 1`,
+      ).bind(mediaId, publicId).first<any>();
+      if (!asset) return c.json({ success: false, error: 'That photograph is not on this product.' }, 404);
+
+      await db.prepare(
+        `UPDATE business_media_assets SET is_primary = 0, updated_at = ?
+          WHERE owner_type = 'product' AND owner_id = ? AND is_primary = 1`,
+      ).bind(new Date().toISOString(), publicId).run();
+      await db.prepare(
+        `UPDATE business_media_assets SET is_primary = 1, updated_at = ? WHERE id = ?`,
+      ).bind(new Date().toISOString(), mediaId).run();
+      await db.prepare(
+        `UPDATE business_media SET is_primary = 0 WHERE product_id = ?`,
+      ).bind(product.id).run();
+      await db.prepare(
+        `UPDATE business_media SET is_primary = 1 WHERE product_id = ? AND r2_key IN
+           (SELECT r2_key FROM business_media_assets WHERE id = ?)`,
+      ).bind(product.id, mediaId).run();
+
+      await audit(db, actor, 'business.media.primary', 'business_product', publicId, { mediaId });
+      return c.json({ success: true, data: { publicId, mediaId } });
+    } catch (error: any) {
+      console.error('[code-rx] primary photo failed:', error?.message || error);
+      return c.json({ success: false, error: 'That choice could not be saved.' }, 500);
+    }
+  });
+
   app.put('/api/business/admin/catalogue/media/:id', requireAuth, async (c: any) => {
     const gate = await requireBusinessStaff(c, 'business.catalogue.edit');
     if ('deny' in gate) return gate.deny;

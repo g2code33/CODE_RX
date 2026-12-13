@@ -150,7 +150,7 @@ export const BizNav = ({
               beneath. The parent name is text, not a second logo. */}
           <a
             href={businessPath('home')}
-            className="flex min-w-0 items-center gap-2.5 no-underline"
+            className="flex min-w-0 shrink-0 items-center gap-2.5 overflow-hidden no-underline lg:max-w-[11.5rem]"
             aria-label={`${BUSINESS_NAME} home`}
           >
             <img
@@ -158,27 +158,41 @@ export const BizNav = ({
               alt=""
               width={40}
               height={40}
-              className="h-9 w-9 shrink-0 object-contain sm:h-10 sm:w-10"
+              className="h-8 w-8 shrink-0 object-contain"
               loading="eager"
               decoding="async"
             />
+            {/* The wordmark keeps its full name on a phone, where there is room,
+                and shortens to "Business Solutions" on one line once the link
+                rail appears — nine destinations plus a full brand leaves the
+                brand about 100px, which is how "Code Rx Soc…" over "BUSI…"
+                ended up clipped on every wide screen. The full name is still in
+                the link's accessible label, so nothing is lost to a screen
+                reader. */}
             <span className="flex min-w-0 flex-col leading-tight">
-              <span className="truncate text-[0.9rem] font-extrabold tracking-tight text-[var(--biz-text)]">
+              <span className="truncate text-[0.9rem] font-extrabold tracking-tight text-[var(--biz-text)] lg:hidden">
                 {BUSINESS_PARENT}
               </span>
-              <span className="truncate text-[0.62rem] font-bold uppercase tracking-[0.16em] text-[var(--biz-accent)]">
+              <span className="truncate text-[0.62rem] font-bold uppercase tracking-[0.16em] text-[var(--biz-accent)] lg:hidden">
                 Business Solutions
+              </span>
+              <span className="hidden truncate text-[0.82rem] font-extrabold tracking-tight text-[var(--biz-text)] lg:block">
+                Business <span className="text-[var(--biz-accent)]">Solutions</span>
               </span>
             </span>
           </a>
 
           {/* Desktop rail. Hidden below 1024px, where the sheet takes over. */}
-          <nav className="hidden items-center gap-0.5 lg:flex" aria-label="Business Solutions">
+          <nav className="hidden min-w-0 items-center gap-0.5 lg:flex" aria-label="Business Solutions">
             {NAV_PAGES.map((page) => (
               <a
                 key={page.id}
                 href={businessPath(page.id)}
                 className="biz-nav-link"
+                /* The label is the control; below `xl` the rail is already at
+                   full width, and the twenty pixels a letter-spacing tweak buys
+                   is the difference between "Build Your Setup" and "Build Your
+                   Setu…". */
                 aria-current={current === page.id ? 'page' : undefined}
               >
                 {page.label}
@@ -190,9 +204,11 @@ export const BizNav = ({
           <div className="hidden items-center gap-2 lg:flex">
             {/* The way back to the institution. Always present, always the same
                 destination: the site root. */}
-            <a href={societyPath()} className="biz-btn biz-btn--quiet biz-btn--inline">
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-              Code Rx Society
+            {/* Icon-only from `lg`, where the rail needs every pixel; the label is
+                still the link's accessible name and still visible in the phone sheet. */}
+            <a href={societyPath()} className="biz-btn biz-btn--quiet biz-btn--inline whitespace-nowrap" aria-label="Back to Code Rx Society" title="Back to Code Rx Society">
+              <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="hidden 2xl:inline">Code Rx Society</span>
             </a>
             {onOpenPortal && (
               <button

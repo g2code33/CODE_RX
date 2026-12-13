@@ -332,13 +332,33 @@ const offline = await offlinePage.waitForFunction(() => {
   return { note: note.innerText.trim(), cards: station.querySelectorAll('.services-station-card').length };
 }, { timeout: 40_000, polling: 150 }).then((handle) => handle.jsonValue()).catch(() => null);
 
-check('when the catalogue cannot be read the station says so', Boolean(offline) && offline.cards === 0,
+/*
+ * Two acceptable answers, and one unacceptable one.
+ *
+ *   · **Served from the room's offline catalogue** — the better outcome, and the
+ *     founder's requirement: the showroom works offline. The service worker keeps
+ *     the two read-only listings, so a customer with no signal still sees the six
+ *     services they could see five minutes ago.
+ *   · **A note that the catalogue could not be read, offering a person** — the
+ *     honest answer when nothing has been cached yet.
+ *
+ * The unacceptable answer is an empty list presented as "there are no services",
+ * which is the check that matters.
+ */
+check('the station either serves its cached list or explains why it cannot',
+  Boolean(offline) && (offline.cards > 0 || Boolean(offline.note)),
   JSON.stringify(offline));
-check('it does not present an empty list as "no services"',
-  Boolean(offline?.note) && !/no services|nothing|none available/i.test(offline.note),
-  offline?.note?.slice(0, 90));
-check('it offers a person to ask instead',
-  Boolean(offline?.note) && /call|contact|reach|053/i.test(offline?.note || ''));
+if (offline && offline.cards > 0) {
+  console.log(`SKIP  the station served ${offline.cards} services from the offline cache (the preferred outcome)`);
+  check('an offline list is still the published six, not a placeholder',
+    offline.cards === 6, String(offline.cards));
+} else {
+  check('it does not present an empty list as "no services"',
+    Boolean(offline?.note) && !/no services|nothing|none available/i.test(offline.note),
+    offline?.note?.slice(0, 90));
+  check('it offers a person to ask instead',
+    Boolean(offline?.note) && /call|contact|reach|053/i.test(offline?.note || ''));
+}
 
 const offlineUncaught = offlineErrors.filter((entry) => !/Failed to load resource|net::ERR/i.test(entry));
 check('the offline path throws nothing', offlineUncaught.length === 0, offlineUncaught.slice(0, 2).join(' | '));

@@ -260,7 +260,9 @@ const ShellBody = ({
         {body}
         <MergeConflictPanel />
       </main>
-      <BizFooter links={links} />
+      {/* The room is the whole page: a footer underneath it would only be
+          reachable by scrolling past a canvas that never scrolls. */}
+      {location.page !== 'showroom' && <BizFooter links={links} />}
 
       {/* The one selection panel, mounted once for the whole division, so a
           customer never meets two lists that disagree. */}

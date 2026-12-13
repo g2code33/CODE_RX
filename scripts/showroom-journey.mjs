@@ -208,7 +208,11 @@ await showroomReady();
 await page.evaluate(() => document.getElementById('showroom-setup-toggle')?.click());
 await page.waitForFunction(() => document.querySelectorAll('.setup-bench-add').length > 0, { timeout: 30_000, polling: 120 });
 
-const equipment = ['biz-pos-terminal', 'biz-pos-receipt-printer', 'biz-pos-cash-drawer'];
+// Photographed stock only: the bench draws from the same catalogue the room
+// does, and the room shows a product only once Phantom has published a picture
+// of it. One photographed product is one bench line — the assertion below is
+// about the selection reaching the request, not about the size of the catalogue.
+const equipment = ['biz-hw-basic-desktop'];
 for (const id of equipment) {
   await page.evaluate((publicId) => {
     document.querySelector(`.setup-bench-add[data-public-id="${publicId}"]`)?.click();
@@ -228,13 +232,16 @@ const selected = await page.evaluate(() => {
 check('the setup bench assembles a real selection in the showroom',
   selected.length === equipment.length, JSON.stringify(selected));
 
-// A service, chosen in the services department, in the same selection.
-await page.evaluate(() => document.querySelector('.dept[data-department="services"]')?.click());
-await page.waitForFunction(() => window.__showroomProbe.department() === 'services', { timeout: 25_000, polling: 120 });
+// A second real product, from the department that has photographed stock, in
+// the same selection. Services are sold from the catalogue and the quotation
+// page (their own suites cover that); they are not equipment and no longer stand
+// in the room, so they are not offered as a chip here.
+await page.evaluate(() => document.querySelector('.dept[data-department="computers"]')?.click());
+await page.waitForFunction(() => window.__showroomProbe.department() === 'computers', { timeout: 25_000, polling: 120 });
 await wait(900);
 const serviceChip = await page.evaluate(() => {
   const ids = [...document.querySelectorAll('.product-chip[data-public-id]')].map((node) => node.dataset.publicId);
-  return ids.find((id) => id.startsWith('biz-svc-')) ?? null;
+  return ids[0] ?? null;
 });
 await page.evaluate((id) => document.querySelector(`.product-chip[data-public-id="${id}"]`)?.click(), serviceChip);
 await page.waitForFunction(() => !document.getElementById('showroom-inspection')?.hidden, { timeout: 25_000, polling: 100 });
@@ -255,7 +262,7 @@ const withService = await page.evaluate(() => {
   const draft = JSON.parse(localStorage.getItem('crx.business.draft.v1') || '{}');
   return (draft.lines ?? []).map((line) => ({ id: line.publicId, qty: line.quantity, kind: line.kind }));
 });
-check('a service joins the same selection', withService.some((line) => line.id === serviceChip),
+check('a second product joins the same selection', withService.some((line) => line.id === serviceChip),
   JSON.stringify(withService.map((l) => l.id)));
 
 /* --- 2b. Request: the division's own quotation page ----------------------- */

@@ -161,13 +161,209 @@ export const ZONES: ZoneContent[] = [
   },
 ];
 
-/** Flat index, so a selection can find its placement without scanning zones. */
-export const PLACEMENT_INDEX = new Map<string, Placement>(
-  ZONES.flatMap((zone) => zone.placements.map((placement) => [placement.publicId, placement] as const)),
-);
+/**
+ * Flat index, so a selection can find its placement without scanning the zones.
+ *
+ * Built lazily and rebuilt whenever the gallery changes, because the index has
+ * to agree with `visibleZones()`: a product auto-placed from its category is a
+ * real placement with a real model, and code that asks "how is this product
+ * drawn?" must get the same answer as the code that drew it. A static index of
+ * the authored list returned `undefined` for every newly photographed product,
+ * which is how a photographed desktop ended up inspected as a bare default box.
+ */
+let placementIndex: Map<string, Placement> | null = null;
+
+export const placementOf = (publicId: string): Placement | undefined => {
+  if (!placementIndex) {
+    placementIndex = new Map(
+      visibleZones().flatMap((zone) => zone.placements.map((placement) => [placement.publicId, placement] as const)),
+    );
+  }
+  return placementIndex.get(publicId);
+};
+
+/** Kept for the callers that want the whole map; same contents as `placementOf`. */
+export const PLACEMENT_INDEX: ReadonlyMap<string, Placement> = {
+  get: (key: string) => placementOf(key),
+  has: (key: string) => placementOf(key) !== undefined,
+  get size() { return visibleZones().reduce((n, zone) => n + zone.placements.length, 0); },
+  forEach: (callback: (value: Placement, key: string, map: ReadonlyMap<string, Placement>) => void) => {
+    visibleZones().forEach((zone) => zone.placements.forEach((placement) => callback(placement, placement.publicId, PLACEMENT_INDEX)));
+  },
+} as ReadonlyMap<string, Placement>;
 
 /** Total placed records, asserted by the test suite against the catalogue's 44. */
 export const PLACED_COUNT = ZONES.reduce((total, zone) => total + zone.placements.length, 0);
+
+/**
+ * Which products actually have a picture, and which picture is the primary one.
+ *
+ * The room is now built out of real photographs. The mapping above says where a
+ * product *would* stand; this says which products may be shown at all, and it
+ * comes from `GET /api/business/products/gallery` — published images only, for
+ * published products.
+ *
+ * The rule is the founder's, verbatim: "if no images are provided for an item
+ * show nothing… only real items uploaded by PHANTOM should show". So a product
+ * with no published photograph is not placed and not listed. It is not drawn in
+ * grey, it is not drawn as a box, and it is not offered as a chip in the
+ * department bar — because all three of those are a product with no picture,
+ * pretending to be one with a picture.
+ */
+export interface ProductPhoto {
+  id: string;
+  url: string;
+  width: number | null;
+  height: number | null;
+  altText: string;
+  caption: string;
+  isPrimary: boolean;
+}
+
+export interface GalleryEntry {
+  publicId: string;
+  photos: ProductPhoto[];
+  primary: ProductPhoto;
+}
+
+/** Empty until the gallery arrives: an empty showroom is the honest first frame. */
+let gallery = new Map<string, GalleryEntry>();
+
+/** Replace the gallery. Called once, when the page has the server's answer. */
+export const setGallery = (entries: GalleryEntry[]): void => {
+  gallery = new Map(entries.map((entry) => [entry.publicId, entry]));
+  placementIndex = null;
+};
+
+/** How many products the room may show right now. Zero is a valid answer. */
+export const photographableCount = (): number => gallery.size;
+
+/** The photographs for a product, or null when it has none. */
+export const photosOf = (publicId: string): GalleryEntry | null => gallery.get(publicId) ?? null;
+
+/**
+ * The zones as they are actually shown: placements keep only the products that
+ * have a published photograph.
+ *
+ * Computed rather than baked into `ZONES` so the same room can run before the
+ * gallery arrives (empty, no products) and after (exactly the photographed ones)
+ * without a second source of truth for "what is in the room".
+ */
+/** True when the product has at least one published photograph. */
+export const hasPhoto = (publicId: string): boolean => gallery.has(publicId);
+
+/**
+ * Which model stands for a product type.
+ *
+ * A category says what a product is about; it does not say what shape to build.
+ * `PLACEMENT_INDEX` still wins wherever a product has been deliberately art
+ * directed — a shelf of licence boxes for software, a wall panel for a service.
+ * Everything else is derived from its category so that a product Phantom has
+ * just photographed appears in the room without anybody editing this file.
+ */
+const MODEL_BY_CATEGORY: Record<string, ModelName> = {
+  software: 'softwareBox',
+  pos: 'posTerminal',
+  computers: 'desktopComputer',
+  printers: 'officePrinter',
+  networking: 'router',
+  packages: 'packageCrate',
+  services: 'serviceStation',
+};
+
+/** Where a generated placement stands, per department, by slot index. */
+const SLOTS: Array<[number, number]> = [
+  [0, 0], [-1.0, 0.02], [1.0, 0.02], [-1.95, 0.06], [1.95, 0.06], [-2.6, -0.1], [2.6, -0.1],
+];
+
+/**
+ * The zones the room actually shows.
+ *
+ * Two steps, and the order matters:
+ *
+ *   1. **Keep only photographed products.** No photograph, no product — the
+ *      founder's instruction, and the only honest rule for a room that is
+ *      supposed to be showing real stock.
+ *   2. **Fill in the rest of the zone.** A department with eight photographed
+ *      products must show eight, not the three that somebody once placed by
+ *      hand. So any photographable product in that department which has no
+ *      authored placement gets one, in a free slot, with a model chosen from
+ *      its category.
+ *
+ * The result is that the room is a function of what has been uploaded. Upload a
+ * photograph of a receipt printer and there is a receipt printer in the room on
+ * the next load; upload nothing and the room is empty and says so.
+ */
+export const visibleZones = (): ZoneContent[] =>
+  ZONES.map((zone) => {
+    const authored = new Map(zone.placements.map((placement) => [placement.publicId, placement]));
+    const placed: Placement[] = zone.placements.filter((placement) => gallery.has(placement.publicId));
+
+    let slot = 0;
+    for (const publicId of gallery.keys()) {
+      if (authored.has(publicId)) continue;
+      const product = PRODUCTS_BY_DEPARTMENT.get(zone.department)?.get(publicId);
+      if (!product) continue;
+      const [x, z] = SLOTS[slot % SLOTS.length];
+      slot += 1;
+      placed.push({
+        publicId,
+        model: MODEL_BY_CATEGORY[product.categoryId] || 'packageCrate',
+        offset: [x, 0, z],
+        rotationY: slot % 2 ? -0.18 : 0.14,
+      });
+    }
+    return { ...zone, placements: placed };
+  });
+
+/**
+ * Products grouped by department, from the public catalogue.
+ *
+ * The showroom needs to know which department a product belongs to before it can
+ * put it anywhere. Categories and departments are not the same list — a
+ * "networking" category is one department, "packages" another — so the mapping is
+ * explicit here rather than a string comparison at the call site.
+ */
+const DEPARTMENT_OF_CATEGORY: Record<string, Exclude<DepartmentId, 'overview'>> = {
+  software: 'software',
+  pos: 'pos',
+  computers: 'computers',
+  printers: 'printers',
+  networking: 'networking',
+  packages: 'packages',
+  services: 'services',
+};
+
+/** Product names, as the catalogue spells them. Filled by `setProducts`. */
+const NAMES = new Map<string, string>();
+
+/** The catalogue's name for a product, falling back to its id. */
+export const nameOfProduct = (publicId: string): string => NAMES.get(publicId) ?? publicId;
+
+const PRODUCTS_BY_DEPARTMENT = new Map<
+  Exclude<DepartmentId, 'overview'>,
+  Map<string, { publicId: string; categoryId: string }>
+>();
+
+/** Register the catalogue's products so generated placements know where to go. */
+export const setProducts = (
+  products: Array<{ publicId: string; categoryId: string; name?: string }>,
+): void => {
+  PRODUCTS_BY_DEPARTMENT.clear();
+  NAMES.clear();
+  placementIndex = null;
+  for (const product of products) {
+    // The room's labels come from the catalogue, not from a hand-kept table.
+    // They used to be a literal map in `main.ts`, which is why a product Phantom
+    // uploaded appeared in the room labelled with its raw id.
+    if (product.name) NAMES.set(product.publicId, product.name);
+    const department = DEPARTMENT_OF_CATEGORY[product.categoryId];
+    if (!department) continue;
+    const bucket = PRODUCTS_BY_DEPARTMENT.get(department) || new Map();
+    bucket.set(product.publicId, product);
+    PRODUCTS_BY_DEPARTMENT.set(department, bucket);
+  }
+};
 
 /**
  * The other products in a record's own department, in display order.
@@ -182,7 +378,21 @@ export const neighboursOf = (publicId: string): string[] => {
 };
 
 /** The zone a record belongs to, for "take me to that product". */
+/**
+ * Which department a product stands in.
+ *
+ * Asked of the *visible* placements, not the authored list. A product that was
+ * auto-placed from its category — which is every product Phantom has not
+ * hand-positioned, including everything newly photographed — exists only in
+ * `visibleZones()`. Consulting `ZONES` alone made those chips inert: the chip was
+ * in the row, and clicking it did nothing because its zone could not be found.
+ */
 export const zoneOf = (publicId: string): Exclude<DepartmentId, 'overview'> | null => {
-  const zone = ZONES.find((entry) => entry.placements.some((p) => p.publicId === publicId));
-  return zone?.department ?? null;
+  const visible = visibleZones().find((entry) => entry.placements.some((p) => p.publicId === publicId));
+  if (visible) return visible.department;
+  // A product with no photograph is not placed anywhere, but it still has a
+  // department. Answering with it is what lets a deep link or a neighbour list
+  // resolve without inventing a placement.
+  const authored = ZONES.find((entry) => entry.placements.some((p) => p.publicId === publicId));
+  return authored?.department ?? null;
 };

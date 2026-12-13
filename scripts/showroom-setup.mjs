@@ -147,17 +147,26 @@ check('equipment is grouped by department', opened.equipmentGroups.length >= 4,
 
 /* --------------------------------------- 2. assembling a POS setup */
 
-for (const id of ['biz-pos-terminal', 'biz-pos-receipt-printer', 'biz-pos-scanner', 'biz-pos-cash-drawer']) {
+// The bench is the quotation bench: it offers the whole published catalogue,
+// photographed or not. A product with no photograph is still a real product the
+// business sells, so it belongs here — the photograph rule governs the room, not
+// the bench. Four POS items make a realistic till setup.
+const benchEquipment = ['biz-pos-terminal', 'biz-pos-receipt-printer', 'biz-pos-scanner', 'biz-pos-cash-drawer'];
+check('the bench offers the till setup',
+  await page.evaluate(() => ['biz-pos-terminal', 'biz-pos-receipt-printer', 'biz-pos-scanner', 'biz-pos-cash-drawer']
+    .every((id) => Boolean(document.querySelector(`.setup-bench-add[data-public-id="${id}"]`)))));
+for (const id of benchEquipment) {
   await addFromBench(id);
 }
 await wait(1500);
 
 const assembled = await bench();
-check('four items are on the bench', assembled.lines.length === 4, JSON.stringify(assembled.lines));
+check('every piece of equipment is on the bench', assembled.lines.length === benchEquipment.length,
+  JSON.stringify(assembled.lines));
 
 const afterAdd = await stored();
 check('the bench writes into the site\'s own selection record, under its own key',
-  Array.isArray(afterAdd?.lines) && afterAdd.lines.length === 4,
+  Array.isArray(afterAdd?.lines) && afterAdd.lines.length === benchEquipment.length,
   JSON.stringify(afterAdd?.lines));
 check('the stored draft keeps the site\'s version and studio shape',
   afterAdd?.version === 1 && afterAdd?.studio !== null, JSON.stringify({ v: afterAdd?.version }));
@@ -247,7 +256,7 @@ const afterMove = await bench();
 check('the bench keeps the setup while the customer changes department',
   afterMove.lines.length === 3, JSON.stringify(afterMove.lines));
 
-await page.evaluate(() => document.querySelector('.product-chip[data-public-id="biz-hw-business-desktop"]')?.click());
+await page.evaluate(() => document.querySelector('.product-chip[data-public-id="biz-hw-basic-desktop"]')?.click());
 await page.waitForFunction(() => !document.getElementById('showroom-inspection')?.hidden, { timeout: 25_000, polling: 100 });
 await wait(1200);
 check('the setup survives opening a product inspection',
@@ -350,15 +359,17 @@ await page.evaluate(() => {
   close?.click();
 });
 await wait(500);
-await page.evaluate(() => document.querySelector('.dept[data-department="services"]')?.click());
-await page.waitForFunction(() => window.__showroomProbe.department() === 'services', { timeout: 25_000, polling: 120 });
-await wait(1200);
+// A service is reachable from the services station, which is where the division
+// presents services now that nothing without a photograph stands in the room.
+await page.evaluate(() => document.getElementById('showroom-services-toggle')?.click());
+await page.waitForFunction(() => document.querySelectorAll('.services-station-card').length > 0,
+  { timeout: 30_000, polling: 120 });
 const serviceChip = await page.evaluate(() => {
-  const ids = [...document.querySelectorAll('.product-chip[data-public-id]')].map((n) => n.dataset.publicId);
-  return ids.find((id) => id.startsWith('biz-svc-')) ?? null;
+  const card = document.querySelector('.services-station-card');
+  return card?.dataset.publicId ?? null;
 });
-check('the services department offers services to inspect', Boolean(serviceChip), String(serviceChip));
-await page.evaluate((id) => document.querySelector(`.product-chip[data-public-id="${id}"]`)?.click(), serviceChip);
+check('the services station offers services to inspect', Boolean(serviceChip), String(serviceChip));
+await page.evaluate((id) => document.querySelector(`.services-station-open[data-public-id="${id}"]`)?.click(), serviceChip);
 await page.waitForFunction(() => !document.getElementById('showroom-inspection')?.hidden, { timeout: 25_000, polling: 100 });
 await wait(900);
 await page.evaluate(() => document.querySelector('#showroom-inspection [data-action="add"]')?.click());

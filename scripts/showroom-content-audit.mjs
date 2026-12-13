@@ -138,13 +138,14 @@ check('frame statistics are not shown to the customer', metricsVisible === false
 
 /* --------------------------------------------------------- a department */
 
-await page.evaluate(() => document.querySelector('.dept[data-department="pos"]')?.click());
+// The department that holds real photographed stock: the room shows nothing else.
+await page.evaluate(() => document.querySelector('.dept[data-department="computers"]')?.click());
 await wait(2000);
 audit('a department', await copyOf());
 
 /* --------------------------------------------------------- an inspection */
 
-await page.evaluate(() => document.querySelector('.product-chip[data-public-id="biz-pos-terminal"]')?.click());
+await page.evaluate(() => document.querySelector('.product-chip[data-public-id="biz-hw-basic-desktop"]')?.click());
 await page.waitForFunction(() => !document.getElementById('showroom-inspection')?.hidden, { timeout: 30_000, polling: 120 });
 await wait(2200);
 const inspectionCopy = await page.evaluate(() => {

@@ -3524,7 +3524,7 @@ h3.vault-rich-text {
   --biz-radius-md: 0.9rem;
   --biz-radius-lg: 1.35rem;
   --biz-radius-xl: 1.75rem;
-  --biz-nav-height: 4.25rem;
+  --biz-nav-height: 3.5rem;
 
   /* --- motion --------------------------------------------------------- */
   --biz-dur-instant: 80ms;
@@ -3546,7 +3546,10 @@ h3.vault-rich-text {
 
 .biz-container {
   width: 100%;
-  max-width: 1180px;
+  /* Widened from 1180px: the founder's note on the division's pages was that the
+     data should show "nicely and broadly", and a 1180px column on a 1568px
+     screen left 200px of empty margin on each side of every table. */
+  max-width: 1400px;
   margin-inline: auto;
   padding-inline: 1.25rem;
 }
@@ -3916,12 +3919,12 @@ h3.vault-rich-text {
   position: relative;
   display: inline-flex;
   align-items: center;
-  min-height: 44px;
-  padding-inline: 0.6rem;
+  min-height: 40px;
+  padding-inline: 0.5rem;
   color: var(--biz-text-secondary);
-  font-size: 0.8125rem;
+  font-size: 0.78rem;
   font-weight: 700;
-  letter-spacing: 0.01em;
+  letter-spacing: 0;
   text-decoration: none;
   white-space: nowrap;
   transition: color var(--biz-dur-fast) var(--biz-ease-out);
@@ -3936,7 +3939,7 @@ h3.vault-rich-text {
   position: absolute;
   left: 0.6rem;
   right: 0.6rem;
-  bottom: 0.35rem;
+  bottom: 0.2rem;
   height: 2px;
   border-radius: 2px;
   background: var(--biz-accent-bright);
@@ -3959,8 +3962,8 @@ h3.vault-rich-text {
      control then sat on the desktop bar next to the full link rail — a second
      menu beside the menu. The element carries `grid` and `lg:hidden` itself. */
   place-items: center;
-  width: 3rem;
-  height: 3rem;
+  width: 2.5rem;
+  height: 2.5rem;
   padding: 0;
   border: 1px solid rgba(15, 23, 42, 0.1);
   border-radius: 14px;
@@ -5967,7 +5970,73 @@ body.biz-nav-open .biz-sel-trigger { display: none; }
 
    Scope: this page's mount point only. No global rule is changed. */
 
-/* The room's height, defined in one place. Every other rule can override it. */
+/* ==========================================================================
+   The showroom is the page
+   ==========================================================================
+   `/business/showroom` is one surface: the division's control strip, then the
+   room filling everything below it. No footer, no card, no border, no hundred
+   pixels of heading above the canvas.
+
+   The room is sized in `dvh` so a phone's collapsing address bar cannot leave
+   the department bar hanging below the fold — the exact bug the old fixed 78vh
+   produced at 780x390. `100vh` is the fallback for browsers without `dvh`.
+
+   Scope: these three classes are used by the showroom page only. No global
+   rule, and no other page's layout, is touched here. */
+
+.showroom-page {
+  /* The positioning context for the floating bar and for the engine's absolutely
+     positioned overlays. Without it they resolve against the page and the bar
+     lands under the navigation instead of on top of the room. */
+  position: relative;
+  background: #f2f0ec;
+  /* The stage is the viewport minus the one control strip in the division
+     header, which is where `--biz-nav-height` comes from. */
+  height: calc(100vh - var(--biz-nav-height));
+  height: calc(100dvh - var(--biz-nav-height));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.showroom-page-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* Overlays, not a toolbar: the canvas keeps every pixel of height. */
+.showroom-page-bar {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.6rem 0.85rem;
+  pointer-events: none;
+}
+
+.showroom-page-bar > * { pointer-events: auto; }
+
+/* A full-bleed canvas is a canvas with no rounded corners: rounding it would put
+   four arcs of page background back at the edges the founder asked to remove. */
+.showroom-page-canvas {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* On a short landscape phone the control strip already eats a sixth of the
+   screen; the floating bar's courtesy line goes. */
+@media (max-height: 480px) {
+  .showroom-page-bar { padding: 0.35rem 0.6rem; }
+}
+
+/* The room's height, defined in one place. Every other rule can override it.
+   Kept because `/showroom/` (the standalone engine build) still uses it. */
 #showroom-root {
   --showroom-h: min(78vh, 700px);
 }
@@ -5993,10 +6062,22 @@ body.biz-nav-open .biz-sel-trigger { display: none; }
    Only on this surface, and only while the screen is that short — everywhere else
    the site-wide behaviour is unchanged. */
 
-@media (max-height: 560px) and (min-width: 561px) {
+/* A short *or* narrow screen puts the trigger on the room's top edge, out of the
+   department bar's way. The first version of this rule only covered landscape
+   phones; a portrait tablet (834×1112) puts the bar and the trigger on the same
+   baseline too, and the trigger covered the Packages and Services pills. The
+   condition is therefore about the width the bar needs, not the device class. */
+@media (max-height: 560px), (max-width: 1024px) {
   .biz-sel-trigger[data-showroom='true'] {
     top: calc(0.5rem + env(safe-area-inset-top));
     bottom: auto;
     min-height: 40px;
   }
+}
+
+@media (min-width: 720px) and (max-width: 1024px) {
+  /* On a tablet the room is wide enough for the bar and the trigger to sit on
+     one line: the trigger keeps the top-right, and the bar stays centred with
+     room either side. */
+  .biz-sel-trigger[data-showroom='true'] { right: calc(0.75rem + env(safe-area-inset-right)); }
 }
