@@ -4560,6 +4560,32 @@ body.biz-nav-open .biz-sel-trigger { display: none; }
   background: var(--biz-band);
 }
 
+/* The same plate, holding a real photograph.
+   The 4:3 box is kept so a card with a picture and a card without are the same
+   height, and the picture is cropped to fill rather than letterboxed inside a
+   drawn frame. `object-position: center` is deliberate: a product photographed
+   off-centre should still read as the subject. */
+.biz-product-plate--photo {
+  display: block;
+  background: #fff;
+}
+
+.biz-product-plate--photo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  transition: transform 320ms ease;
+}
+
+.biz-product-plate--photo:hover img { transform: scale(1.02); }
+
+@media (prefers-reduced-motion: reduce) {
+  .biz-product-plate--photo img { transition: none; }
+  .biz-product-plate--photo:hover img { transform: none; }
+}
+
 .biz-product-plate-grid {
   position: absolute;
   inset: 0;
@@ -4884,6 +4910,44 @@ body.biz-nav-open .biz-sel-trigger { display: none; }
 }
 
 .biz-detail-plate.is-zoomed { cursor: zoom-out; }
+
+/* A plate holding a photograph takes the photograph's own proportions.
+   Left as a square, a landscape product shot sat inside two bands of empty band
+   colour — which reads as a rendering fault rather than a deliberate mat. 4:3 is
+   the shape of essentially every product photograph we are sent, and the image
+   still uses `contain`, so a shape that is not 4:3 is letterboxed rather than
+   cropped. */
+.biz-detail-plate.is-photo {
+  aspect-ratio: 4 / 3;
+  align-self: start;
+  background: var(--biz-band);
+}
+
+/* The product's own photograph in the detail plate. `contain` rather than
+   `cover`: this is the page where somebody is looking *at the product*, so the
+   whole frame matters more than filling the square. */
+.biz-detail-photo {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  transition: transform 260ms ease;
+}
+
+.biz-detail-plate.is-zoomed .biz-detail-photo {
+  transform: scale(1.9);
+  cursor: zoom-out;
+}
+
+.biz-detail-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .biz-detail-photo { transition: none; }
+}
 
 .biz-detail-plate-glyph {
   position: relative;

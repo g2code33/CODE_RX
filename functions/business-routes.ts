@@ -210,6 +210,23 @@ import {
 } from './lib/business/verify-store';
 
 /** Tolerate a body that is either raw JSON or wrapped in `{...}` by a proxy. */
+/**
+ * What makes a photograph public.
+ *
+ * `business_media_assets` stores publication as two columns, and separate code
+ * paths used to write them one at a time: the upload wrote `is_public = 0`, the
+ * publish toggle wrote both. A row could therefore be flagged public while still
+ * `draft`, or published while `is_public` stayed 0 — and every reader, each with
+ * its own copy of the condition, then disagreed about the same photograph. That
+ * is how a product ended up with four pictures in the editor and no products at
+ * all in the room.
+ *
+ * One definition, expanded from the same constants, and used by every reader.
+ * Two columns remain because older rows and the admin screens rely on them; they
+ * are written together from now on and this is the only place that reads them.
+ */
+const LIVE_MEDIA = `(m.is_public = 1 AND m.status = 'published')`;
+
 const readJson = async (request: Request): Promise<any> => {
   try {
     const text = await request.text();
@@ -353,13 +370,12 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
            JOIN business_products p
              ON p.public_id = m.owner_id AND p.unit_id = m.unit_id
           WHERE m.owner_type = 'product'
-            -- Published, and only published. This endpoint is public and
-            -- unauthenticated, and the photograph URLs it hands out are gated
-            -- on the same two columns: serving a private draft here would put a
-            -- 404 image in the room. The answer to "my upload is not in the
-            -- showroom" is to make the upload live, never to relax this.
-            AND m.is_public = 1
-            AND m.status = 'published'
+            -- Live photographs only. This endpoint is public and
+            -- unauthenticated, and the photograph URLs it hands out are gated on
+            -- the same definition: serving a private draft here would put a 404
+            -- image in the room. The answer to "my upload is not in the room" is
+            -- to make the upload live, never to relax this gate.
+            AND ${LIVE_MEDIA}
             AND p.status = 'published'
             AND p.unit_id = ?
             AND EXISTS (SELECT 1 FROM business_units u WHERE u.id = p.unit_id AND u.lifecycle = 'active')
@@ -413,9 +429,9 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
     const id = c.req.param('id');
     try {
       const row = await db.prepare(
-        `SELECT r2_key, mime FROM business_media_assets
-          WHERE id = ? AND owner_type = 'product'
-            AND is_public = 1 AND status = 'published' LIMIT 1`,
+        `SELECT m.r2_key, m.mime FROM business_media_assets m
+          WHERE m.id = ? AND m.owner_type = 'product'
+            AND ${LIVE_MEDIA} LIMIT 1`,
       ).bind(id).first<any>();
       if (!row) return c.json({ success: false, error: 'Not found' }, 404);
       const object = await bucket.get(row.r2_key);
@@ -4010,8 +4026,14 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
         `UPDATE business_media_assets SET is_primary = 0, updated_at = ?
           WHERE owner_type = 'product' AND owner_id = ? AND is_primary = 1`,
       ).bind(new Date().toISOString(), publicId).run();
+      // Choosing the stand is choosing the picture the public sees, so the same
+      // statement makes it live. Leaving it private produced a stand marked "on
+      // the stand" that appeared nowhere — the room skips private photographs,
+      // and the customer's card fell back to the drawn plate.
       await db.prepare(
-        `UPDATE business_media_assets SET is_primary = 1, updated_at = ? WHERE id = ?`,
+        `UPDATE business_media_assets
+            SET is_primary = 1, is_public = 1, status = 'published', updated_at = ?
+          WHERE id = ?`,
       ).bind(new Date().toISOString(), mediaId).run();
       await db.prepare(
         `UPDATE business_media SET is_primary = 0 WHERE product_id = ?`,
@@ -4058,6 +4080,10 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
       if (body?.isPublic !== undefined) {
         const publishGate = await requireBusinessStaff(c, 'business.catalogue.publish');
         if ('deny' in publishGate) return publishGate.deny;
+        // Both columns, always, in one statement. They mean the same thing —
+        // "the public may see this" — and the two were written separately often
+        // enough that a photograph could be flagged public and still be a draft,
+        // which is invisible to every reader that checks both.
         setters.push('is_public = ?', 'status = ?');
         bind.push(body.isPublic ? 1 : 0, body.isPublic ? 'published' : 'draft');
       }
