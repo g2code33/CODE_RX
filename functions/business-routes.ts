@@ -323,7 +323,18 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
 
   // --- products -----------------------------------------------------------
   app.get('/api/business/products', async (c: any) => {
-    await ensureBusinessCatalogue(c.env);
+    /*
+     * `?for=showroom` is read-only, and skips the schema bootstrap.
+     *
+     * The showroom asks for this on every page load, and `ensureBusinessCatalogue`
+     * replays the entire schema — dozens of DDL statements, then the upgrades —
+     * once per Worker isolate. That is the right cost for the first request after
+     * a deploy, and the wrong cost to pay in front of a customer waiting for a
+     * room. A read that finds no tables returns an empty catalogue, which the room
+     * already handles honestly; the deploy-time bootstrap is still done by every
+     * other route, and by `wrangler d1 migrations` in production.
+     */
+    if (c.req.query('for') !== 'showroom') await ensureBusinessCatalogue(c.env);
     const categoryId = c.req.query('category') || undefined;
     // A category filter is passed through only when it is a plausible id, so a
     // malformed value returns an empty set rather than a SQL-shape surprise.
@@ -360,7 +371,8 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
    * such asset simply does not appear.
    */
   app.get('/api/business/products/gallery', async (c: any) => {
-    await ensureBusinessCatalogue(c.env);
+    // Same rule as the product list: the room's read does not pay for the schema.
+    if (c.req.query('for') !== 'showroom') await ensureBusinessCatalogue(c.env);
     const db: D1Database = c.env.DB;
     try {
       const rows = await db.prepare(

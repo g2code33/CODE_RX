@@ -217,10 +217,13 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
         if (!host) return;
         // The chunk boots itself on import when it finds its host element.
         //
-        // It no longer boots *immediately*: the room is built from published
-        // photographs, so the engine reads the gallery first and then builds
-        // itself with the right contents. That wait must not be read as a
-        // failure, so this waits for the engine's own signal before deciding.
+        // It builds the room first and reads the catalogue afterwards, so the
+        // signal is about the engine, not the network. That ordering is the fix
+        // for the opposite design: waiting for the catalogue meant a cold Worker
+        // (which bootstraps the catalogue schema on its first request) could keep
+        // the page on "Building the room" until this timeout expired, and the
+        // customer was told the showroom "could not download" when it had in fact
+        // downloaded fine and was only waiting for a database.
         const booted = host.__showroom
           ? Promise.resolve()
           : new Promise<void>((resolve) => {
@@ -228,8 +231,10 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
               const finish = () => { if (!done) { done = true; resolve(); } };
               host.addEventListener('showroom:engine-ready', finish, { once: true });
               // Belt and braces: a script that never signals must not hang the
-              // page in 'starting' for ever.
-              window.setTimeout(finish, 8000);
+              // page in 'starting' for ever. Generous, because this is now only a
+              // guard against a chunk that failed to evaluate at all — the slow
+              // path it used to cover is gone.
+              window.setTimeout(finish, 20000);
             });
         return booted.then(() => {
         const api = host.__showroom ?? null;

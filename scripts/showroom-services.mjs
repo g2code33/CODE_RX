@@ -333,6 +333,11 @@ const offline = await offlinePage.waitForFunction(() => {
   const notes = [...station.querySelectorAll('.services-station-note')]
     .map((node) => node.innerText.trim()).filter(Boolean);
   if (!notes.length) return null;
+  // "Reading the published services…" is an intermediate state, not an answer. The
+  // online wait above already skips it; this one used to settle on it, so roughly
+  // one run in four read the holding note and reported a correct screen as having
+  // forgotten to name a person.
+  if (notes.every((note) => /^reading the published services/i.test(note))) return null;
   return { note: notes.join(' '), cards: station.querySelectorAll('.services-station-card').length };
 }, { timeout: 40_000, polling: 150 }).then((handle) => handle.jsonValue()).catch(() => null);
 
