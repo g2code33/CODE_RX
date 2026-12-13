@@ -216,10 +216,25 @@ console.log('metrics:', metrics0);
 check('the engine reports live frame statistics', /\d+(\.\d+)? fps/.test(metrics0), metrics0);
 check('draw calls are counted', /(\d+) calls/.test(metrics0), metrics0);
 
-// The asset standard states the scene uses no bitmap textures. That is only worth
-// stating if it is measured: the readout carries the renderer's texture count, and
-// a texture creeping in would otherwise be invisible until it cost mobile memory.
-check('the scene holds no bitmap textures', /· 0 tex\b/.test(metrics0), metrics0);
+/*
+ * One bitmap per photograph, and nothing else.
+ *
+ * This used to assert `0 tex`, because the room was built from invented geometry
+ * and the asset standard forbade bitmap textures. That is no longer what the room
+ * is: what stands on each counter is the product's *published photograph* (the
+ * founder's instruction — "the actual uploaded image must be the one on the
+ * bench not the fake one"), so the honest invariant is that the texture count
+ * equals the number of real uploads on the floor, with none for decoration.
+ *
+ * Both halves are checked, because either alone can be wrong: a room with zero
+ * textures would be the fake-shape regression, and more textures than photographs
+ * would mean something is being invented again.
+ */
+const photoCount = Number((metrics0.match(/(\d+) photos?/) || [])[1] ?? -1);
+const texCount = Number((metrics0.match(/· (\d+) tex\b/) || [])[1] ?? -1);
+check('the room reports how many real photographs are on the floor', photoCount >= 0, metrics0);
+check('exactly one bitmap per photograph, none for decoration',
+  photoCount === texCount && texCount > 0, `${photoCount} photos / ${texCount} tex`);
 
 /* --------------------------------------------- 3. selecting a product */
 // The overview offers *departments*; product chips belong to a department. The

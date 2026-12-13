@@ -27,10 +27,12 @@
  */
 
 import * as THREE from 'three';
-import type { Palette, ModelName } from './models';
-import { getModel } from './models';
+import type { Palette } from './models';
 import type { Department } from './layout';
 import type { ZoneContent, Placement } from './catalogue';
+import {
+  buildPhotoPrint, releasePrint, PRINT_AISLE_OFFSET, printYaw, type PhotoPrintParts,
+} from './prints';
 import {
   buildCounter, buildDesk, buildPanelWall, buildShelving, buildStationRun,
   type FixtureBuild,
@@ -49,6 +51,8 @@ export interface ZoneRecord {
   hitTargets: THREE.Object3D[];
   /** Fixture geometry to dispose on release. */
   fixtureDisposables: Array<{ dispose(): void }>;
+  /** Every mounted photograph in this zone, so release can free its bitmap. */
+  prints: Map<string, PhotoPrintParts>;
   /**
    * The fixture's working footprint, in zone-local coordinates, for the support
    * check. `z` is the *top surface* span, which is narrower than the fixture body
@@ -74,6 +78,8 @@ export interface ZoneBuildResult {
   placementGroups: Map<string, THREE.Group>;
   hitTargets: THREE.Object3D[];
   disposables: Array<{ dispose(): void }>;
+  /** Mounted photographs, keyed by catalogue id, for texture disposal. */
+  prints: Map<string, PhotoPrintParts>;
 }
 
 /**
@@ -140,6 +146,7 @@ export const buildZone = (
   const anchors = new Map<string, THREE.Vector3>();
   const placementGroups = new Map<string, THREE.Group>();
   const hitTargets: THREE.Object3D[] = [];
+  const prints = new Map<string, PhotoPrintParts>();
 
   content.placements.forEach((placement) => {
     const group = new THREE.Group();
@@ -157,21 +164,31 @@ export const buildZone = (
      * fails the suite if any product's base is not within 12 mm of a surface that
      * covers its footprint.
      */
-    group.position.set(ox, oy === 0 ? surfaceY : oy, fixture.group.position.z + oz);
-    group.rotation.y = placement.rotationY ?? 0;
+    group.position.set(
+      ox,
+      oy === 0 ? surfaceY : oy,
+      fixture.group.position.z + oz + PRINT_AISLE_OFFSET,
+    );
+    group.rotation.y = printYaw(placement);
 
-    const model = getModel(placement.model as ModelName, palette);
-    // Display enlargement for objects that would otherwise be specks at the
-    // zone's viewing distance; see `Placement.scale`.
-    if (placement.scale) model.scale.setScalar(placement.scale);
-    group.add(model);
+    /*
+     * What stands on the counter is the product's own photograph.
+     *
+     * This replaced an invented group of primitives per model kind. Those were
+     * honest geometry, but they were not *the product*: the customer was looking at
+     * a shape we made up while the picture Phantom uploaded sat unused in the side
+     * panel. There is no 3D scan of these products, so no primitive can stand in for
+     * one — the photograph can. The room therefore shows the photograph, and the
+     * bitmap is applied when it decodes (see `attachPhoto` in stage.ts).
+     */
+    const photoPrint = buildPhotoPrint(palette);
+    group.add(photoPrint.print);
+    prints.set(placement.publicId, photoPrint);
 
-    // Tight bounds per placement. `mergeByMaterial` bakes world transforms into
-    // the geometry, so a merged model's own bounding sphere is correct, but the
-    // *clone* shares it and the parent group's sphere is computed once. Recomputing
-    // here keeps frustum culling honest: without it, off-screen placements are
-    // still submitted and the draw count climbs with the number of zones resident.
-    model.traverse((child) => {
+    // Frustum culling is computed per mesh rather than inherited: the parent
+    // group's sphere is computed once at build time, and these prints are added to
+    // and removed from the scene as zones come and go.
+    photoPrint.print.traverse((child) => {
       if (child instanceof THREE.Mesh) {
         child.geometry.computeBoundingSphere();
         child.geometry.computeBoundingBox();
@@ -182,6 +199,7 @@ export const buildZone = (
     group.userData.catalogueId = placement.publicId;
     group.userData.representational = Boolean(placement.representational);
     group.userData.model = placement.model;
+    group.userData.print = true;
 
     root.add(group);
     placementGroups.set(placement.publicId, group);
@@ -207,20 +225,23 @@ export const buildZone = (
     x: [-fixture.width / 2, fixture.width / 2] as [number, number],
   };
 
-  return { root, support, anchors, placementGroups, hitTargets, disposables };
+  return { root, support, anchors, placementGroups, hitTargets, disposables, prints };
 };
 
 /**
  * Release everything a zone owns.
  *
  * Removes the group from its parent and disposes the fixture geometry and
- * materials. Shared model geometry is deliberately *not* disposed — see the file
- * comment for why.
+ * materials. A zone's photographs are freed here too, bitmap included: they are
+ * the one asset class the room adds after build, and walking the departments
+ * without this would climb the GPU budget one photograph at a time.
  */
 export const releaseZone = (zone: ZoneRecord): void => {
   if (!zone.root) return;
   zone.root.removeFromParent();
   zone.fixtureDisposables.forEach((item) => item.dispose());
+  zone.prints.forEach((print) => releasePrint(print));
+  zone.prints.clear();
   zone.root.traverse((child) => {
     if (child instanceof THREE.Mesh) {
       // Model clones share geometry with the cache, so only dispose geometry the
