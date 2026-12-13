@@ -24,7 +24,8 @@ import { buildIsland } from './fixtures';
 import {
   DEPARTMENTS, ISLAND, OVERVIEW, departmentById, type DepartmentId, type Department,
 } from './layout';
-import { visibleZones, PLACED_COUNT, zoneOf } from './catalogue';
+import { visibleZones, PLACED_COUNT, zoneOf, photosOf } from './catalogue';
+import { applyPrintPhoto, type PhotoPrintParts } from './prints';
 
 /**
  * The zones visible from the entrance viewpoint.
@@ -54,8 +55,11 @@ export interface StageMetrics {
   drawCalls: number;
   triangles: number;
   geometries: number;
-  /** File-backed textures only. Shadow maps and render targets are excluded. */
+  /** File-backed textures: the published photographs on the prints. */
   textures: number;
+  /** Photographs decoded, and the number of prints asking for one. */
+  photos: number;
+  prints: number;
   programs: number;
   pixelRatio: number;
   quality: QualityLevel['name'];
@@ -79,6 +83,10 @@ export interface StageOptions {
   onSelect?: (selection: { publicId: string; department: DepartmentId } | null) => void;
   /** Called when a zone's geometry is ready, for a loading indicator. */
   onZoneState?: (department: DepartmentId, state: 'loading' | 'ready' | 'released') => void;
+  /** Photographs decoded so far, and how many were asked for. */
+  onPhotoState?: (loaded: number, expected: number) => void;
+  /** A published photograph that would not load. Never replaced with a stand-in. */
+  onPhotoFailure?: (url: string) => void;
 }
 
 const poseOf = (department: Department): Pose => ({
@@ -113,6 +121,17 @@ export class Stage {
 
   /** Focus targets keyed by catalogue id, rebuilt when a zone loads. */
   private readonly focusTargets = new Map<string, DimTarget>();
+
+  /**
+   * Photographs, keyed by media id.
+   *
+   * Shared across zones and owned here, not by the meshes that show them, so a
+   * photo on two counters is one download and one GPU copy — and so `dispose` has
+   * exactly one place to free it.
+   */
+  private readonly photoTextures = new Map<string, THREE.Texture>();
+
+  private readonly photoLoader = new THREE.TextureLoader();
 
   private readonly raycaster = new THREE.Raycaster();
 
@@ -280,6 +299,8 @@ export class Stage {
       placementGroups: new Map(),
       hitTargets: [],
       fixtureDisposables: [],
+      // No prints of its own: the overview shows the departments it builds.
+      prints: new Map(),
       support: null,
       built: false,
     });
@@ -296,7 +317,8 @@ export class Stage {
         placementGroups: new Map(),
         hitTargets: [],
         fixtureDisposables: [],
-      support: null,
+        support: null,
+        prints: new Map(),
         built: false,
       });
     });
@@ -332,6 +354,7 @@ export class Stage {
     zone.hitTargets = built.hitTargets;
     zone.fixtureDisposables = built.disposables;
     zone.support = built.support;
+    zone.prints = built.prints;
     zone.built = true;
 
     // Each placement gets its own cloned materials so dimming one does not dim
@@ -339,12 +362,93 @@ export class Stage {
     built.placementGroups.forEach((group, publicId) => {
       this.focusTargets.set(publicId, prepareForDimming(group));
     });
+    this.attachZonePhotos(zone);
 
     this.scene.add(built.root);
     this.refreshHitTargets();
     // Any selection that lives in this zone must regain its presence.
     if (this.selectedId) this.applySelectionFocus();
     this.options.onZoneState?.(id, 'ready');
+  }
+
+  /**
+   * Put each placed product's photograph on its print.
+   *
+   * The print itself is built from geometry (see `prints.ts`) so the room has
+   * something solid immediately; the bitmap arrives when it decodes, and only for
+   * the zones that are actually resident. Nothing is invented for a product whose
+   * photograph fails to load — the mount simply stays blank, which is the honest
+   * rendering of "we have not got the picture".
+   *
+   * Textures are shared per photo id, so the same photograph shows on two counters
+   * (a product placed in a department and again in the entrance ring) for one
+   * download and one GPU copy.
+   */
+  private attachZonePhotos(zone: ZoneRecord): void {
+    zone.prints.forEach((parts, publicId) => {
+      const entry = photosOf(publicId);
+      const photo = entry?.primary ?? entry?.photos?.[0];
+      if (!photo?.url) return;
+
+      /*
+       * One texture per photograph, shared by every print of it.
+       *
+       * The texture is cached before it has decoded, and `applyPrintPhoto` is
+       * called either way: the mount is already the right shape for the photo's
+       * published dimensions, so the print does not resize when the bitmap lands —
+       * it just fills in. A second counter showing the same product therefore
+       * costs neither a download nor a GPU copy.
+       */
+      let texture = this.photoTextures.get(photo.id);
+      if (!texture) {
+        texture = this.photoLoader.load(
+          photo.url,
+          () => {
+            this.options.onPhotoState?.(this.countLoadedPhotos(), this.photoTextures.size);
+          },
+          undefined,
+          () => {
+            // A photograph that will not load leaves its mount blank. It is
+            // reported to the host so the room can say so, and it is never
+            // replaced with a stand-in picture.
+            this.options.onPhotoFailure?.(photo.url);
+          },
+        );
+        this.photoTextures.set(photo.id, texture);
+      }
+      applyPrintPhoto(parts, texture, photo.width, photo.height);
+    });
+  }
+
+  /**
+   * Show one specific photograph of a product on its print.
+   *
+   * Used when the panel pages to another frame, so the counter and the viewer can
+   * never disagree about which photograph is being inspected. The texture is
+   * fetched once and cached like every other, so paging back and forth costs
+   * nothing after the first visit to a frame.
+   */
+  showPhotoOnPrint(publicId: string, photo: { id: string; url: string; width: number | null; height: number | null }): void {
+    if (this.disposed || !photo?.url) return;
+    for (const zone of this.zones.values()) {
+      const parts = zone.prints.get(publicId);
+      if (!parts) continue;
+      let texture = this.photoTextures.get(photo.id);
+      if (!texture) {
+        texture = this.photoLoader.load(photo.url, () => {
+          this.options.onPhotoState?.(this.countLoadedPhotos(), this.photoTextures.size);
+        }, undefined, () => this.options.onPhotoFailure?.(photo.url));
+        this.photoTextures.set(photo.id, texture);
+      }
+      applyPrintPhoto(parts, texture, photo.width, photo.height);
+    }
+  }
+
+  /** How many photographs the room has decoded, for the host's readout. */
+  private countLoadedPhotos(): number {
+    let loaded = 0;
+    this.photoTextures.forEach((texture) => { if (texture.image) loaded += 1; });
+    return loaded;
   }
 
   /**
@@ -369,10 +473,12 @@ export class Stage {
       zone.hitTargets = built.hitTargets;
       zone.fixtureDisposables = built.disposables;
       zone.support = built.support;
+      zone.prints = built.prints;
       zone.built = true;
       built.placementGroups.forEach((group, publicId) => {
         this.focusTargets.set(publicId, prepareForDimming(group));
       });
+      this.attachZonePhotos(zone);
       this.scene.add(built.root);
       this.options.onZoneState?.(id, 'ready');
     }
@@ -1266,10 +1372,18 @@ export class Stage {
       triangles: info.render.triangles,
       geometries: info.memory.geometries,
       // `info.memory.textures` counts render targets and the shadow map, not just
-      // bitmaps — it reads 3 in a scene that loads no image at all. What the asset
-      // standard actually forbids is a *file-backed* texture, so that is what is
-      // counted: every material in the scene checked for an image slot.
+      // bitmaps, so it is not the number to report. What matters is how many real
+      // photographs are on the counter: every material in the scene checked for an
+      // image slot, counted once each.
+      //
+      // This used to be asserted as 0 — the asset standard said the room held no
+      // bitmap textures at all. That was true when the room was invented geometry.
+      // It now shows the published photographs, so the honest reading is "exactly
+      // the photographs that were uploaded, and nothing else", which is what the
+      // suites check against the gallery rather than against zero.
       textures: this.countBitmapTextures(),
+      photos: this.countLoadedPhotos(),
+      prints: this.countPrints(),
       programs: info.programs?.length ?? 0,
       pixelRatio: this.appliedPixelRatio,
       quality: this.qualityLevel,
@@ -1279,8 +1393,15 @@ export class Stage {
     };
   }
 
+  /** Every print standing in a resident zone, across all zones. */
+  private countPrints(): number {
+    let prints = 0;
+    this.zones.forEach((zone) => { prints += zone.prints.size; });
+    return prints;
+  }
+
   /**
-   * File-backed textures in the scene: 0 by design (see `ASSET_STANDARD.md` §4).
+   * File-backed textures in the scene: the published photographs, one each.
    *
    * Shadow maps and render targets are allocated by the renderer and have no
    * `image` source, so they are excluded rather than conflated with downloads.
@@ -1388,6 +1509,11 @@ export class Stage {
     this.zones.forEach((zone) => {
       if (zone.built) releaseZone(zone);
     });
+    // Photographs are the one asset class loaded after build, so they are freed
+    // here rather than by any zone: a bitmap can outlive the print that first
+    // asked for it (the same photo shows in two departments).
+    this.photoTextures.forEach((texture) => texture.dispose());
+    this.photoTextures.clear();
     this.zones.clear();
     this.focusTargets.clear();
 

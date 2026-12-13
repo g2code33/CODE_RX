@@ -131,12 +131,19 @@ const browser = await puppeteer.launch({
   check('the showroom engine stays inside its 180 kB budget',
     engine > 0 && engine / 1024 < 180, kb(engine));
 
-  // Models and textures: every fixture is built from geometry, so there should be
-  // none. Scoped to the engine's own directory — the site's logo is not a showroom
-  // asset, and counting it would make this check meaningless.
+  /*
+   * No model files, and the only images are the published photographs.
+   *
+   * The engine has no 3D asset pipeline: every fixture is geometry, so no `.glb`,
+   * `.ktx2` or `.hdr` may be fetched. Photographs are different — they are the
+   * products now — but they come from the catalogue's own media route, not from
+   * `/showroom/`, so anything image-shaped *under the engine's directory* is still
+   * a regression. Scoped that way, the site's logo is not counted and neither is a
+   * genuine upload.
+   */
   const assets = requested.filter((path) => path.startsWith('/showroom/')
     && /\.(glb|gltf|png|jpg|jpeg|webp|hdr|ktx2|basis|bin|ktx)$/i.test(path));
-  check('the showroom downloads no model or texture files', assets.length === 0,
+  check('the showroom downloads no model or engine-bundled image files', assets.length === 0,
     assets.join(', '));
 
   await page.close();
@@ -174,11 +181,27 @@ const browser = await puppeteer.launch({
     const node = document.getElementById('showroom-metrics');
     if (node) node.hidden = false;
   });
-  await wait(1800);
-  const metrics = await page.evaluate(() => document.getElementById('showroom-metrics')?.textContent ?? '');
+  /*
+   * Wait for the readout to have been written, not for a fixed sleep.
+   *
+   * The engine only writes the readout on a rendered frame, and this sandbox
+   * rasterises in software at about two frames a second, so a fixed 1.8 s wait
+   * sampled an empty element and reported "0 textures for -1 photographs" — a
+   * measurement failure dressed up as a product failure. Polling for content is
+   * the same rule the rest of this suite follows.
+   */
+  const metrics = await page.waitForFunction(
+    () => {
+      const text = document.getElementById('showroom-metrics')?.textContent ?? '';
+      return /\bphotos?\b/.test(text) ? text : null;
+    },
+    { timeout: 30_000, polling: 200 },
+  ).then((handle) => handle.jsonValue())
+    .catch(() => page.evaluate(() => document.getElementById('showroom-metrics')?.textContent ?? ''));
   console.log(`MEASURED  engine's own scene statistics: ${metrics || '(none exposed)'}`);
   const calls = Number((metrics.match(/(\d+)\s*calls/) || [])[1] ?? 0);
   const textures = Number((metrics.match(/(\d+)\s*tex/) || [])[1] ?? 0);
+  const photos = Number((metrics.match(/(\d+)\s*photos?/) || [])[1] ?? -1);
   /*
    * Draw calls: 248 at the balanced tier for a room of six zones, nineteen fixtures
    * and thirty-one thousand triangles. That is the measured cost of the reference
@@ -186,7 +209,14 @@ const browser = await puppeteer.launch({
    * check exists to catch a regression rather than to certify a target.
    */
   if (calls) check('the scene stays within its draw-call envelope', calls <= 300, `${calls} calls`);
-  check('the scene holds no bitmap textures to leak', textures === 0, `${textures} textures`);
+  /*
+   * Bitmaps are the products now, so the leak test is "no bitmap without a
+   * photograph behind it". Each print stands for one published upload; a texture
+   * count above that would be decoration or a duplicate download, and both are
+   * leaks by the asset standard's definition.
+   */
+  check('every bitmap in the scene belongs to a photograph', textures === photos,
+    `${textures} textures for ${photos} photographs`);
 
   await page.close();
 }

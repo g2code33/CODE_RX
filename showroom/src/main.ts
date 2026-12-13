@@ -245,6 +245,9 @@ const boot = (): ShowroomHost | null => {
   const reprNote = host.querySelector<HTMLElement>('#showroom-repr-note');
   if (!canvas || !hud) return null;
 
+  /** Published photographs that would not load, counted for the status line. */
+  let failedPhotos = 0;
+
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   const verdict = assessCapability();
@@ -351,6 +354,30 @@ const boot = (): ShowroomHost | null => {
         host.dataset.state = 'ready';
         host.dispatchEvent(new CustomEvent('showroom:ready'));
       },
+      /*
+       * A published photograph that will not load.
+       *
+       * The mount stays blank — a stand-in picture would be a fake product, and the
+       * founder's rule is explicit. What it must not do is stay *silent*: a blank
+       * frame with no explanation looks like a bug in the room, so the failure is
+       * recorded on the element for the suites and a one-line note says the picture
+       * is being fetched again. It is not a room-level failure: everything else in
+       * the showroom still works.
+       */
+      onPhotoFailure: (url) => {
+        failedPhotos += 1;
+        host.dataset.photoFailureCount = String(failedPhotos);
+        if (status) {
+          // Counted, not guessed. One missing picture and a room whose every
+          // picture is missing are different facts and read differently — the
+          // second one is why the counters look bare, so it has to say so.
+          const total = photographableCount();
+          status.textContent = failedPhotos >= total
+            ? 'The photographs could not be fetched just now, so the frames are blank. The products are still listed, and the panel has the details.'
+            : `${failedPhotos} ${failedPhotos === 1 ? 'photograph' : 'photographs'} could not be fetched, so ${failedPhotos === 1 ? 'its frame is' : 'those frames are'} blank. Everything else in the room is live.`;
+        }
+        host.dispatchEvent(new CustomEvent('showroom:photo-failed', { detail: { url } }));
+      },
       onMetrics: (m: StageMetrics) => {
         if (!metricsEl) return;
         // The element is present for the suites but hidden for the customer (see the
@@ -359,9 +386,15 @@ const boot = (): ShowroomHost | null => {
         if (metricsEl.hidden) return;
         metricsEl.textContent = `${m.fps} fps · ${m.quality} @${m.pixelRatio.toFixed(2)}x`
           + ` · ${m.drawCalls} calls · ${m.triangles.toLocaleString()} tris`
-          + ` · ${m.residentZones} zones · ${m.modelKinds} models`
-          // Texture count is reported because the asset standard forbids bitmap
-          // textures in the showroom; an unreported count cannot be policed.
+          + ` · ${m.residentZones} zones · ${m.prints} prints`
+          /*
+           * Photographs, not "textures": what stands on the counter is the
+           * product's published picture, so the count that matters is how many of
+           * those are decoded and how many are on the floor. It is the same number
+           * as `textures` on purpose — one bitmap per print, none decorative — and
+           * stated as photos so a reader cannot mistake invention for upload.
+           */
+          + ` · ${m.photos} photos`
           + ` · ${m.textures} tex`
           + ` · ${m.memoryBytes > 0 ? `${Math.round(m.memoryBytes / 1024)} KB` : '—'}`;
       },
@@ -819,7 +852,19 @@ const boot = (): ShowroomHost | null => {
    * who has only clicked a product on a counter, without also opening a quotation
    * panel. The viewer never zooms the room — see `photos.ts`.
    */
-  const photoViewer = new PhotoViewer();
+  const photoViewer = new PhotoViewer({
+    /*
+     * The frame the customer is looking at is the frame on the stand.
+     *
+     * The room shows one print per product, and the panel pages through that
+     * product's photographs. If the print kept showing the first one, a customer
+     * who paged to frame 3 would be reading the other two while the counter still
+     * showed frame 1 — two different pictures of one product, in one view. So the
+     * print follows the panel, in both directions, for whichever products have more
+     * than one upload.
+     */
+    onFrame: (publicId, photo) => stage?.showPhotoOnPrint(publicId, photo),
+  });
   const addListeners = new Set<(detail: {
     publicId: string; name: string; kind: 'product' | 'service' | 'package'; quantity: number;
   }) => void>();

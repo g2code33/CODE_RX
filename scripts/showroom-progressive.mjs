@@ -164,16 +164,18 @@ check('residency does not grow monotonically (zones really are released)',
 
 const modelCounts = trail.map((t) => t.models).filter((n) => n !== null);
 console.log('model-kind trail:', modelCounts.join(' → '));
-// The cache is keyed by model *kind*, not by record. There are 32 builders and 30
-// are used by the placement table, so 30 is the correct ceiling — and 44 records
-// collapsing to 30 kinds is the sharing working, not a leak. An earlier version of
-// this check used a guessed threshold of 20 and failed a correct system.
-const MODEL_KINDS_USED = 30;
-check('the model cache is shared by kind, not one model per record',
-  Math.max(...modelCounts) <= MODEL_KINDS_USED,
-  `max ${Math.max(...modelCounts)} kinds for 44 records (limit ${MODEL_KINDS_USED})`);
-check('the cache is bounded well below one model per product record',
-  Math.max(...modelCounts) < 44, `${Math.max(...modelCounts)} kinds vs 44 records`);
+/*
+ * The invented-model cache is now empty by design.
+ *
+ * The room used to place a primitive model per record — 44 records collapsing to
+ * about 30 cached kinds, and this check proved the sharing worked. What stands on
+ * a counter is now the product's *photograph*, so no builder model is drawn at all
+ * and the cache reads 0. Keeping the old ceiling would assert nothing; the honest
+ * check is that the room holds no invented model geometry whatsoever, because a
+ * model appearing again means a fake shape is back on a bench.
+ */
+check('the room places no invented model geometry',
+  modelCounts.every((n) => n === 0), `model kinds: ${modelCounts.join(' → ')}`);
 
 /* ---------------------- 4. a released zone rebuilds correctly */
 

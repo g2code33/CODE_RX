@@ -45,6 +45,14 @@ const ZOOM_STEP = 0.25;
 export interface PhotoViewerActions {
   /** The photograph that stands for the product, so the stand and the panel agree. */
   onPrimary?: (photo: ProductPhoto) => void;
+  /**
+   * Every frame shown, not just the first.
+   *
+   * The room stands one print per product on its counter. Paging the panel has to
+   * move that print too, or the customer reads frame 3 while the counter shows
+   * frame 1 — the same product, two different pictures, in one view.
+   */
+  onFrame?: (publicId: string, photo: ProductPhoto) => void;
 }
 
 export class PhotoViewer {
@@ -218,6 +226,7 @@ export class PhotoViewer {
       dot.dataset.active = on ? 'true' : 'false';
       dot.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
+    this.actions.onFrame?.(this.root.dataset.publicId ?? '', photo);
     if (photo.isPrimary) this.actions.onPrimary?.(photo);
   }
 
