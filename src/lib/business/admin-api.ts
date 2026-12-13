@@ -117,6 +117,8 @@ export interface AdminProduct {
   specOrigin: string | null;
   sourceReference: string | null;
   mediaCount: number;
+  /** How many of `mediaCount` the public can see — the showroom shows only these. */
+  mediaLive?: number;
   updatedAt: string | null;
 }
 

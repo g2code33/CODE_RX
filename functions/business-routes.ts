@@ -353,6 +353,11 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
            JOIN business_products p
              ON p.public_id = m.owner_id AND p.unit_id = m.unit_id
           WHERE m.owner_type = 'product'
+            -- Published, and only published. This endpoint is public and
+            -- unauthenticated, and the photograph URLs it hands out are gated
+            -- on the same two columns: serving a private draft here would put a
+            -- 404 image in the room. The answer to "my upload is not in the
+            -- showroom" is to make the upload live, never to relax this.
             AND m.is_public = 1
             AND m.status = 'published'
             AND p.status = 'published'
@@ -2707,7 +2712,13 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
                 p.spec_origin, p.specs_json, p.source_reference, p.updated_at,
                 (SELECT COUNT(*) FROM business_media_assets m
                   WHERE m.owner_type = 'product' AND m.owner_id = p.public_id
-                    AND m.status != 'archived') AS media_count
+                    AND m.status != 'archived') AS media_count,
+                (SELECT COUNT(*) FROM business_media_assets m
+                  WHERE m.owner_type = 'product' AND m.owner_id = p.public_id
+                    AND m.status != 'archived') AS media_uploaded,
+                (SELECT COUNT(*) FROM business_media_assets m
+                  WHERE m.owner_type = 'product' AND m.owner_id = p.public_id
+                    AND m.is_public = 1 AND m.status = 'published') AS media_live
            FROM business_products p
           WHERE ${where.join(' AND ')}
           ORDER BY p.status = 'published' DESC, p.sort_order ASC, p.name ASC
@@ -2742,6 +2753,12 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
           specOrigin: row.spec_origin,
           sourceReference: row.source_reference,
           mediaCount: Number(row.media_count || 0),
+          // How many of those the public — and therefore the 3D showroom — can
+          // actually see. Without this the list said "2 images" for a product the
+          // room has never been able to show, because every upload lands as a
+          // private draft. Two numbers, because they answer two different
+          // questions: what have I uploaded, and what is live.
+          mediaLive: Number(row.media_live || 0),
           updatedAt: row.updated_at,
         };
       });
