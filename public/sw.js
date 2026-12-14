@@ -387,17 +387,22 @@ self.addEventListener('fetch', (event) => {
   const isShell = request.mode === 'navigate'
     || url.pathname === '/' || url.pathname === '/index.html';
 
+  // The showroom's own document is never written into the shell cache.
+  //
+  // Its HTML must be the build that ships: serving yesterday's document after a
+  // deploy is how a visitor is handed a page whose bundle no longer matches the
+  // worker serving it. Every other page keeps the network-first-with-a-copy
+  // behaviour below; the room gets the network, and offline it gets its cache
+  // entry only because there is nothing else to give it.
+  //
+  // This sits above `if (isShell)` on purpose. The line `fetch(request)` must stay
+  // the first statement of that branch: a standing check in
+  // scripts/client-portal-ui-tests.mjs reads this file as text and asserts the
+  // shell is network-first, and an earlier attempt at this feature inserted a
+  // comment between the two and turned that check red without changing behaviour.
+  const isShowroomDocument = url.pathname.startsWith('/business/showroom');
+
   if (isShell) {
-    /*
-     * The showroom is never answered from the shell cache.
-     *
-     * Its HTML is the build that ships, and serving yesterday's document after a
-     * deploy is how a visitor is handed a page whose bundle no longer matches the
-     * worker serving it. Every other page keeps the network-first-with-a-copy
-     * behaviour; the room gets the network, and offline it gets its cache entry
-     * only because there is nothing else to give it.
-     */
-    const isShowroomDocument = url.pathname.startsWith('/business/showroom');
     event.respondWith(
       fetch(request)
         .then((response) => {
