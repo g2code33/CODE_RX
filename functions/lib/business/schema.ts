@@ -1596,6 +1596,69 @@ CREATE INDEX IF NOT EXISTS idx_business_expense_category
 --
 -- So the cost basis is a query in code, for the same reason profit is a query: a cached
 -- average becomes wrong the moment a delivery arrives.
+-- Phase 1 (3D) — uploaded GLB product models.
+--
+-- A separate table from 'business_media_assets' on purpose. That table's 'kind'
+-- CHECK admits only 'image' and 'sequence', and widening it would mean rewriting
+-- the constraint that every product photograph depends on — for a feature that
+-- has nothing in common with an image beyond "it is attached to a product". A
+-- model has a glTF version, a triangle count, a node count and a self-contained
+-- requirement; none of that belongs in a photograph's row.
+--
+-- Publication is deliberately the same *shape* as photographs ('status' +
+-- 'is_public') so the founder has one mental model: a draft is private to staff,
+-- a published row is what the showroom may fetch. Only one model per product may
+-- be published at a time, enforced by a partial unique index rather than by
+-- hoping the application remembers.
+--
+
+CREATE TABLE IF NOT EXISTS business_product_3d_models (
+  id TEXT PRIMARY KEY,
+  unit_id TEXT NOT NULL,
+  -- The catalogue product this model stands for. A 'public_id', not a row id,
+  -- because that is the identifier every route, the showroom and the tests use.
+  product_public_id TEXT NOT NULL,
+  -- The name the operator uploaded, for a human to read. NEVER used to build a
+  -- storage key: a filename is attacker-controlled (see mediaKey).
+  original_filename TEXT NOT NULL,
+  -- Server-generated, random, and the only thing that becomes a path.
+  r2_key TEXT NOT NULL,
+  mime TEXT NOT NULL DEFAULT 'model/gltf-binary',
+  byte_size INTEGER NOT NULL,
+  checksum_sha256 TEXT NOT NULL,
+  -- What validation actually found in the bytes. Reported to the operator so
+  -- "is this model usable" has an answer that is not a guess.
+  gltf_version INTEGER NOT NULL,
+  triangle_count INTEGER,
+  node_count INTEGER,
+  mesh_count INTEGER,
+  material_count INTEGER,
+  texture_count INTEGER,
+  -- Summary of the scene's extent, in metres, as glTF declares it.
+  extent_x REAL,
+  extent_y REAL,
+  extent_z REAL,
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','published','archived')),
+  is_public INTEGER NOT NULL DEFAULT 0,
+  -- Set when this row replaces an earlier one, so the history of a product's
+  -- models is readable rather than only its current state.
+  replaces_id TEXT,
+  uploaded_by_user_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_business_3d_product
+  ON business_product_3d_models (product_public_id, status);
+
+CREATE INDEX IF NOT EXISTS idx_business_3d_key
+  ON business_product_3d_models (r2_key);
+
+-- One published model per product. A partial unique index is the guarantee; an
+-- application-level check would be a race between two administrators publishing.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_business_3d_one_published
+  ON business_product_3d_models (product_public_id)
+  WHERE is_public = 1;
 `.trim();
 
 /**
