@@ -150,6 +150,46 @@ export interface AdminProductDetail extends Omit<AdminProduct, 'statusLabel' | '
   createdAt: string | null;
 }
 
+/**
+ * One uploaded product model, as the editor sees it.
+ *
+ * Everything here is measured by the server from the bytes it validated — triangles,
+ * meshes, materials, textures, extent — so the operator's "is this model usable"
+ * question has an answer that is not a guess, and nothing here is echoed back from
+ * the browser.
+ */
+export interface AdminProductModel {
+  id: string;
+  productPublicId: string;
+  filename: string;
+  byteSize: number;
+  checksum: string;
+  gltfVersion: number;
+  triangles: number | null;
+  nodes: number | null;
+  meshes: number | null;
+  materials: number | null;
+  textures: number | null;
+  extent: { x: number; y: number; z: number } | null;
+  status: 'draft' | 'published' | 'archived';
+  isPublic: boolean;
+  replacesId: string | null;
+  uploadedBy: number | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+  /** Staff-authenticated: a draft preview needs the session token. */
+  previewUrl: string;
+  /** Public and cacheable, or null when this model is not the published one. */
+  publicUrl: string | null;
+}
+
+export interface AdminProductModels {
+  productPublicId: string;
+  models: AdminProductModel[];
+  limitBytes: number;
+  published: string | null;
+}
+
 export interface AdminCategory {
   id: string;
   slug: string;
@@ -294,16 +334,93 @@ export const businessAdminApi = {
       isPrimary: boolean; isPublic: boolean; previewUrl: string;
     }>('/api/business/admin/catalogue/media', { method: 'POST', body: form }),
 
+  /* ----------------------------------------------------------------------- */
+  /* 3D models                                                               */
+  /* ----------------------------------------------------------------------- */
+
+  productModels: (publicId: string) =>
+    request<AdminProductModels>(
+      `/api/business/admin/catalogue/products/${encodeURIComponent(publicId)}/models`,
+    ),
+
   /**
-   * A private photograph, as something an `<img>` can actually load.
+   * Upload a GLB.
    *
-   * An `<img src>` cannot carry an `Authorization` header, so every private
-   * thumbnail in the editor was a 401 and rendered as a broken image — the
-   * founder's "fix the image" report. The bytes are fetched with the session
-   * token and handed to the element as an object URL instead. Cached per id, and
-   * revoked by `releasePhoto` when the editor unmounts, so switching products
-   * does not leak a blob per thumbnail.
+   * `XMLHttpRequest` rather than `fetch`, for one reason: `fetch` cannot report
+   * upload progress, and a 20 MB model on a slow connection with no bar is
+   * indistinguishable from a hung page. The request shape, headers and error
+   * handling mirror `request()` above so a refusal reads the same as everywhere
+   * else in the editor.
    */
+  uploadProductModel: (
+    publicId: string,
+    file: File,
+    onProgress?: (fraction: number) => void,
+  ): Promise<Result<AdminProductModel>> => new Promise((resolve) => {
+    const form = new FormData();
+    form.set('file', file);
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${API_BASE}/api/business/admin/catalogue/products/${encodeURIComponent(publicId)}/models`);
+    const token = getToken();
+    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    xhr.setRequestHeader('Accept', 'application/json');
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && onProgress) onProgress(event.loaded / event.total);
+    };
+    xhr.onerror = () => resolve({ ok: false, error: 'We could not reach the server. Check your connection and try again.' });
+    xhr.onabort = () => resolve({ ok: false, error: 'That upload was cancelled.' });
+    xhr.onload = () => {
+      let json: any = null;
+      try { json = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch { /* non-JSON */ }
+      if (xhr.status >= 200 && xhr.status < 300 && json?.success) {
+        resolve({ ok: true, data: json.data as AdminProductModel });
+        return;
+      }
+      resolve({
+        ok: false,
+        // The server's own sentence, which names what the file actually was.
+        error: typeof json?.error === 'string' && json.error
+          ? json.error
+          : `That model could not be uploaded (${xhr.status}).`,
+        status: xhr.status,
+      });
+    };
+    xhr.send(form);
+  }),
+
+  publishProductModel: (publicId: string, id: string) =>
+    request<AdminProductModel>(
+      `/api/business/admin/catalogue/products/${encodeURIComponent(publicId)}/models/${encodeURIComponent(id)}/publish`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
+
+  setProductModelStatus: (publicId: string, id: string, status: 'draft' | 'archived') =>
+    request<AdminProductModel>(
+      `/api/business/admin/catalogue/products/${encodeURIComponent(publicId)}/models/${encodeURIComponent(id)}/status`,
+      { method: 'POST', body: JSON.stringify({ status }) },
+    ),
+
+  /**
+   * A model's bytes, as an object URL the editor's own viewer can load.
+   *
+   * A draft model is private, so its bytes need the session token — which a
+   * `GLTFLoader` pointed at a URL cannot supply. Fetching with the token and
+   * handing the blob over keeps the preview honest: the operator previews exactly
+   * the bytes that are stored, before publication.
+   */
+  /**
+   * Where the preview viewer should read a stored model from.
+   *
+   * Deliberately a *URL*, not bytes. The obvious implementation — fetch, wrap in a
+   * `Blob`, hand back `URL.createObjectURL` — is blocked in production by the app's own
+   * `connect-src 'self'` policy, so the viewer would show "Failed to fetch" forever
+   * while every test that only checked for a canvas passed. The route now answers
+   * cross-origin GETs with the caller's origin echoed, and the viewer fetches it
+   * directly with the token. Nothing is loosened and nothing is buffered twice.
+   */
+  productModelFileUrl: (publicId: string, id: string): string =>
+    `${API_BASE}/api/business/admin/catalogue/products/${encodeURIComponent(publicId)}/models/${encodeURIComponent(id)}/file`,
+
   photoObjectUrl: async (id: string): Promise<string | null> => {
     const cached = photoUrls.get(id);
     if (cached) return cached;
