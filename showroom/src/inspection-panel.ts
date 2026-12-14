@@ -34,6 +34,9 @@ export interface PanelActions {
   zoom: (delta: number) => void;
   resetView: () => void;
   add: (quantity: number) => void;
+  /** Download this product's model so the room still works without a network. */
+  saveModel: () => void;
+  removeModel: () => void;
 }
 
 export interface PanelState {
@@ -49,6 +52,20 @@ export interface PanelState {
   addedQuantity: number;
   compatibility: CompatibilityNote[];
   compatibilityLoading: boolean;
+  /**
+   * The published model for this product, if it has one.
+   *
+   * Absent means "no 3D model" — the photograph stands, exactly as before. It does
+   * not mean "still loading": the listing is fetched once with the catalogue, so by
+   * the time a product is inspected the answer is already known.
+   */
+  model?: { url: string; byteSize: number } | null;
+  /** `unknown` until the worker has answered; never guessed from `navigator.onLine`. */
+  modelSaved?: 'unknown' | 'saved' | 'not-saved';
+  /** A save is in flight, so the button is busy rather than clickable twice. */
+  modelSaving?: boolean;
+  /** Why the last save did not work, in words a customer can act on. */
+  modelError?: string | null;
 }
 
 const el = <K extends keyof HTMLElementTagNameMap>(
@@ -124,6 +141,10 @@ export class InspectionPanel {
 
   private confirm: HTMLElement | null = null;
   private dock: HTMLElement | null = null;
+  /** The "Save for offline" line. Rebuilt with the dock, so it holds no stale state. */
+  private offlineRow: HTMLElement | null = null;
+  private offlineButton: HTMLButtonElement | null = null;
+  private offlineNote: HTMLElement | null = null;
 
   private lastFocused: HTMLElement | null = null;
 
@@ -281,6 +302,9 @@ export class InspectionPanel {
     // product-specific), so the previous one is removed first rather than stacked.
     this.dock?.remove();
     this.dock = null;
+    this.offlineRow = null;
+    this.offlineButton = null;
+    this.offlineNote = null;
     this.confirm = null;
     this.quantityLabel = null;
     this.addButton = null;
@@ -503,11 +527,37 @@ export class InspectionPanel {
     back.append(icon(ICONS.back, 14));
     back.append(el('span', undefined, 'Back to the department'));
 
-    dock.append(this.confirm, actions, back);
+    /*
+     * Offline saving, stated plainly.
+     *
+     * The room is a 3D download; on a phone that is the difference between a working
+     * showroom and a blank stand when the signal drops. This row is the only place
+     * the customer can say "keep this one", and it is deliberately the *model* that
+     * is saved rather than the page: the page is one file and is already cached.
+     *
+     * Both states are written out in words — "Available offline" and "Save for
+     * offline" — because a download icon alone does not tell anyone whether the work
+     * is already done, and this is exactly the sort of claim that is easy to make and
+     * hard to verify. Nothing here says a model *is* available until the worker has
+     * confirmed it is in the cache.
+     */
+    this.offlineRow = el('div', 'inspection-offline');
+    this.offlineRow.hidden = true;
+    this.offlineNote = el('p', 'inspection-offline-note');
+    this.offlineNote.setAttribute('role', 'status');
+    this.offlineNote.setAttribute('aria-live', 'polite');
+    this.offlineButton = el('button', 'inspection-offline-button');
+    this.offlineButton.type = 'button';
+    this.offlineButton.dataset.action = 'save-model';
+    this.offlineRow.append(this.offlineNote, this.offlineButton);
+
+    dock.append(this.confirm, actions, back, this.offlineRow);
 
     this.root.append(dock);
 
     if (state.addedQuantity > 0) this.showHeldQuantity(state.addedQuantity);
+
+    this.renderOffline(state);
 
     // Flag the body as scrollable once it has been laid out, so the fade only
     // appears when there is something below the fold.
@@ -584,9 +634,81 @@ export class InspectionPanel {
       case 'quantity-less': this.setQuantity(this.quantity - 1); break;
       case 'quantity-more': this.setQuantity(this.quantity + 1); break;
       case 'add': this.actions.add(this.quantity); break;
+      case 'save-model': this.actions.saveModel(); break;
+      case 'remove-model': this.actions.removeModel(); break;
       default: break;
     }
   };
+
+  /**
+   * The offline row.
+   *
+   * Four honest states, no fifth:
+   *
+   *   · no model          — the row is hidden entirely. A product without a 3D model
+   *                         has nothing to download, and offering the button would
+   *                         be offering to cache a photograph the page already has.
+   *   · unknown           — the worker has not answered yet; the row shows the button
+   *                         and no claim either way.
+   *   · not-saved         — "Save for offline", with the size, so the customer knows
+   *                         what the download costs before tapping it on a metered
+   *                         connection.
+   *   · saved             — "Available offline", with a way to remove it.
+   *
+   * A save in flight says so on the button itself, and a refused save says why in
+   * words — a full device is a real outcome, not an edge case.
+   */
+  private renderOffline(state: PanelState): void {
+    const row = this.offlineRow;
+    const button = this.offlineButton;
+    const note = this.offlineNote;
+    if (!row || !button || !note) return;
+
+    if (!state.model) {
+      row.hidden = true;
+      return;
+    }
+    row.hidden = false;
+
+    /*
+     * "0.0 MB" is worse than saying nothing: a customer reads it as a broken label,
+     * not as a small file. Below a megabyte the size is given in kilobytes, and a
+     * real model is always megabytes, so this only ever rescues the tiny fixtures.
+     */
+    const size = state.model.byteSize >= 1024 * 1024
+      ? `${(state.model.byteSize / 1024 / 1024).toFixed(1)} MB`
+      : state.model.byteSize >= 1024
+        ? `${Math.round(state.model.byteSize / 1024)} KB`
+        : state.model.byteSize > 0
+          ? `${state.model.byteSize} bytes`
+          : null;
+    const saved = state.modelSaved === 'saved';
+
+    if (state.modelError) {
+      note.textContent = state.modelError;
+      note.classList.add('is-error');
+    } else if (state.modelSaving) {
+      note.textContent = 'Saving this model for offline use…';
+      note.classList.remove('is-error');
+    } else if (saved) {
+      note.textContent = size ? `Available offline · ${size}` : 'Available offline';
+      note.classList.remove('is-error');
+    } else {
+      note.textContent = size ? `3D model · ${size}` : '3D model';
+      note.classList.remove('is-error');
+    }
+
+    button.disabled = Boolean(state.modelSaving);
+    button.dataset.action = saved ? 'remove-model' : 'save-model';
+    button.textContent = state.modelSaving
+      ? 'Saving…'
+      : saved
+        ? 'Remove download'
+        : 'Save for offline';
+    button.setAttribute('aria-label', saved
+      ? 'Remove this model from this device'
+      : 'Save this model on this device so the showroom works without a connection');
+  }
 
   dispose(): void {
     this.root.removeEventListener('click', this.onClick);

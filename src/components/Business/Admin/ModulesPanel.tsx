@@ -50,6 +50,7 @@ import {
 import { CataloguePanel } from './CataloguePanel';
 import { CategoryPanel } from './CategoryPanel';
 import { MediaLibraryPanel } from './MediaLibraryPanel';
+import { ProductModelsPanel } from './ProductModelsPanel';
 
 /* ------------------------------------------------------------------------- */
 /* Small shared pieces                                                        */
@@ -657,6 +658,13 @@ const ModuleManagementCentre = ({ moduleId, onBack }: { moduleId: string; onBack
                 { key: 'catalogue', label: 'Products & catalogue', render: () => <CataloguePanel onChanged={() => { void load(); }} /> },
                 { key: 'pricing', label: 'Prices', render: () => <CataloguePanel onChanged={() => { void load(); }} priceFocus /> },
                 { key: 'media', label: 'Pictures', render: () => <MediaLibraryPanel onChanged={() => { void load(); }} /> },
+                /*
+                 * 3D models sit beside Pictures, because they are the same kind of
+                 * thing: an asset attached to an existing product, uploaded by hand,
+                 * private until published. A separate top-level section would imply
+                 * a separate workflow, and it is not one — the showroom reads both.
+                 */
+                { key: 'models', label: '3D models', render: () => <ProductModelsPanel onChanged={() => { void load(); }} /> },
                 { key: 'categories', label: 'Categories', render: () => <CategoryPanel onChanged={() => { void load(); }} /> },
                 { key: 'stock', label: 'Stock', render: () => <StockPanel moduleId={detail.id} /> },
                 { key: 'procurement', label: 'Procurement', render: () => <ProcurementPanel moduleId={detail.id} /> },

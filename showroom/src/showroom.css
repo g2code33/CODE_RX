@@ -917,6 +917,60 @@
 }
 
 .inspection-back:hover { color: #16181d; }
+/* -------------------------------------------------------- offline model save */
+
+/**
+ * "Save for offline", under the Back link.
+ *
+ * Quiet on purpose: it is a housekeeping action, not a product decision, and it must
+ * not compete with "Add to selection" — which is the one thing this panel exists to
+ * do. The note carries the state in words and the button carries the verb, so the
+ * two never say the same thing twice.
+ *
+ * `[hidden]` is honoured explicitly: this stylesheet sets `display` on flex children,
+ * which otherwise overrides the attribute and leaves an empty row taking up space.
+ */
+.inspection-offline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-top: 1px solid rgba(20, 22, 26, 0.06);
+  padding-top: 7px;
+  margin-top: 1px;
+}
+
+.inspection-offline[hidden] { display: none; }
+
+.inspection-offline-note {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.35;
+  font-weight: 600;
+  color: #6b7280;
+}
+
+.inspection-offline-note.is-error { color: #b91c1c; }
+
+.inspection-offline-button {
+  appearance: none;
+  flex: 0 0 auto;
+  border: 1px solid rgba(20, 22, 26, 0.14);
+  border-radius: 999px;
+  background: #ffffff;
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #16181d;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+
+.inspection-offline-button:hover { background: #f6f6f4; border-color: rgba(20, 22, 26, 0.24); }
+.inspection-offline-button:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+.inspection-offline-button:disabled { opacity: 0.55; cursor: progress; }
+
 .inspection-back:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 3px; border-radius: 6px; }
 
 /* ----------------------------------------------------------- confirmation */

@@ -529,9 +529,17 @@ for (const dom of opened) {
       // /business/solutions#pos. The page is what has to exist; the fragment is
       // checked against the rendered page by the Phase 3 suite.
       .map((a) => a.getAttribute('href').split('?')[0].split('#')[0].replace(/\/$/, '') || '/business');
+    /*
+     * Pages this division really has. `/business/showroom` was missing, and the
+     * "Enter the showroom" button in the hero has pointed at it since the 3D work
+     * landed — the route is `case 'showroom'` in BusinessShell and answers 200, so
+     * the list was the stale thing, not the link. Adding a page here is the only
+     * reason to touch this line, so it is worth saying why it changed.
+     */
     const known = new Set(['/business', '/business/businesses', '/business/solutions',
       '/business/products', '/business/setup', '/business/services',
-      '/business/quotations', '/business/about', '/business/contact']);
+      '/business/quotations', '/business/about', '/business/contact',
+      '/business/showroom']);
     const broken = [...new Set(hrefs)].filter((h) => !known.has(h));
     check('/business: every division link points at a real page', broken.length === 0, broken.join(' '));
 

@@ -40,6 +40,10 @@ import {
   toPublicProduct,
 } from './lib/business/catalogue';
 import { evaluatePair, STATE_LABEL, STATE_EXPLANATION, BASIS_LABEL } from './lib/business/compatibility';
+import {
+  validateGlb, modelKey, MAX_MODEL_BYTES, type GlbSummary,
+} from './lib/business/models3d';
+import { checksumHex } from './lib/business/media';
 import { SPEC_KINDS, SPEC_FIELD_LABELS } from './lib/business/schema';
 import type { CompatibilityRule } from './lib/business/compatibility';
 import { hasBusinessCapability, BUSINESS_UNIT_ID, type BusinessCapability } from './lib/business/isolate';
@@ -461,6 +465,105 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
     } catch (error: any) {
       console.error('[code-rx] public photo read failed:', error?.message || error);
       return c.json({ success: false, error: 'That picture could not be loaded.' }, 500);
+    }
+  });
+
+  /**
+   * Which products have a published 3D model.
+   *
+   * A tiny listing on purpose: the showroom needs to know what it *may* fetch
+   * without fetching every model, and the product page needs to know whether to
+   * offer the 3D viewer at all. Same publication rule as the photograph gallery,
+   * so an unpublished model is undiscoverable rather than merely unfetchable.
+   */
+  app.get('/api/business/products/models', async (c: any) => {
+    if (c.req.query('for') !== 'showroom') await ensureBusinessCatalogue(c.env);
+    const db: D1Database = c.env.DB;
+    try {
+      const rows = await db.prepare(
+        `SELECT m.product_public_id AS publicId, m.id, m.byte_size, m.checksum_sha256,
+                m.triangle_count, m.extent_x, m.extent_y, m.extent_z, m.updated_at
+           FROM business_product_3d_models m
+           JOIN business_products p
+             ON p.public_id = m.product_public_id AND p.unit_id = m.unit_id
+          WHERE m.status = 'published' AND m.is_public = 1
+            AND p.status = 'published' AND p.unit_id = ?
+            AND EXISTS (SELECT 1 FROM business_units u WHERE u.id = p.unit_id AND u.lifecycle = 'active')
+          ORDER BY m.product_public_id ASC`,
+      ).bind(BUSINESS_UNIT_ID).all<any>();
+
+      const data = (rows.results || []).map((row: any) => ({
+        publicId: row.publicId,
+        // Versioned by checksum: a replaced model gets a new URL, so no cache —
+        // browser, service worker or edge — can serve the old geometry after a
+        // replacement. That is what makes `url` safe to `immutable` below.
+        url: `/api/business/products/models/${row.publicId}.glb?v=${String(row.checksum_sha256).slice(0, 12)}`,
+        byteSize: row.byte_size,
+        triangles: row.triangle_count,
+        updatedAt: row.updated_at,
+      }));
+      return c.json({ success: true, data, meta: { productsWithModel: data.length } });
+    } catch (error: any) {
+      // Tables missing is "not ready", not "broken": the room must open with
+      // photographs alone if the 3D table has not been created yet.
+      console.error('[code-rx] public model list failed:', error?.message || error);
+      return c.json({ success: true, data: [], meta: { productsWithModel: 0, available: false } });
+    }
+  });
+
+  /**
+   * Serve a published product model.
+   *
+   * Addressed by *product*, not by model id, so the URL a service worker caches is
+   * predictable and a replaced model cannot linger under a stale key. The row is
+   * re-read on every request, so unpublishing a model takes it off the internet
+   * immediately rather than when a cache expires.
+   *
+   * `nosniff` and an explicit `model/gltf-binary` are not decoration: this response
+   * is same-origin, and a browser must never be talked into treating the bytes as
+   * anything else.
+   */
+  app.get('/api/business/products/models/:file', async (c: any) => {
+    const db: D1Database = c.env.DB;
+    const bucket = c.env.BUCKET;
+    const file = String(c.req.param('file') || '');
+    // The extension is part of the contract, and anything else is a 404 rather
+    // than a file served under the wrong name.
+    if (!file.endsWith('.glb')) return c.json({ success: false, error: 'Not found' }, 404);
+    const publicId = file.slice(0, -4);
+    if (!isPublicId(publicId)) return c.json({ success: false, error: 'Not found' }, 404);
+
+    try {
+      const row = await db.prepare(
+        `SELECT m.r2_key, m.byte_size, m.checksum_sha256
+           FROM business_product_3d_models m
+           JOIN business_products p
+             ON p.public_id = m.product_public_id AND p.unit_id = m.unit_id
+          WHERE m.product_public_id = ? AND m.status = 'published' AND m.is_public = 1
+            AND p.status = 'published' AND p.unit_id = ?
+          LIMIT 1`,
+      ).bind(publicId, BUSINESS_UNIT_ID).first<any>();
+      if (!row) return c.json({ success: false, error: 'Not found' }, 404);
+
+      const object = await bucket.get(row.r2_key);
+      if (!object) return c.json({ success: false, error: 'Not found' }, 404);
+
+      return new Response(object.body, {
+        headers: {
+          'Content-Type': 'model/gltf-binary',
+          // Immutable because the URL carries the checksum: a replacement publishes
+          // a new version, so this exact URL can never mean different geometry.
+          'Cache-Control': 'public, max-age=31536000, immutable',
+          'X-Content-Type-Options': 'nosniff',
+          // The service worker caches this response for offline viewing; the
+          // declared length lets it refuse a truncated copy.
+          'Content-Length': String(row.byte_size),
+          'ETag': `"${String(row.checksum_sha256).slice(0, 32)}"`,
+        },
+      });
+    } catch (error: any) {
+      console.error('[code-rx] public model read failed:', error?.message || error);
+      return c.json({ success: false, error: 'That model could not be loaded.' }, 500);
     }
   });
 
@@ -3924,6 +4027,346 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
           ? 'That image could not be recorded because of a storage constraint. Nothing was lost — try again, and if it repeats, report this exact message.'
           : 'That image could not be saved.';
       return c.json({ success: false, error: message, detail: detail.slice(0, 200) || undefined }, 500);
+    }
+  });
+
+  // =========================================================================
+  // PHASE 1 (3D) — uploaded GLB product models
+  //
+  // Same gate discipline as the rest of the admin surface: `requireAuth` on the
+  // route, `requireBusinessStaff` for the capability, 404 rather than 403, and an
+  // `audit` row for every state change. The bytes are validated by
+  // `validateGlb` before anything is stored, and the storage key is generated
+  // server-side from a random id — never from the uploaded filename.
+  //
+  // A draft model is private: it is served only by the staff-only preview route.
+  // Only a published row is on the public model URL, so "draft models stay
+  // private" is a property of which route can reach the bytes, not a flag the
+  // client is trusted to respect.
+  // =========================================================================
+
+  /** Everything Phantom needs to see about a product's models. */
+  const modelRowForAdmin = (row: any) => ({
+    id: row.id,
+    productPublicId: row.product_public_id,
+    filename: row.original_filename,
+    byteSize: row.byte_size,
+    checksum: row.checksum_sha256,
+    gltfVersion: row.gltf_version,
+    triangles: row.triangle_count,
+    nodes: row.node_count,
+    meshes: row.mesh_count,
+    materials: row.material_count,
+    textures: row.texture_count,
+    extent: [row.extent_x, row.extent_y, row.extent_z].every((value) => value !== null)
+      ? { x: row.extent_x, y: row.extent_y, z: row.extent_z }
+      : null,
+    status: row.status,
+    isPublic: Number(row.is_public) === 1,
+    replacesId: row.replaces_id,
+    uploadedBy: row.uploaded_by_user_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    // A draft preview needs a staff token, so the editor must fetch it through
+    // the authenticated API rather than point a loader at a public URL.
+    previewUrl: `/api/business/admin/catalogue/products/${encodeURIComponent(row.product_public_id)}/models/${row.id}/file`,
+    publicUrl: Number(row.is_public) === 1 && row.status === 'published'
+      ? `/api/business/products/models/${row.product_public_id}.glb?v=${String(row.checksum_sha256).slice(0, 12)}`
+      : null,
+  });
+
+  app.get('/api/business/admin/catalogue/products/:publicId/models', requireAuth, async (c: any) => {
+    const gate = await requireBusinessStaff(c, 'business.catalogue.view');
+    if ('deny' in gate) return gate.deny;
+    const db: D1Database = c.env.DB;
+    const publicId = String(c.req.param('publicId') || '');
+    if (!isPublicId(publicId)) return c.json({ success: false, error: 'Not found' }, 404);
+
+    try {
+      const rows = await db.prepare(
+        `SELECT * FROM business_product_3d_models
+          WHERE product_public_id = ? AND unit_id = ?
+          ORDER BY CASE status WHEN 'published' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END,
+                   created_at DESC`,
+      ).bind(publicId, BUSINESS_UNIT_ID).all<any>();
+      return c.json({
+        success: true,
+        data: {
+          productPublicId: publicId,
+          models: (rows.results || []).map(modelRowForAdmin),
+          limitBytes: MAX_MODEL_BYTES,
+          published: (rows.results || []).find((row: any) => Number(row.is_public) === 1)?.id ?? null,
+        },
+      });
+    } catch (error: any) {
+      console.error('[code-rx] model list failed:', error?.message || error);
+      return c.json({ success: false, error: 'The models for this product could not be loaded.' }, 500);
+    }
+  });
+
+  app.post('/api/business/admin/catalogue/products/:publicId/models', requireAuth, async (c: any) => {
+    const gate = await requireBusinessStaff(c, 'business.catalogue.edit');
+    if ('deny' in gate) return gate.deny;
+    const actor = gate.actor;
+    const db: D1Database = c.env.DB;
+    const bucket = c.env.BUCKET;
+    const publicId = String(c.req.param('publicId') || '');
+    if (!isPublicId(publicId)) return c.json({ success: false, error: 'Not found' }, 404);
+
+    let form: FormData;
+    try { form = await c.req.formData(); }
+    catch { return c.json({ success: false, error: 'That upload could not be read.' }, 400); }
+
+    const file = form.get('file');
+    if (!(file instanceof File)) return c.json({ success: false, error: 'Choose a .glb file to upload.' }, 400);
+
+    /*
+     * The product must exist before a model can be attached to it.
+     *
+     * Checked against the database rather than trusted from the URL: an
+     * authenticated caller could otherwise create model rows for a product id that
+     * has no catalogue record, which is an orphan nothing will ever read and a
+     * storage cost nobody tracks.
+     */
+    const product = await db.prepare(
+      `SELECT public_id FROM business_products WHERE public_id = ? AND unit_id = ? LIMIT 1`,
+    ).bind(publicId, BUSINESS_UNIT_ID).first<any>();
+    if (!product) return c.json({ success: false, error: 'That product does not exist in the catalogue.' }, 404);
+
+    // The size limit is enforced here as well as inside the validator, so an
+    // oversized upload is refused before its bytes are read into memory at all.
+    if (file.size > MAX_MODEL_BYTES) {
+      return c.json({
+        success: false,
+        error: `That model is ${(file.size / 1024 / 1024).toFixed(1)} MB. The limit is ${(MAX_MODEL_BYTES / 1024 / 1024).toFixed(0)} MB — reduce its textures or polygon count and upload it again.`,
+      }, 413);
+    }
+
+    let bytes: Uint8Array;
+    try { bytes = new Uint8Array(await file.arrayBuffer()); }
+    catch { return c.json({ success: false, error: 'That file could not be read. Try the upload again.' }, 400); }
+
+    const verdict = validateGlb(bytes, MAX_MODEL_BYTES);
+    if (!verdict.ok) {
+      // 415 for "these bytes are not a model", 422 for "a model, but unusable".
+      // The distinction matters to the client: a rename will never fix the second.
+      const status = /not a GLB|too small|no scene|no chunks|not readable|web page|JSON document|ZIP|PDF|XML|empty/i.test(verdict.error) ? 415 : 422;
+      return c.json({ success: false, error: verdict.error }, status);
+    }
+    const summary: GlbSummary = verdict.summary;
+
+    const id = `bmd3_${Array.from({ length: 20 }, () => Math.floor(Math.random() * 36).toString(36)).join('')}`;
+    const key = modelKey(publicId, id);
+    const checksum = await checksumHex(bytes);
+    const filename = String(file.name || 'model.glb').slice(0, 200);
+
+    try {
+      await bucket.put(key, bytes, {
+        httpMetadata: { contentType: 'model/gltf-binary' },
+        customMetadata: { productPublicId: publicId, checksum, modelId: id },
+      });
+
+      await db.prepare(
+        `INSERT INTO business_product_3d_models
+           (id, unit_id, product_public_id, original_filename, r2_key, mime, byte_size,
+            checksum_sha256, gltf_version, triangle_count, node_count, mesh_count,
+            material_count, texture_count, extent_x, extent_y, extent_z, status,
+            is_public, uploaded_by_user_id)
+         VALUES (?, ?, ?, ?, ?, 'model/gltf-binary', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 0, ?)`,
+      ).bind(
+        id, BUSINESS_UNIT_ID, publicId, filename, key, bytes.length, checksum,
+        summary.version ?? 2, summary.triangleCount, summary.nodeCount, summary.meshCount,
+        summary.materialCount, summary.textureCount,
+        summary.extent?.x ?? null, summary.extent?.y ?? null, summary.extent?.z ?? null,
+        actor.userId ?? null,
+      ).run();
+
+      await audit(db, actor, 'business.catalogue.model.upload', 'business_product_3d_model', id, {
+        productPublicId: publicId,
+        filename,
+        byteSize: bytes.length,
+        checksum,
+        triangles: summary.triangleCount,
+      });
+
+      const row = await db.prepare('SELECT * FROM business_product_3d_models WHERE id = ? LIMIT 1')
+        .bind(id).first<any>();
+      return c.json({ success: true, data: modelRowForAdmin(row) }, 201);
+    } catch (error: any) {
+      // The object is already in the bucket at this point; a failed insert would
+      // otherwise leave an orphan nobody can see, so it is removed again.
+      console.error('[code-rx] model upload failed:', error?.message || error);
+      await bucket.delete(key).catch(() => undefined);
+      const detail = String(error?.message || '');
+      const message = /UNIQUE|constraint/i.test(detail)
+        ? 'That model could not be recorded because of a storage constraint. Nothing was kept — try again.'
+        : 'That model could not be saved.';
+      return c.json({ success: false, error: message, detail: detail.slice(0, 200) || undefined }, 500);
+    }
+  });
+
+  /**
+   * Publish a model, replacing whatever was published for that product.
+   *
+   * One transaction-shaped operation in sequence: unpublish first, then publish,
+   * because the partial unique index allows only one published row per product and
+   * the reverse order would collide with itself. The two statements are in a batch
+   * so a failure between them cannot leave a product with no published model.
+   */
+  app.post('/api/business/admin/catalogue/products/:publicId/models/:id/publish', requireAuth, async (c: any) => {
+    const gate = await requireBusinessStaff(c, 'business.catalogue.publish');
+    if ('deny' in gate) return gate.deny;
+    const actor = gate.actor;
+    const db: D1Database = c.env.DB;
+    const publicId = String(c.req.param('publicId') || '');
+    const id = String(c.req.param('id') || '');
+    if (!isPublicId(publicId)) return c.json({ success: false, error: 'Not found' }, 404);
+
+    try {
+      const row = await db.prepare(
+        `SELECT id, status FROM business_product_3d_models
+          WHERE id = ? AND product_public_id = ? AND unit_id = ? LIMIT 1`,
+      ).bind(id, publicId, BUSINESS_UNIT_ID).first<any>();
+      if (!row) return c.json({ success: false, error: 'That model does not exist for this product.' }, 404);
+      if (row.status === 'archived') {
+        return c.json({ success: false, error: 'That model was archived. Upload it again to publish it.' }, 422);
+      }
+
+      const replaced = await db.prepare(
+        `SELECT id FROM business_product_3d_models
+          WHERE product_public_id = ? AND unit_id = ? AND is_public = 1 AND id <> ? LIMIT 1`,
+      ).bind(publicId, BUSINESS_UNIT_ID, id).first<any>();
+
+      await db.batch([
+        db.prepare(
+          `UPDATE business_product_3d_models
+              SET is_public = 0, status = CASE WHEN status = 'published' THEN 'draft' ELSE status END,
+                  updated_at = CURRENT_TIMESTAMP
+            WHERE product_public_id = ? AND unit_id = ? AND id <> ? AND is_public = 1`,
+        ).bind(publicId, BUSINESS_UNIT_ID, id),
+        db.prepare(
+          `UPDATE business_product_3d_models
+              SET status = 'published', is_public = 1, replaces_id = COALESCE(?, replaces_id),
+                  updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND product_public_id = ? AND unit_id = ?`,
+        ).bind(replaced?.id ?? null, id, publicId, BUSINESS_UNIT_ID),
+      ]);
+
+      await audit(db, actor, 'business.catalogue.model.publish', 'business_product_3d_model', id, {
+        productPublicId: publicId,
+        replacedId: replaced?.id ?? null,
+      });
+
+      const updated = await db.prepare('SELECT * FROM business_product_3d_models WHERE id = ? LIMIT 1')
+        .bind(id).first<any>();
+      return c.json({ success: true, data: modelRowForAdmin(updated) });
+    } catch (error: any) {
+      console.error('[code-rx] model publish failed:', error?.message || error);
+      return c.json({ success: false, error: 'That model could not be published.' }, 500);
+    }
+  });
+
+  /** Take a model down. The row and its bytes are kept: the history matters. */
+  app.post('/api/business/admin/catalogue/products/:publicId/models/:id/status', requireAuth, async (c: any) => {
+    const gate = await requireBusinessStaff(c, 'business.catalogue.publish');
+    if ('deny' in gate) return gate.deny;
+    const actor = gate.actor;
+    const db: D1Database = c.env.DB;
+    const publicId = String(c.req.param('publicId') || '');
+    const id = String(c.req.param('id') || '');
+
+    let body: any = {};
+    try { body = await c.req.json(); } catch { /* validated below */ }
+    const status = String(body?.status || '').trim();
+    // Only two moves are legal here. `published` is what the publish route is for,
+    // and it carries the replace-the-other-one rule that a bare status change
+    // would bypass.
+    if (!['draft', 'archived'].includes(status)) {
+      return c.json({ success: false, error: 'A model can be returned to draft or archived. Publishing has its own action.' }, 422);
+    }
+
+    try {
+      const row = await db.prepare(
+        `SELECT id FROM business_product_3d_models
+          WHERE id = ? AND product_public_id = ? AND unit_id = ? LIMIT 1`,
+      ).bind(id, publicId, BUSINESS_UNIT_ID).first<any>();
+      if (!row) return c.json({ success: false, error: 'That model does not exist for this product.' }, 404);
+
+      await db.prepare(
+        `UPDATE business_product_3d_models
+            SET status = ?, is_public = 0, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ? AND unit_id = ?`,
+      ).bind(status, id, BUSINESS_UNIT_ID).run();
+
+      await audit(db, actor, `business.catalogue.model.${status}`, 'business_product_3d_model', id, {
+        productPublicId: publicId,
+      });
+
+      const updated = await db.prepare('SELECT * FROM business_product_3d_models WHERE id = ? LIMIT 1')
+        .bind(id).first<any>();
+      return c.json({ success: true, data: modelRowForAdmin(updated) });
+    } catch (error: any) {
+      console.error('[code-rx] model status failed:', error?.message || error);
+      return c.json({ success: false, error: 'That model could not be updated.' }, 500);
+    }
+  });
+
+  /**
+   * A model's bytes, for the staff preview — draft or published.
+   *
+   * The public route cannot serve a draft, and the preview must be able to. This is
+   * the one place a private model's bytes are readable, and it requires the same
+   * capability as the catalogue editor.
+   */
+  app.get('/api/business/admin/catalogue/products/:publicId/models/:id/file', requireAuth, async (c: any) => {
+    const gate = await requireBusinessStaff(c, 'business.catalogue.view');
+    if ('deny' in gate) return gate.deny;
+    const db: D1Database = c.env.DB;
+    const bucket = c.env.BUCKET;
+    const publicId = String(c.req.param('publicId') || '');
+    const id = String(c.req.param('id') || '');
+    /*
+     * A GET is not preflighted, so this route can be read cross-origin — which is what
+     * lets the preview viewer fetch it *directly*, with the session token, instead of
+     * loading the bytes into a `blob:` first.
+     *
+     * That distinction matters because of our own Content-Security-Policy:
+     * `connect-src 'self'` (functions/[[path]].ts) refuses a `blob:` URL, so a
+     * blob-based preview was dead on arrival in production while looking fine in any
+     * test that did not read the console. Fetching same-origin keeps the strict policy
+     * exactly as it is — the alternative, adding `blob:` to `connect-src`, would widen
+     * exfiltration for every page to fix one panel.
+     *
+     * `Access-Control-Allow-Origin` mirrors the caller rather than `*`: the credential is
+     * a bearer token, not a cookie, so a stranger's page cannot make this request on an
+     * operator's behalf — and `no-store` keeps the bytes out of any shared cache.
+     */
+    const origin = c.req.header('origin');
+    const corsHeaders: Record<string, string> = origin
+      ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' }
+      : {};
+
+    try {
+      const row = await db.prepare(
+        `SELECT r2_key, byte_size FROM business_product_3d_models
+          WHERE id = ? AND product_public_id = ? AND unit_id = ? LIMIT 1`,
+      ).bind(id, publicId, BUSINESS_UNIT_ID).first<any>();
+      if (!row) return c.json({ success: false, error: 'Not found' }, 404);
+      const object = await bucket.get(row.r2_key);
+      if (!object) return c.json({ success: false, error: 'Not found' }, 404);
+      return new Response(object.body, {
+        headers: {
+          ...corsHeaders,
+          'Content-Type': 'model/gltf-binary',
+          // Private: a preview is for the signed-in operator, never a shared cache.
+          'Cache-Control': 'private, no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Length': String(row.byte_size),
+        },
+      });
+    } catch (error: any) {
+      console.error('[code-rx] model preview read failed:', error?.message || error);
+      return c.json({ success: false, error: 'That model could not be loaded.' }, 500);
     }
   });
 
