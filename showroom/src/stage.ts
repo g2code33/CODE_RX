@@ -26,6 +26,7 @@ import {
 } from './layout';
 import { visibleZones, PLACED_COUNT, zoneOf, photosOf } from './catalogue';
 import { applyPrintPhoto, type PhotoPrintParts } from './prints';
+import { loadModel, releaseAllModels, type PublishedModel } from './models3d';
 
 /**
  * The zones visible from the entrance viewpoint.
@@ -87,6 +88,10 @@ export interface StageOptions {
   onPhotoState?: (loaded: number, expected: number) => void;
   /** A published photograph that would not load. Never replaced with a stand-in. */
   onPhotoFailure?: (url: string) => void;
+  /** A published 3D model could not be loaded. The photograph stays on the stand. */
+  onModelFailure?: (publicId: string, reason: string) => void;
+  /** A model was placed in the room, so the host can say so. */
+  onModelReady?: (publicId: string, triangles: number) => void;
 }
 
 const poseOf = (department: Department): Pose => ({
@@ -130,6 +135,18 @@ export class Stage {
    * exactly one place to free it.
    */
   private readonly photoTextures = new Map<string, THREE.Texture>();
+
+  /**
+   * Products with a published model, by public id.
+   *
+   * Arrives with the catalogue (see `setPublishedModels`) and is consulted when a
+   * zone is built. The room therefore never asks "is there a model?" over the
+   * network per placement: one listing answers it for all 45.
+   */
+  private publishedModels = new Map<string, PublishedModel>();
+
+  /** Models already placed on a counter, so a rebuild does not re-place them. */
+  private readonly placedModels = new Map<string, THREE.Group>();
 
   private readonly photoLoader = new THREE.TextureLoader();
 
@@ -372,6 +389,110 @@ export class Stage {
   }
 
   /**
+   * Tell the stage which products have a published 3D model.
+   *
+   * Called when the catalogue listing lands. Anything already built is upgraded in
+   * place, so a room that opened on photographs does not need to be torn down when
+   * the model list arrives a moment later.
+   */
+  setPublishedModels(models: PublishedModel[]): void {
+    if (this.disposed) return;
+    this.publishedModels = new Map(models.map((model) => [model.publicId, model]));
+    // Models that are no longer published must stop being drawn; a product whose
+    // model was archived goes back to its photograph.
+    [...this.placedModels.keys()].forEach((publicId) => {
+      if (!this.publishedModels.has(publicId)) this.restorePrint(publicId);
+    });
+    this.zones.forEach((zone) => {
+      if (!zone.built) return;
+      zone.prints.forEach((_parts, publicId) => { void this.placeModelFor(publicId); });
+    });
+  }
+
+  /** How many products have a published model, for the host's readout. */
+  publishedModelCount(): number {
+    return this.publishedModels.size;
+  }
+
+  /**
+   * How many models are on screen right now.
+   *
+   * Different from `publishedModelCount` on purpose: a model in a department the
+   * customer has not walked into yet has not been placed, because that zone has not
+   * been built. Lazy building is what keeps the first frame cheap, so the honest
+   * readout is "placed", not "known about".
+   */
+  placedModelCount(): number {
+    return this.placedModels.size;
+  }
+
+  /**
+   * Put a product's published model on its counter, replacing the print.
+   *
+   * Deliberately conservative: the print stays exactly as it is until the model has
+   * finished loading *and* parsed successfully. The customer therefore never sees a
+   * blank stand, and a model that fails leaves the photograph already in place
+   * rather than a hole where a product used to be.
+   */
+  private async placeModelFor(publicId: string): Promise<void> {
+    const published = this.publishedModels.get(publicId);
+    if (!published || this.disposed) return;
+    if (this.placedModels.has(publicId)) return;
+
+    const group = this.zones.get(zoneOf(publicId) ?? this.department)?.placementGroups.get(publicId);
+    if (!group) return;
+
+    const loaded = await loadModel(published, {
+      onError: (id, reason) => this.options.onModelFailure?.(id, reason),
+    });
+    if (!loaded || this.disposed) return;
+    // The zone may have been released while the model was downloading; placing into
+    // a detached group would hold the GPU memory with nothing on screen.
+    if (!group.parent) return;
+    if (this.placedModels.has(publicId)) return;
+
+    /*
+     * The model stands where the print stood, and the print is hidden rather than
+     * destroyed: the same placement group carries the dimming state and the hit
+     * target the room already relies on, so swapping the *child* keeps selection,
+     * focus and inspection working with no second code path.
+     */
+    const print = this.zones.get(zoneOf(publicId) ?? this.department)?.prints.get(publicId);
+    if (print) print.print.visible = false;
+
+    group.add(loaded.root);
+    this.placedModels.set(publicId, loaded.root);
+    group.userData.model3d = true;
+    group.userData.triangles = loaded.triangles;
+    // Focus targets are computed per placement group, so the new child must inherit
+    // the dimming preparation or selecting a 3D product would not dim the others.
+    this.focusTargets.set(publicId, prepareForDimming(group));
+    this.applySelectionFocus();
+    this.refreshHitTargets();
+    this.options.onModelReady?.(publicId, loaded.triangles);
+  }
+
+  /** Put the photograph back and drop the model's GPU resources. */
+  private restorePrint(publicId: string): void {
+    const placed = this.placedModels.get(publicId);
+    if (!placed) return;
+    placed.removeFromParent();
+    placed.clear();
+    this.placedModels.delete(publicId);
+    this.zones.forEach((zone) => {
+      const parts = zone.prints.get(publicId);
+      if (parts) parts.print.visible = true;
+    });
+    const group = this.zones.get(zoneOf(publicId) ?? this.department)?.placementGroups.get(publicId);
+    if (group) {
+      delete group.userData.model3d;
+      this.focusTargets.set(publicId, prepareForDimming(group));
+      this.applySelectionFocus();
+      this.refreshHitTargets();
+    }
+  }
+
+  /**
    * Put each placed product's photograph on its print.
    *
    * The print itself is built from geometry (see `prints.ts`) so the room has
@@ -418,6 +539,15 @@ export class Stage {
       }
       applyPrintPhoto(parts, texture, photo.width, photo.height);
     });
+
+    /*
+     * Then upgrade any product that has a published model.
+     *
+     * Not awaited: the room must be usable the moment it is built, and a model is a
+     * 5-20 MB download that would otherwise hold the first frame. The photograph is
+     * what the customer sees until the model is ready — never an empty counter.
+     */
+    zone.prints.forEach((_parts, publicId) => { void this.placeModelFor(publicId); });
   }
 
   /**
@@ -559,6 +689,13 @@ export class Stage {
     }
     this.refreshHitTargets();
     if (this.selectedId) this.applySelectionFocus();
+    // The zones were rebuilt from the new catalogue; placements that were showing a
+    // model have had it detached with them, so the swap is made again.
+    this.placedModels.clear();
+    this.zones.forEach((zone) => {
+      if (!zone.built) return;
+      zone.prints.forEach((_parts, publicId) => { void this.placeModelFor(publicId); });
+    });
   }
 
   private refreshHitTargets(): void {
@@ -1514,6 +1651,11 @@ export class Stage {
     // asked for it (the same photo shows in two departments).
     this.photoTextures.forEach((texture) => texture.dispose());
     this.photoTextures.clear();
+    // Models parse their own textures and materials, so they are freed by their own
+    // module rather than by the palette or the zone teardown above.
+    this.placedModels.forEach((root) => { root.removeFromParent(); root.clear(); });
+    this.placedModels.clear();
+    releaseAllModels();
     this.zones.clear();
     this.focusTargets.clear();
 

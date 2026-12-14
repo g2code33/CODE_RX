@@ -19,6 +19,7 @@ import { Stage, type StageMetrics } from './stage';
 import { BAR_ORDER, DEPARTMENTS, departmentById, type DepartmentId } from './layout';
 import { ZONES, PLACEMENT_INDEX, placementOf, neighboursOf, visibleZones, setGallery, setProducts, photographableCount, nameOfProduct, photosOf } from './catalogue';
 import { PhotoViewer } from './photos';
+import type { PublishedModel } from './models3d';
 import { InspectionSource } from './inspection-data';
 import { InspectionPanel } from './inspection-panel';
 import { SetupBench, type BenchState } from './setup-bench';
@@ -181,6 +182,37 @@ const zoneSummary = (id: DepartmentId): string => {
  */
 const CATALOGUE_DEADLINE_MS = 3500;
 
+/**
+ * The published-model listing, as it last arrived.
+ *
+ * Module-level rather than local because the room is built *before* the catalogue
+ * (see the boot block at the bottom of this file), so the listing usually arrives
+ * when there is already a stage — but on a very fast network it can arrive first.
+ * Either order works because both sides write to this one place.
+ */
+let publishedModels: PublishedModel[] = [];
+
+/**
+ * The room's "here are the models" hook, installed by `boot`.
+ *
+ * Needed because `loadGallery` is module-level and the stage is not: an earlier
+ * version of this file called `stage?.setPublishedModels(...)` from here, which is a
+ * `ReferenceError` rather than a no-op, and the error was swallowed by the same
+ * `catch` that treats a malformed catalogue as an empty one. The visible symptom was
+ * subtle and expensive: the room worked, the photographs worked, the models were
+ * silently never placed. A module-level setter is the smallest correct shape — the
+ * listing still arrives in either order, and nothing reaches across scopes.
+ */
+let applyPublishedModels: ((models: PublishedModel[]) => void) | null = null;
+/** The published model for one product, in the shape the panel needs. */
+const modelFor = (publicId: string): { url: string; byteSize: number } | null => {
+  const entry = publishedModels.find((model) => model.publicId === publicId);
+  return entry ? { url: entry.url, byteSize: entry.byteSize } : null;
+};
+
+const modelUrlFor = (publicId: string): string | null => modelFor(publicId)?.url ?? null;
+
+
 const fetchJson = async (url: string): Promise<any> => {
   try {
     const response = await fetch(url, {
@@ -213,9 +245,12 @@ const loadGallery = async (): Promise<void> => {
   // two requests are the room's and may be answered from its offline copy. Every
   // other reader of the same URLs — the catalogue page, the quotation page — must
   // get the plain network, so none of them can be handed a stale answer.
-  const [catalogue, galleryResponse] = await Promise.all([
+  const [catalogue, galleryResponse, modelResponse] = await Promise.all([
     fetchJson('/api/business/products?for=showroom'),
     fetchJson('/api/business/products/gallery?for=showroom'),
+    // Which products have a published model. One small listing, so the room never
+    // asks that question per product — and never fetches a 15 MB GLB to find out.
+    fetchJson('/api/business/products/models?for=showroom'),
   ]);
   try {
     const products = Array.isArray(catalogue?.data) ? catalogue.data : [];
@@ -224,6 +259,17 @@ const loadGallery = async (): Promise<void> => {
     }
     const entries = Array.isArray(galleryResponse?.data) ? galleryResponse.data : [];
     setGallery(entries);
+    /*
+     * Published models are handed to the stage, not kept here.
+     *
+     * `stage` may still be null on a first boot (this runs after the room is built,
+     * by design), so the listing is remembered and applied by `boot` below. A room
+     * that opened on photographs therefore upgrades to models in place, without a
+     * rebuild and without a flicker.
+     */
+    const models = Array.isArray(modelResponse?.data) ? modelResponse.data : [];
+    publishedModels = models;
+    applyPublishedModels?.(models);
   } catch {
     // A malformed answer is the same as no answer: no photographs, no products.
   }
@@ -247,6 +293,9 @@ const boot = (): ShowroomHost | null => {
 
   /** Published photographs that would not load, counted for the status line. */
   let failedPhotos = 0;
+
+  /** Published models that would not load, counted for the status line. */
+  let failedModels = 0;
 
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -444,12 +493,43 @@ const boot = (): ShowroomHost | null => {
           if (hadFocus) canvas.focus({ preventScroll: true });
         }
       },
+      /*
+       * What was actually placed, published on the host element.
+       *
+       * A room that silently keeps the photograph when a model fails is
+       * indistinguishable from a room that never had a model — from the outside. These
+       * two counters make the difference observable, so "the model is showing" can be
+       * checked rather than assumed, and a failure is reported instead of swallowed.
+       */
+      onModelReady: () => {
+        host.dataset.modelCount = String(stage?.placedModelCount() ?? 0);
+        host.dataset.publishedModelCount = String(stage?.publishedModelCount() ?? 0);
+        host.dispatchEvent(new CustomEvent('showroom:model-ready', {
+          detail: {
+            placed: stage?.placedModelCount() ?? 0,
+            published: stage?.publishedModelCount() ?? 0,
+            failures: failedModels,
+          },
+        }));
+      },
+      onModelFailure: (publicId, reason) => {
+        failedModels += 1;
+        host.dataset.modelFailureCount = String(failedModels);
+        host.dispatchEvent(new CustomEvent('showroom:model-failed', { detail: { publicId, reason } }));
+      },
       onZoneState: (id, state) => {
         host.dispatchEvent(new CustomEvent('showroom:zone', { detail: { department: id, state } }));
         if (state === 'loading' && status && id === 'overview') status.textContent = '';
       },
     });
     stage.start();
+    // The listing may have arrived before the stage existed (the room boots first),
+    // so it is installed as a hook as well as applied once. Between the two, either
+    // order works — and with the hook in place a *later* listing actually reaches the
+    // room, which is the normal case: the catalogue fetch finishes after boot.
+    const room = stage;
+    applyPublishedModels = (models) => room.setPublishedModels(models);
+    if (publishedModels.length) room.setPublishedModels(publishedModels);
   } catch (error) {
     host.dataset.state = 'failed';
     if (status) status.textContent = failureMessage('engine-failed');
@@ -809,6 +889,47 @@ const boot = (): ShowroomHost | null => {
   // does. The suite's static server only ever serves the former, so that is detected
   // by the absence of the shell rather than by a request that is certain to 404.
   inspectionSource.catalogueAvailable = Boolean(host.closest('[data-testid="showroom-shell"]'));
+  /*
+   * Offline model saving.
+   *
+   * The worker owns the cache, so the page asks it rather than reading `caches`
+   * itself: two writers to one cache is how a "saved" label goes wrong. The three
+   * messages are answered on a port, and every answer is written back into the
+   * panel state so the customer sees what actually happened.
+   *
+   * `savedModels` is a per-page memory of the answers. Without it every re-render
+   * would re-ask the worker, and the button would flicker between two truths.
+   */
+  const savedModels = new Map<string, 'unknown' | 'saved' | 'not-saved'>();
+  const modelErrors = new Map<string, string | null>();
+  const savingModels = new Set<string>();
+
+  const tellWorker = <T,>(message: unknown): Promise<T | null> => new Promise((resolve) => {
+    const worker = navigator.serviceWorker?.controller;
+    if (!worker) { resolve(null); return; }
+    const channel = new MessageChannel();
+    const timer = window.setTimeout(() => resolve(null), 15000);
+    channel.port1.onmessage = (event) => {
+      window.clearTimeout(timer);
+      resolve(event.data as T);
+    };
+    try {
+      worker.postMessage(message, [channel.port2]);
+    } catch {
+      window.clearTimeout(timer);
+      resolve(null);
+    }
+  });
+
+  /** Ask the worker whether a model is already on this device. */
+  const refreshSaved = async (publicId: string): Promise<void> => {
+    const url = modelUrlFor(publicId);
+    if (!url) return;
+    const reply = await tellWorker<{ cached?: boolean }>({ type: 'model-status', url });
+    savedModels.set(publicId, reply?.cached ? 'saved' : reply ? 'not-saved' : 'unknown');
+    if (currentSelection === publicId) void renderPanel();
+  };
+
   const panelActions = {
     close: () => { stage?.returnToRoom(); },
     previous: () => { stage?.stepSelection(-1); },
@@ -838,6 +959,47 @@ const boot = (): ShowroomHost | null => {
       addListeners.forEach((listener) => listener(detail));
       canvas.focus();
       void revealAdded(detail);
+    },
+    saveModel: () => {
+      const publicId = currentSelection;
+      const url = publicId ? modelUrlFor(publicId) : null;
+      if (!publicId || !url || savingModels.has(publicId)) return;
+      savingModels.add(publicId);
+      modelErrors.set(publicId, null);
+      savedModels.set(publicId, 'unknown');
+      void renderPanel();
+      void tellWorker<{ ok?: boolean; reason?: string }>({ type: 'model-save', url }).then((reply) => {
+        savingModels.delete(publicId);
+        if (reply?.ok) {
+          savedModels.set(publicId, 'saved');
+          modelErrors.set(publicId, null);
+        } else {
+          savedModels.set(publicId, 'not-saved');
+          // Each refusal gets its own sentence. "Could not save" for a full device
+          // tells the customer nothing they can act on.
+          const reason = reply?.reason;
+          modelErrors.set(publicId, reason === 'quota'
+            ? 'This device is out of storage for downloads. Free some space and try again.'
+            : reason === 'not-a-published-model'
+              ? 'This model is not available to download yet.'
+              : reason === 'truncated'
+                ? 'The download was cut short. Try again on a steadier connection.'
+                : reason === null || reason === undefined
+                  ? 'The model could not be saved. It will still work while you are online.'
+                  : 'The model could not be saved. It will still work while you are online.');
+        }
+        if (currentSelection === publicId) void renderPanel();
+      });
+    },
+    removeModel: () => {
+      const publicId = currentSelection;
+      const url = publicId ? modelUrlFor(publicId) : null;
+      if (!publicId || !url) return;
+      void tellWorker<{ ok?: boolean }>({ type: 'model-remove', url }).then(() => {
+        savedModels.set(publicId, 'not-saved');
+        modelErrors.set(publicId, null);
+        if (currentSelection === publicId) void renderPanel();
+      });
     },
   };
 
@@ -988,8 +1150,15 @@ const boot = (): ShowroomHost | null => {
       addedQuantity: addedCount(id),
       compatibility: data?.compatibility ?? [],
       compatibilityLoading: Boolean(data),
+      model: modelFor(id),
+      modelSaved: savedModels.get(id) ?? 'unknown',
+      modelSaving: savingModels.has(id),
+      modelError: modelErrors.get(id) ?? null,
     });
     composeInspection(id);
+    // Ask the worker once per product per page. A re-render must not re-ask, or the
+    // label would flip while the customer is reading it.
+    if (modelFor(id) && !savedModels.has(id)) void refreshSaved(id);
     inspectionListeners.forEach((listener) => listener(true));
 
     // Photographs, for this product only. Everything about them comes from the
@@ -1014,6 +1183,10 @@ const boot = (): ShowroomHost | null => {
         quantity: quantities.get(id) ?? 1,
         addedQuantity: addedCount(id),
         compatibility: notes,
+        model: modelFor(id),
+        modelSaved: savedModels.get(id) ?? 'unknown',
+        modelSaving: savingModels.has(id),
+        modelError: modelErrors.get(id) ?? null,
         compatibilityLoading: false,
       });
       panel.setQuantity(quantities.get(id) ?? 1);

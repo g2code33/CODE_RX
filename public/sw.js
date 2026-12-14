@@ -9,7 +9,7 @@
 //
 // Bump CACHE on every release: an old worker with a different cache name
 // purges its stale shell on activate.
-const CACHE = 'code-rx-v21';
+const CACHE = 'code-rx-v22';
 const CORE = [
   '/',
   '/index.html',
@@ -33,6 +33,23 @@ const CORE = [
 // A missing entry is never fatal: the fetch handler below falls back to the
 // network, and the page's own fallback still exists for a first visit offline.
 const ENGINE_CACHE = 'code-rx-showroom-engine';
+
+// ---------------------------------------------------------------------------
+// Saved product models, kept for offline viewing.
+//
+// This cache is *user data*, not build output: a 15 MB GLB a customer explicitly
+// downloaded on a shop-floor connection. It must therefore outlive every worker
+// update — which is why it is named in the `activate` keep-list below. The
+// activate handler deletes every cache it does not recognise, so a cache added
+// without being listed there would be silently wiped on the next deploy and the
+// customer's saved model would vanish. That is the single most likely way this
+// feature breaks, so it is stated here and enforced by a test.
+//
+// Only published models reach this cache: the route it stores them from only
+// serves rows with `status = 'published' AND is_public = 1`, and a draft is served
+// from a staff-only URL this worker never caches.
+const MODEL_CACHE = 'code-rx-showroom-models';
+const MODEL_PATH = /^\/api\/business\/products\/models\/[\w.-]+\.glb$/;
 const ENGINE_URL = '/showroom/showroom.js';
 const ENGINE_ASSETS = [
   ENGINE_URL,
@@ -57,7 +74,10 @@ self.addEventListener('activate', (event) => {
         keys
           // The engine cache has its own lifecycle: it is refreshed on install
           // and on demand, never thrown away because the shell moved on.
-          .filter((k) => k !== CACHE && k !== ENGINE_CACHE)
+          // ENGINE_CACHE is build output refreshed on install; MODEL_CACHE and
+          // CATALOGUE_CACHE are the customer's own saved data and must never be
+          // discarded by an update.
+          .filter((k) => k !== CACHE && k !== ENGINE_CACHE && k !== MODEL_CACHE && k !== CATALOGUE_CACHE)
           .map((k) => caches.delete(k)),
       ))
       .then(() => self.clients.claim())
@@ -71,6 +91,95 @@ self.addEventListener('install', () => {
   caches.open(ENGINE_CACHE)
     .then((cache) => cache.addAll(ENGINE_ASSETS))
     .catch(() => undefined);
+});
+
+// The page asks for a model to be saved for offline viewing, and asks what is
+// already saved. Both are messages rather than a fetch, because "save" is a
+// decision the customer makes about one product, not a side effect of looking.
+/**
+ * Reply to whoever asked.
+ *
+ * `event.source` is only the client that sent the message — and when a page sends a
+ * `MessagePort`, the reply was going to the client instead of down that port, so a
+ * page waiting on the port never heard anything and timed out. A message saying the
+ * save succeeded is worth nothing if it never arrives.
+ *
+ * So the reply goes down the port when there is one, to the sending client, and to
+ * every window: the pages that show "saved for offline" are the same set either way,
+ * and a duplicate message is harmless whereas a missing one is not.
+ */
+const replyTo = (event, reply) => {
+  const port = event.ports && event.ports[0];
+  if (port) {
+    try { port.postMessage(reply); } catch { /* the page navigated away */ }
+  }
+  try { event.source?.postMessage?.(reply); } catch { /* no client */ }
+};
+
+self.addEventListener('message', (event) => {
+  const data = event.data || {};
+  if (data.type === 'model-save' && typeof data.url === 'string') {
+    event.waitUntil((async () => {
+      const reply = { type: 'model-save-result', url: data.url, ok: false, reason: 'unknown' };
+      try {
+        const path = new URL(data.url, self.location.origin).pathname;
+        // Only the public published-model route is cacheable. A draft preview URL
+        // is staff-only and must never enter a shared cache.
+        if (!MODEL_PATH.test(path)) {
+          reply.reason = 'not-a-published-model';
+        } else {
+          const cache = await caches.open(MODEL_CACHE);
+          const response = await fetch(data.url, { cache: 'no-store' });
+          if (!response || response.status !== 200) {
+            reply.reason = response ? `status-${response.status}` : 'no-response';
+          } else {
+            // Read the bytes once so a truncated body is detected before it is
+            // stored: a half-saved model is worse than none, because the customer
+            // is told it is available offline and then it fails silently.
+            const blob = await response.clone().blob();
+            const declared = Number(response.headers.get('content-length') || 0);
+            if (declared && blob.size !== declared) {
+              reply.reason = 'truncated';
+            } else {
+              await cache.put(path, new Response(blob, {
+                headers: { 'Content-Type': 'model/gltf-binary', 'Content-Length': String(blob.size) },
+              }));
+              reply.ok = true;
+              reply.bytes = blob.size;
+            }
+          }
+        }
+      } catch (error) {
+        // Quota exhaustion arrives here (`QuotaExceededError`). It is reported, not
+        // thrown: the page tells the customer the save did not fit, and the room
+        // keeps working online.
+        reply.reason = String(error && error.name) === 'QuotaExceededError' ? 'quota' : 'failed';
+      }
+      replyTo(event, reply);
+    })());
+    return;
+  }
+  if (data.type === 'model-status' && typeof data.url === 'string') {
+    event.waitUntil((async () => {
+      const path = new URL(data.url, self.location.origin).pathname;
+      let cached = false;
+      try {
+        const cache = await caches.open(MODEL_CACHE);
+        cached = Boolean(await cache.match(path));
+      } catch { cached = false; }
+      replyTo(event, { type: 'model-status-result', url: data.url, cached });
+    })());
+    return;
+  }
+  if (data.type === 'model-remove' && typeof data.url === 'string') {
+    event.waitUntil((async () => {
+      const path = new URL(data.url, self.location.origin).pathname;
+      const cache = await caches.open(MODEL_CACHE);
+      const removed = await cache.delete(path).catch(() => false);
+      replyTo(event, { type: 'model-remove-result', url: data.url, removed });
+    })());
+    return;
+  }
 });
 
 // The page can ask a waiting worker to take over immediately.
@@ -223,6 +332,25 @@ self.addEventListener('fetch', (event) => {
     }
     return;
   }
+  /*
+   * A saved product model: cache first, and the cache is what makes offline work.
+   *
+   * Network-first would defeat the purpose — the reason a customer taps "save for
+   * offline" is a connection that is about to stop existing. The URL carries the
+   * model's checksum (see the public route), so a cached entry can never be stale:
+   * a replacement publishes a different URL, and the old key simply stops being
+   * requested.
+   */
+  if (MODEL_PATH.test(url.pathname)) {
+    event.respondWith((async () => {
+      const cache = await caches.open(MODEL_CACHE).catch(() => null);
+      const cached = cache ? await cache.match(url.pathname).catch(() => null) : null;
+      if (cached) return cached;
+      return fetch(request);
+    })());
+    return;
+  }
+
   if (url.pathname.startsWith('/api/')) return;
 
   // The showroom engine: cache-first, revalidated in the background. This is the

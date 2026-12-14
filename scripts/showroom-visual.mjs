@@ -52,7 +52,15 @@ const MIME = {
  * empty room.
  */
 const LIVE_ORIGIN = process.env.SHOWROOM_BASE || 'http://127.0.0.1:9014';
-const CATALOGUE_PATHS = ['/api/business/products', '/api/business/products/gallery'];
+// The room's catalogue requests. The model listing belongs here too: it is asked
+// for in the same parallel batch as the products and the gallery (see
+// `loadGallery`), so a stand-in server that answered it with 404 would report the
+// room's own startup as an error.
+const CATALOGUE_PATHS = [
+  '/api/business/products',
+  '/api/business/products/gallery',
+  '/api/business/products/models',
+];
 // The photographs themselves are real bytes in the Worker's bucket. Without
 // them the panel shows broken frames, and a 404 from a stand-in static server
 // would look like a product defect.
