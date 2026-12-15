@@ -6444,11 +6444,34 @@ const SECURITY_HEADERS: Record<string, string> = {
   // The two that stop clickjacking outright.
   'content-security-policy':
     "default-src 'self'; "
-    + "script-src 'self' 'unsafe-inline'; "
+    // `'wasm-unsafe-eval'` permits compiling WebAssembly and nothing else. The
+    // Draco and meshopt decoders (showroom/src/decoders.ts) compile their wasm at
+    // runtime; without this token the browser refuses with a CSP violation, a
+    // compressed model cannot be read at all, and the admin preview's spinner
+    // never resolves. It does not permit JavaScript `eval`, and `connect-src
+    // 'self'` below — the actual exfiltration defence — is untouched.
+    + "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; "
+    // The Draco decoder runs inside a Worker that three's DRACOLoader builds
+    // from a Blob (the wrapper script plus the wasm bytes, assembled at
+    // runtime). Without `blob:` here the Worker constructor throws inside a
+    // promise no one observes, the decode never settles, and the admin preview
+    // spins on "Reading the model…" forever. Same-origin blob workers inherit
+    // this very policy; `connect-src 'self'` below still refuses every blob
+    // *fetch*, which is the exfiltration surface that matters.
+    + "worker-src 'self' blob:; "
     + "style-src 'self' 'unsafe-inline'; "
     + "img-src 'self' data: blob:; "
     + "font-src 'self' data:; "
-    + "connect-src 'self'; "
+    // `blob:` is the same set of in-memory, same-origin URLs `img-src` has
+    // allowed all along: GLTFLoader's ImageBitmapLoader `fetch`es the blob URLs
+    // it creates for a GLB's embedded textures, and without this every model in
+    // the room and the admin preview would load untextured (the fetch fails,
+    // three logs "Couldn't load texture", and the mesh carries no map). A blob
+    // is not an outbound channel — it can only be read, by this page, from this
+    // page — so the exfiltration defence is unchanged: every *remote* origin is
+    // still refused. The model bytes themselves are still fetched from their own
+    // authenticated route, not from a blob; see productModelFileUrl.
+    + "connect-src 'self' blob:; "
     + "object-src 'none'; "
     + "base-uri 'self'; "
     + "form-action 'self'; "

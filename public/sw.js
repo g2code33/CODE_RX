@@ -51,10 +51,23 @@ const ENGINE_CACHE = 'code-rx-showroom-engine';
 const MODEL_CACHE = 'code-rx-showroom-models';
 const MODEL_PATH = /^\/api\/business\/products\/models\/[\w.-]+\.glb$/;
 const ENGINE_URL = '/showroom/showroom.js';
+// The Draco decoder files the GLTFLoader uses to read compressed models
+// (showroom/src/decoders.ts), copied from three's own `libs/draco/gltf`. They are
+// engine assets in every sense: needed to draw a saved model, fetched by the
+// loader's worker, and useless without the rest of the showroom — so they ride
+// along in the same cache, which is what lets an offline room still *decode* a
+// model it has saved, not merely download it.
+const DRACO_ASSETS = [
+  '/draco/draco_wasm_wrapper.js',
+  '/draco/draco_decoder.wasm',
+  '/draco/draco_decoder.js',
+];
 const ENGINE_ASSETS = [
   ENGINE_URL,
   '/showroom/showroom.css',
+  ...DRACO_ASSETS,
 ];
+const ENGINE_PATHS = new Set(ENGINE_ASSETS);
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -236,15 +249,23 @@ self.addEventListener('notificationclick', (event) => {
 //
 // These are the only API answers this worker stores, and they are stored
 // because the founder's requirement is that the room works offline: a customer
-// on a shop floor with no signal must still see the products Phantom uploaded.
-// Everything else under `/api/` is left to the network, so nothing else can go
-// stale — and these two are read-only listings that only ever grow.
+// on a shop floor with no signal must still see the products Phantom uploaded —
+// photographs, catalogue *and* which products have a published model. That
+// third listing (`/api/business/products/models`) was missing here: offline, the
+// room could load its photographs and still show every modelled product as a
+// print, because nothing told it the model existed. Everything else under
+// `/api/` is left to the network, so nothing else can go stale.
 //
-// Each is answered network-first with a short timeout, so a normal visit is
+// All three are network-first on purpose: a normal visit is always current
+// (the model listing shrinks when a model is unpublished, so a stale copy would
+// keep showing a model that is no longer public), and a dead network is served
+// the last good copy instead of an empty room.
+//
+// Each is answered with the short timeout described above, so a normal visit is
 // always current and a dead network is served the last good copy instead of an
 // empty room.
 const CATALOGUE_CACHE = 'code-rx-showroom-catalogue';
-const CATALOGUE_URLS = ['/api/business/products', '/api/business/products/gallery'];
+const CATALOGUE_URLS = ['/api/business/products', '/api/business/products/gallery', '/api/business/products/models'];
 const CATALOGUE_TIMEOUT_MS = 4000;
 
 const cachedCatalogue = (request) => caches.open(CATALOGUE_CACHE)
@@ -356,7 +377,7 @@ self.addEventListener('fetch', (event) => {
   // The showroom engine: cache-first, revalidated in the background. This is the
   // one asset whose failure the visitor experiences as a broken page, so it is
   // answered from the cache even when the network refuses.
-  if (url.pathname === ENGINE_URL || url.pathname === '/showroom/showroom.css') {
+  if (ENGINE_PATHS.has(url.pathname)) {
     // Opening the showroom is the moment to have its catalogue in hand, rather
     // than the moment it is already needed and possibly already offline.
     if (url.pathname === ENGINE_URL) event.waitUntil(showroomPageOpened().then((open) => (open

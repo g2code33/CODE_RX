@@ -22,8 +22,10 @@
  *
  * What it guarantees
  * ------------------
- *   · loads the model from a blob URL the caller already authenticated for, so a
- *     draft can be previewed without making its bytes public;
+ *   · reads the model from the caller's own authenticated URL with the session
+ *     token, so a draft can be previewed without making its bytes public;
+ *   · decodes compressed glTF (Draco, meshopt) through the shared setup in
+ *     `decoders.ts`, so an AI-tool export previews like any other file;
  *   · normalises it the way the room does (centred, standing on the floor, at
  *     counter scale), so the preview tells the truth about what will be published;
  *   · drag to rotate, wheel/pinch to zoom, auto-rotate and reset — the same gestures
@@ -33,6 +35,7 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { enableCompression } from './decoders';
 
 export interface PreviewOptions {
   /** Called once the model is visible, with the measured triangle count. */
@@ -59,6 +62,32 @@ export interface PreviewHandle {
 
 /** Target height for a previewed model, in scene units. Matches the room's idea of counter scale. */
 const TARGET_HEIGHT = 0.42;
+
+/**
+ * Bytes already read this session, keyed by URL.
+ *
+ * The admin route answers `no-store`, so the browser's own cache deliberately
+ * will not remember a draft between opens — and a3.6 MB model re-downloading
+ * every time the operator closes and reopens the dialog is the difference
+ * between a preview that feels instant and one that does not. The cache lives
+ * only in this page's memory (nothing is written to disk), holds a bounded
+ * number of bytes, and stores bytes alone — never the token that fetched them.
+ * A model row's bytes never change under its URL: a replacement is a new row.
+ */
+const readCache = new Map<string, ArrayBuffer>();
+const READ_CACHE_LIMIT = 48 * 1024 * 1024;
+let readCacheBytes = 0;
+const rememberRead = (url: string, buffer: ArrayBuffer): void => {
+  if (buffer.byteLength > READ_CACHE_LIMIT) return;
+  readCache.set(url, buffer);
+  readCacheBytes += buffer.byteLength;
+  while (readCacheBytes > READ_CACHE_LIMIT && readCache.size > 1) {
+    const oldest = readCache.keys().next().value as string;
+    const evicted = readCache.get(oldest);
+    readCache.delete(oldest);
+    readCacheBytes -= evicted?.byteLength ?? 0;
+  }
+};
 
 const disposeScene = (root: THREE.Object3D, renderer: THREE.WebGLRenderer): void => {
   const seenGeometry = new Set<string>();
@@ -186,6 +215,7 @@ export const mountPreview = (
   tick();
 
   const loader = new GLTFLoader();
+  enableCompression(loader);
 
   /**
    * Read the bytes, then parse them.
@@ -196,64 +226,79 @@ export const mountPreview = (
    * nothing on screen to explain that the request, not the file, was the problem.
    */
   const read = async (): Promise<void> => {
-    let buffer: ArrayBuffer;
-    try {
-      const response = await fetch(url, {
-        credentials: 'same-origin',
-        headers: options.token ? { Authorization: `Bearer ${options.token}` } : {},
-      });
-      if (!response.ok) {
-        options.onError?.(response.status === 401 || response.status === 403
-          ? 'Your session has expired, so this model cannot be previewed. Sign in again.'
-          : `That model could not be read (${response.status}).`);
+    let buffer: ArrayBuffer | undefined = readCache.get(url);
+    if (!buffer) {
+      try {
+        const response = await fetch(url, {
+          credentials: 'same-origin',
+          headers: options.token ? { Authorization: `Bearer ${options.token}` } : {},
+        });
+        if (!response.ok) {
+          options.onError?.(response.status === 401 || response.status === 403
+            ? 'Your session has expired, so this model cannot be previewed. Sign in again.'
+            : `That model could not be read (${response.status}).`);
+          return;
+        }
+        buffer = await response.arrayBuffer();
+        rememberRead(url, buffer);
+      } catch (error: any) {
+        options.onError?.(`That model could not be read: ${String(error?.message || error).slice(0, 120)}`);
         return;
       }
-      buffer = await response.arrayBuffer();
-    } catch (error: any) {
-      options.onError?.(`That model could not be read: ${String(error?.message || error).slice(0, 120)}`);
-      return;
     }
     if (disposed) return;
-    loader.parse(
-      buffer,
-      '',
-      (gltf) => {
-        if (disposed) return;
-        const loaded = (gltf.scene || (gltf.scenes && gltf.scenes[0])) as THREE.Object3D | undefined;
-        if (!loaded) { options.onError?.('That model contains no scene.'); return; }
+    /*
+     * `parse` can throw *synchronously* — a compressed file whose decoder is
+     * not wired does exactly that ("No DRACOLoader instance provided"). This
+     * reader is async, so an uncaught throw here would reject into `void read()`
+     * and leave the dialog spinning on "Reading the model…" forever, with neither
+     * `onReady` nor `onError` ever firing. Every outcome must land in a callback.
+     */
+    try {
+      loader.parse(
+        buffer,
+        '',
+        (gltf) => {
+          if (disposed) return;
+          const loaded = (gltf.scene || (gltf.scenes && gltf.scenes[0])) as THREE.Object3D | undefined;
+          if (!loaded) { options.onError?.('That model contains no scene.'); return; }
 
-        /*
-         * The same normalisation the room applies, so the preview is not a nicer
-         * picture than the showroom will give: centred on its footprint, standing on
-         * the floor, scaled to counter height.
-         */
-        const box = new THREE.Box3().setFromObject(loaded);
-        const size = box.getSize(new THREE.Vector3());
-        const centre = box.getCenter(new THREE.Vector3());
-        loaded.position.set(-centre.x, -box.min.y, -centre.z);
-        const holder = new THREE.Group();
-        holder.add(loaded);
-        holder.scale.setScalar(TARGET_HEIGHT / Math.max(size.y, 0.0001));
-        scene!.add(holder);
-        root = holder;
+          /*
+           * The same normalisation the room applies, so the preview is not a nicer
+           * picture than the showroom will give: centred on its footprint, standing on
+           * the floor, scaled to counter height.
+           */
+          const box = new THREE.Box3().setFromObject(loaded);
+          const size = box.getSize(new THREE.Vector3());
+          const centre = box.getCenter(new THREE.Vector3());
+          loaded.position.set(-centre.x, -box.min.y, -centre.z);
+          const holder = new THREE.Group();
+          holder.add(loaded);
+          holder.scale.setScalar(TARGET_HEIGHT / Math.max(size.y, 0.0001));
+          scene!.add(holder);
+          root = holder;
 
-        let triangles = 0;
-        const counted = new Set<string>();
-        loaded.traverse((child) => {
-          const mesh = child as THREE.Mesh;
-          if (!mesh.geometry || counted.has(mesh.geometry.uuid)) return;
-          counted.add(mesh.geometry.uuid);
-          const index = mesh.geometry.index;
-          const position = mesh.geometry.attributes.position;
-          triangles += index ? Math.floor(index.count / 3) : Math.floor((position?.count ?? 0) / 3);
-        });
-        options.onReady?.(triangles);
-      },
-      (error: any) => {
-        if (disposed) return;
-        options.onError?.(`That model could not be read${error?.message ? `: ${String(error.message).slice(0, 120)}` : '.'}`);
-      },
-    );
+          let triangles = 0;
+          const counted = new Set<string>();
+          loaded.traverse((child) => {
+            const mesh = child as THREE.Mesh;
+            if (!mesh.geometry || counted.has(mesh.geometry.uuid)) return;
+            counted.add(mesh.geometry.uuid);
+            const index = mesh.geometry.index;
+            const position = mesh.geometry.attributes.position;
+            triangles += index ? Math.floor(index.count / 3) : Math.floor((position?.count ?? 0) / 3);
+          });
+          options.onReady?.(triangles);
+        },
+        (error: any) => {
+          if (disposed) return;
+          options.onError?.(`That model could not be read${error?.message ? `: ${String(error.message).slice(0, 120)}` : '.'}`);
+        },
+      );
+    } catch (error: any) {
+      options.onError?.(`That model could not be read${error?.message ? `: ${String(error.message).slice(0, 120)}` : '.'}`);
+    }
+
   };
 
   void read();

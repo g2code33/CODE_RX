@@ -19,7 +19,7 @@ import { Stage, type StageMetrics } from './stage';
 import { BAR_ORDER, DEPARTMENTS, departmentById, type DepartmentId } from './layout';
 import { ZONES, PLACEMENT_INDEX, placementOf, neighboursOf, visibleZones, setGallery, setProducts, photographableCount, nameOfProduct, photosOf } from './catalogue';
 import { PhotoViewer } from './photos';
-import type { PublishedModel } from './models3d';
+import { warmModelBytes, type PublishedModel } from './models3d';
 import { InspectionSource } from './inspection-data';
 import { InspectionPanel } from './inspection-panel';
 import { SetupBench, type BenchState } from './setup-bench';
@@ -238,13 +238,14 @@ const fetchJson = async (url: string): Promise<any> => {
  * sentence saying so — which is what the room shows until the contents land.
  */
 const loadGallery = async (): Promise<void> => {
-  // The catalogue is read alongside the gallery because a product's department
-  // comes from its category, and the room needs both before it can place
-  // anything. Two requests, in parallel, once — not one per product.
-  // `?for=showroom` is not decoration: it is how the service worker knows these
-  // two requests are the room's and may be answered from its offline copy. Every
-  // other reader of the same URLs — the catalogue page, the quotation page — must
-  // get the plain network, so none of them can be handed a stale answer.
+  // The catalogue is read alongside the gallery and the model listing because a
+  // product's department comes from its category, and the room needs all three
+  // before it can place anything. Three requests, in parallel, once — not one
+  // per product. `?for=showroom` is not decoration: it is how the service worker
+  // knows these requests are the room's and may be answered from its offline
+  // copy. Every other reader of the same URLs — the catalogue page, the
+  // quotation page — must get the plain network, so none of them can be handed
+  // a stale answer.
   const [catalogue, galleryResponse, modelResponse] = await Promise.all([
     fetchJson('/api/business/products?for=showroom'),
     fetchJson('/api/business/products/gallery?for=showroom'),
@@ -270,6 +271,9 @@ const loadGallery = async (): Promise<void> => {
     const models = Array.isArray(modelResponse?.data) ? modelResponse.data : [];
     publishedModels = models;
     applyPublishedModels?.(models);
+    // Fetch the bytes now so entering a department later is a parse, not a
+    // download. Bounded and connection-aware; see `warmModelBytes`.
+    warmModelBytes(models);
   } catch {
     // A malformed answer is the same as no answer: no photographs, no products.
   }
