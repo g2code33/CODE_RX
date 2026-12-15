@@ -521,6 +521,15 @@ const boot = (): ShowroomHost | null => {
         host.dataset.modelFailureCount = String(failedModels);
         host.dispatchEvent(new CustomEvent('showroom:model-failed', { detail: { publicId, reason } }));
       },
+      /*
+       * Publish how many photographs are standing on the counters. With a model
+       * placed the answer must be 0 — the model took the print's place — and
+       * this is what lets a test assert "only the 3D is on the desk" instead of
+       * trusting a screenshot's judgement.
+       */
+      onPrintState: (visiblePrints) => {
+        host.dataset.visiblePrints = String(visiblePrints);
+      },
       onZoneState: (id, state) => {
         host.dispatchEvent(new CustomEvent('showroom:zone', { detail: { department: id, state } }));
         if (state === 'loading' && status && id === 'overview') status.textContent = '';
