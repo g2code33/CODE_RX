@@ -33,6 +33,7 @@ import * as THREE from 'three';
 // The addon lives in the showroom's own bundle. It is the only importer of
 // GLTFLoader, which is what keeps the main site free of it (see showroom/vite.config.ts).
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { enableCompression } from './decoders';
 
 /** What the room needs to know about one product's published model. */
 export interface PublishedModel {
@@ -169,6 +170,9 @@ export const loadModel = (
 
   const loading = new Promise<LoadedModel | null>((resolve) => {
     const loader = new GLTFLoader();
+    // Compressed files are the normal case for AI-tool exports; without this the
+    // room silently keeps the photograph for exactly the models it was built for.
+    enableCompression(loader);
     loader.load(
       model.url,
       (gltf) => {
@@ -242,6 +246,39 @@ export const loadModel = (
 
   modelCache.set(model.url, loading);
   return loading;
+};
+
+/**
+ * Start fetching the published models' bytes as soon as the listing lands.
+ *
+ * The room builds zones lazily, so without this the first walk into a department
+ * pays for a multi-megabyte download *while the customer is looking at an empty
+ * counter*. Warming the bytes here — right after the listing arrives, before any
+ * department is opened — means the later `loader.load` finds the response in the
+ * HTTP cache and placement is a parse away rather than a download away.
+ *
+ * Bytes only, deliberately: the parsed scene is NOT built here (holding every
+ * model's geometry for a room that may never show it is how a phone runs out of
+ * GPU memory), and nothing is written into the service worker's offline cache
+ * (saving for offline is the customer's decision, not a side effect of looking —
+ * see the `model-save` contract in public/sw.js).
+ *
+ * Bounded and polite: a small total budget so a catalogue that grows to forty-five
+ * models does not prefetch them all, and `saveData` / 2G connections are left
+ * alone — a customer on a metered link should not pay for models they may never
+ * open.
+ */
+export const warmModelBytes = (models: PublishedModel[]): void => {
+  if (!models.length || typeof fetch !== 'function') return;
+  const connection = (navigator as any)?.connection;
+  if (connection && (connection.saveData === true || /(^|[^0-9])2g/.test(String(connection.effectiveType || '')))) return;
+  const budget = 12 * 1024 * 1024;
+  let promised = 0;
+  for (const model of models) {
+    promised += model.byteSize || 0;
+    if (promised > budget) break;
+    fetch(model.url, { cache: 'force-cache' }).catch(() => undefined);
+  }
 };
 
 /** How many distinct models are currently held. Measured, not estimated. */

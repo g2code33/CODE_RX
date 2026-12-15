@@ -23,6 +23,39 @@ export default defineConfig({
   // address the customer entered on (`/business/showroom`, `/business/showroom/`).
   base: '/showroom/',
   root: here('.'),
+  /*
+   * `DRACOLoader` carries its default decoder URLs as
+   * `new URL('../libs/draco/…', import.meta.url)` — the pattern Vite rewrites at
+   * build time into emitted assets. Left alone, the build shipped five extra
+   * copies of the decoder (1.5 MB), the asset names collided with the entry
+   * names under `assetFileNames: 'showroom.[ext]'`, and the real room entry came
+   * out as `showroom4.js` while `showroom.js` — the name the service worker
+   * precaches as ENGINE_URL — was the Draco worker glue. The room still loaded
+   * (index.html pointed at the renamed file) and the engine cache was silently
+   * wrong: the classic shape of a deploy that works online and breaks offline.
+   *
+   * Two guards, because the failure mode is silent:
+   *
+   *   1. the loader's defaults are marked `@vite-ignore` so they are left as
+   *      runtime URLs (they are never fetched — `decoders.ts` always calls
+   *      `setDecoderPath('/draco/')`, which overrides all three paths before any
+   *      decode), and no decoder bytes are emitted twice;
+   *   2. `assetFileNames` keeps every non-CSS asset under `assets/`, so a future
+   *      asset can never again take the entry's or the stylesheet's name — if
+   *      guard 1 ever stops matching a three.js upgrade, the cost is dead weight
+   *      in `dist/`, not a broken offline room.
+   */
+  plugins: [
+    {
+      name: 'draco-default-urls-left-at-runtime',
+      enforce: 'pre' as const,
+      transform(code: string, id: string) {
+        if (!id.includes('DRACOLoader.js')) return null;
+        const next = code.replace(/new URL\(\s*(['"])/g, 'new URL(/* @vite-ignore */ $1');
+        return next === code ? null : { code: next, map: null };
+      },
+    },
+  ],
   build: {
     outDir: here('../dist/showroom'),
     /*
@@ -75,7 +108,12 @@ export default defineConfig({
          */
         entryFileNames: (chunk) => (chunk.name === 'preview' ? 'preview.js' : 'showroom.js'),
         chunkFileNames: 'chunk-[hash].js',
-        assetFileNames: 'showroom.[ext]',
+        assetFileNames: (asset) => {
+          const original = asset.originalFileNames?.[0] ?? asset.name ?? '';
+          // Exactly one stylesheet, named as the host page and the service worker
+          // expect it. Everything else stays out of the entry-name namespace.
+          return original.endsWith('.css') ? 'showroom.css' : 'assets/[name][extname]';
+        },
       },
     },
     // `emptyOutDir` is left off deliberately. The main site's own build owns
