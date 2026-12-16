@@ -7,9 +7,12 @@ const safePublicUrl = (value: unknown): URL | null => {
   try {
     const parsed = new URL(String(value || '').trim());
     const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    // `.test` is RFC 2606-reserved for testing and can never resolve on the
+    // public internet, so a .test preview host is safe to use as a link
+    // origin; loopback, private IPs and internal names are still refused.
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password || !host ||
         host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') ||
-        host.endsWith('.internal') || host.endsWith('.test') || !host.includes('.') ||
+        host.endsWith('.internal') || !host.includes('.') ||
         /^\d+(?:\.\d+){3}$/.test(host) || host.includes(':')) return null;
     return parsed;
   } catch { return null; }
@@ -35,8 +38,14 @@ export const linkOrigin = (request: Request | undefined, env: SiteEnv): string =
 
 export const requestOrigin = (request: Request | undefined): string => {
   const headers = request?.headers;
-  const origin = safePublicUrl(headers?.get('origin'));
-  if (origin) return origin.origin;
+  const rawOrigin = String(headers?.get('origin') || '').trim();
+  if (rawOrigin) {
+    // An Origin header is exactly `scheme://host[:port]`. A fragment, path or
+    // query makes it malformed, and a malformed origin is never echoed into a
+    // link — the request's own address is used instead.
+    const origin = safePublicUrl(rawOrigin);
+    if (origin && origin.origin === rawOrigin) return origin.origin;
+  }
 
   let parsed: URL | null = null;
   try { parsed = new URL(String(request?.url || '')); } catch { /* invalid URL */ }

@@ -52,10 +52,8 @@ const isPublicSiteHash = (hash: string): boolean => {
  * Where a hash says a signed-in administrator should be. `'site'` means a
  * public page, including a quotation anchor only in its Business URL context.
  */
-const adminLocationFromHash = (
-  hash: string,
-  pathname = window.location.pathname,
-): 'controller' | 'builder' | 'vault' | 'phantom' | 'site' => {
+const adminLocationFromHash = (hash: string): 'controller' | 'builder' | 'vault' | 'phantom' | 'site' => {
+  const pathname = window.location.pathname;
   if (hash.startsWith('#builder')) return 'builder';
   // Explicit console addresses always win, including on a Business URL.
   if (hash.startsWith('#admin')) return 'controller';
@@ -286,7 +284,7 @@ function App() {
         setIsDashboard(false);
         setIsMemberVault(false);
         // Restoring a session must not overwrite where the link asked to go.
-        const restored = adminLocationFromHash(window.location.hash, window.location.pathname);
+        const restored = adminLocationFromHash(window.location.hash);
         setConsoleWorkspace(restored === 'site' ? null : restored);
       } else {
         setIsDashboard(true);
