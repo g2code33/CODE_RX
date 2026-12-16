@@ -259,7 +259,7 @@ const LinkRow = ({ team, gameId, onFlash, onReload }: {
             </span>
           </span>
         </span>
-        <span className="flex flex-wrap gap-1.5">
+        <span className="sampling-link-actions flex flex-wrap gap-1.5">
           {link ? (
             <>
               <button type="button" className="sampling-button" onClick={copy} data-testid={`sampling-copy-${team.id}`}>
@@ -270,7 +270,7 @@ const LinkRow = ({ team, gameId, onFlash, onReload }: {
               </button>
             </>
           ) : null}
-          <button type="button" className="sampling-button sampling-button--ghost" onClick={regenerate} disabled={working} data-testid={`sampling-regenerate-${team.id}`} title="Issue a new link for this team">
+          <button type="button" className="sampling-button sampling-button--ghost" onClick={regenerate} disabled={working} data-testid={`sampling-regenerate-${team.id}`} title="Issue a new link for this team" aria-label={`Regenerate link for ${team.name}`}>
             <RotateCcw className="h-3.5 w-3.5" />
           </button>
           {team.status === 'revoked' ? (
@@ -278,7 +278,7 @@ const LinkRow = ({ team, gameId, onFlash, onReload }: {
               <Check className="h-3.5 w-3.5" /> Restore
             </button>
           ) : (
-            <button type="button" className="sampling-button sampling-button--danger" onClick={revoke} disabled={working} data-testid={`sampling-revoke-${team.id}`} title="Revoke this team's link">
+            <button type="button" className="sampling-button sampling-button--danger" onClick={revoke} disabled={working} data-testid={`sampling-revoke-${team.id}`} title="Revoke this team's link" aria-label={`Revoke link for ${team.name}`}>
               <ShieldOff className="h-3.5 w-3.5" />
             </button>
           )}
@@ -321,6 +321,9 @@ const LinkDesk = ({ bundle, onFlash, onReload }: {
           <p className="text-sm font-black text-slate-900">Team links</p>
           <p className="text-[11px] font-semibold text-slate-500">
             Each link opens that team's own screen. Send them anywhere — they work on any network.
+          </p>
+          <p className="sampling-link-safety text-[11px] font-bold text-emerald-800">
+            Treat each link like a private pass; share it only with that team.
           </p>
         </div>
         <div className="flex flex-wrap gap-1.5">

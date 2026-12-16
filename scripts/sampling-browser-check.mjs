@@ -29,6 +29,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const BASE = process.env.CODE_RX_PREVIEW || 'http://127.0.0.1:8788';
+const PUBLIC_ORIGIN = (process.env.SAMPLING_PUBLIC_ORIGIN || 'https://coderxsociety.pages.dev').replace(/\/$/, '');
 const EMAIL = process.env.PHANTOM_EMAIL || 'coderxsociety@gmail.com';
 const PASSWORD = process.env.ADMIN_PASSWORD || 'DevPreviewPassword1';
 
@@ -94,8 +95,8 @@ const nodeFetch = globalThis.fetch;
 
 const boot = async (address, { memberToken: token = null, label = 'page' } = {}) => {
   const source = await loadAppSource();
-  const pageUrl = `${BASE}/${address}`;
-  const html = await (await fetch(pageUrl)).text();
+  const pageUrl = /^https?:\/\//i.test(address) ? address : new URL(address, `${PUBLIC_ORIGIN}/`).href;
+  const html = await (await fetch(`${BASE}/`)).text();
 
   const virtualConsole = new VirtualConsole();
   const jsdomErrors = [];
@@ -107,9 +108,14 @@ const boot = async (address, { memberToken: token = null, label = 'page' } = {})
   // browsers do, so the per-IP throttles never treat the journey as one visitor.
   let visitorSeq = Math.floor(Math.random() * 200);
   window.fetch = (input, init) => {
+    const requestUrl = new URL(typeof input === 'string' ? input : input.url, pageUrl);
+    const target = requestUrl.origin === new URL(BASE).origin
+      ? requestUrl
+      : new URL(`${requestUrl.pathname}${requestUrl.search}`, BASE);
     const headers = new Headers((typeof init === 'object' && init) ? init.headers : undefined);
+    headers.set('Origin', new URL(pageUrl).origin);
     headers.set('cf-connecting-ip', `198.18.${(visitorSeq = (visitorSeq + 1) % 250) + 1}.${10 + (visitorSeq % 90)}`);
-    return nodeFetch(new URL(typeof input === 'string' ? input : input.url, pageUrl), { ...(typeof init === 'object' && init ? init : {}), headers });
+    return nodeFetch(target, { ...(typeof init === 'object' && init ? init : {}), headers });
   };
   window.matchMedia = window.matchMedia || (() => ({ matches: false, media: '', onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return false; } }));
   window.ResizeObserver = window.ResizeObserver || class { observe() {} unobserve() {} disconnect() {} };
@@ -247,22 +253,25 @@ const linkElements = await workspace.waitForElement(() => {
   return found.length === 3 ? found : null;
 }, 20_000);
 const links = (linkElements || []).map((element) => element.textContent.trim());
-check('the link desk lists one link per team', links.length === 3, links.join(' | ').slice(0, 200));
+check('the link desk lists one link per team', links.length === 3, `found ${links.length}`);
 check('the links are distinct and unguessable',
   new Set(links).size === 3 && links.every((link) => /#sampling\/team\/spl_[A-Za-z0-9_-]{40,}/.test(link)),
-  links.join(' | ').slice(0, 160));
+  `distinct=${new Set(links).size}`);
+check('links use the intended public HTTPS domain, not the local preview host',
+  links.every((link) => link.startsWith(`${PUBLIC_ORIGIN}/#sampling/team/`))
+  && links.every((link) => !/localhost|127\.0\.0\.1|\.internal/i.test(link)));
 check('a team link never contains another team’s link', new Set(links).size === links.length);
 
 const copyButtons = [...workspace.window.document.querySelectorAll('[data-testid^="sampling-copy-"]')]
   .filter((button) => button.getAttribute('data-testid') !== 'sampling-copy-all');
 copyButtons[0] && copyButtons[0].click();
 const copied = await workspace.waitForElement(() => (workspace.clipboard.length ? workspace.clipboard[0] : null), 10_000);
-check('Copy puts that team’s link on the clipboard', Boolean(copied) && links.includes(String(copied)), String(copied));
+check('Copy puts that team’s link on the clipboard', Boolean(copied) && links.includes(String(copied)), Boolean(copied));
 
 const shareButtons = [...workspace.window.document.querySelectorAll('[data-testid^="sampling-share-"]')];
 shareButtons[1] && shareButtons[1].click();
 const shared = await workspace.waitForElement(() => workspace.clipboard.find((entry) => String(entry).startsWith('share:')), 10_000);
-check('Share hands the link to the platform share sheet', Boolean(shared) && links.includes(String(shared).replace('share:', '')), String(shared));
+check('Share hands the link to the platform share sheet', Boolean(shared) && links.includes(String(shared).replace('share:', '')), Boolean(shared));
 
 // ---------------------------------------------------------------------------
 // 4. Each team opens its own link, in its own browser session
@@ -271,12 +280,13 @@ section('4. Three teams, three separate sessions, no accounts');
 
 const teamPages = [];
 for (let index = 0; index < links.length; index += 1) {
-  const hash = `#sampling/team/${links[index].split('#sampling/team/')[1]}`;
-  const page = await boot(hash);
+  const page = await boot(links[index]);
   teamPages.push(page);
 }
 check('every team link opens its own team screen',
   teamPages.every((page) => Boolean(page.testId('sampling-team-page'))));
+check('a separate device context opens the token-bearing URL on the intended public domain',
+  teamPages.every((page) => new URL(page.window.location.href).origin === PUBLIC_ORIGIN));
 check('each screen names its own team',
   teamPages[0].body().includes('Red Team') && teamPages[1].body().includes('Blue Team')
   && teamPages[2].body().includes('Clinical Team'),
@@ -330,7 +340,7 @@ check('the third team is still waiting',
   /Wait for your turn/i.test(teamPages[2].body()), teamPages[2].body().slice(0, 160));
 
 // A reload of a waiting team keeps its identity and its place.
-const reloaded = await boot(`#sampling/team/${links[2].split('#sampling/team/')[1]}`);
+const reloaded = await boot(links[2]);
 check('a reload keeps the team’s own screen and its place in the queue',
   await reloaded.waitFor(/Clinical Team/, 20_000) && Boolean(reloaded.testId('sampling-team-page')),
   reloaded.body().slice(0, 160));
