@@ -89,7 +89,7 @@ const rememberRead = (url: string, buffer: ArrayBuffer): void => {
   }
 };
 
-const disposeScene = (root: THREE.Object3D, renderer: THREE.WebGLRenderer): void => {
+const disposeObjectResources = (root: THREE.Object3D): void => {
   const seenGeometry = new Set<string>();
   const seenMaterial = new Set<string>();
   root.traverse((child) => {
@@ -110,6 +110,10 @@ const disposeScene = (root: THREE.Object3D, renderer: THREE.WebGLRenderer): void
       material.dispose();
     });
   });
+};
+
+const disposeScene = (root: THREE.Object3D, renderer: THREE.WebGLRenderer): void => {
+  disposeObjectResources(root);
   renderer.dispose();
 };
 
@@ -177,24 +181,38 @@ export const mountPreview = (
   apply();
 
   const canvas = activeRenderer.domElement;
-  let dragging = false;
+  canvas.style.touchAction = 'none';
+  let dragging: 'rotate' | 'pan' | null = null;
   let lastX = 0;
   let lastY = 0;
   const onDown = (event: PointerEvent): void => {
-    dragging = true; lastX = event.clientX; lastY = event.clientY;
+    dragging = event.button === 2 || event.shiftKey ? 'pan' : 'rotate';
+    lastX = event.clientX; lastY = event.clientY;
+    if (dragging === 'pan') event.preventDefault();
     try { canvas.setPointerCapture(event.pointerId); } catch { /* pointer may be gone */ }
   };
   const onMove = (event: PointerEvent): void => {
     if (!dragging) return;
-    theta -= (event.clientX - lastX) * 0.008;
-    phi = Math.min(Math.PI * 0.92, Math.max(0.2, phi - (event.clientY - lastY) * 0.006));
+    const dx = event.clientX - lastX;
+    const dy = event.clientY - lastY;
+    if (dragging === 'pan') {
+      const scale = radius / Math.max(200, canvas.clientHeight || 320);
+      const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+      const up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
+      target.addScaledVector(right, -dx * scale);
+      target.addScaledVector(up, dy * scale);
+    } else {
+      theta -= dx * 0.008;
+      phi = Math.min(Math.PI * 0.92, Math.max(0.2, phi - dy * 0.006));
+    }
     lastX = event.clientX; lastY = event.clientY;
     apply();
   };
   const onUp = (event: PointerEvent): void => {
-    dragging = false;
+    dragging = null;
     try { canvas.releasePointerCapture(event.pointerId); } catch { /* already released */ }
   };
+  const onContextMenu = (event: Event): void => event.preventDefault();
   const onWheel = (event: WheelEvent): void => {
     event.preventDefault();
     radius = Math.min(3.4, Math.max(0.7, radius + event.deltaY * 0.0016));
@@ -204,6 +222,7 @@ export const mountPreview = (
   canvas.addEventListener('pointermove', onMove);
   canvas.addEventListener('pointerup', onUp);
   canvas.addEventListener('pointercancel', onUp);
+  canvas.addEventListener('contextmenu', onContextMenu);
   canvas.addEventListener('wheel', onWheel, { passive: false });
 
   const tick = (): void => {
@@ -259,8 +278,13 @@ export const mountPreview = (
         buffer,
         '',
         (gltf) => {
-          if (disposed) return;
           const loaded = (gltf.scene || (gltf.scenes && gltf.scenes[0])) as THREE.Object3D | undefined;
+          if (disposed) {
+            // A close can race the decoder callback. Release geometry and textures
+            // from a scene that finished parsing after its renderer was torn down.
+            if (loaded) disposeObjectResources(loaded);
+            return;
+          }
           if (!loaded) { options.onError?.('That model contains no scene.'); return; }
 
           /*
@@ -311,6 +335,7 @@ export const mountPreview = (
       canvas.removeEventListener('pointermove', onMove);
       canvas.removeEventListener('pointerup', onUp);
       canvas.removeEventListener('pointercancel', onUp);
+      canvas.removeEventListener('contextmenu', onContextMenu);
       canvas.removeEventListener('wheel', onWheel);
       if (root) disposeScene(root, activeRenderer);
       else activeRenderer.dispose();
