@@ -1,0 +1,286 @@
+{
+  "base": "http://127.0.0.1:4173",
+  "results": [
+    {
+      "label": "Business quotation hash policy /business/quotations#request",
+      "pass": true,
+      "detail": "expected true"
+    },
+    {
+      "label": "Business quotation hash policy /business/quotations#track",
+      "pass": true,
+      "detail": "expected true"
+    },
+    {
+      "label": "Business quotation hash policy /business/quotations/#REQUEST",
+      "pass": true,
+      "detail": "expected true"
+    },
+    {
+      "label": "Business quotation hash policy /business/quotations/item#request",
+      "pass": true,
+      "detail": "expected false"
+    },
+    {
+      "label": "Business quotation hash policy /business/products#request",
+      "pass": true,
+      "detail": "expected false"
+    },
+    {
+      "label": "Business quotation hash policy /#request",
+      "pass": true,
+      "detail": "expected false"
+    },
+    {
+      "label": "Business quotation hash policy /business/quotations#admin",
+      "pass": true,
+      "detail": "expected false"
+    },
+    {
+      "label": "Business quotation hash policy /business/quotations#phantom",
+      "pass": true,
+      "detail": "expected false"
+    },
+    {
+      "label": "Business quotation hash policy /business/quotations#builder",
+      "pass": true,
+      "detail": "expected false"
+    },
+    {
+      "label": "Business quotation hash policy /business/quotations#vault",
+      "pass": true,
+      "detail": "expected false"
+    },
+    {
+      "label": "Society route resolver remains unchanged for request fragment",
+      "pass": true,
+      "detail": "request is not a Business route"
+    },
+    {
+      "label": "guest direct #request renders and scrolls to quotation form",
+      "pass": true,
+      "detail": "section top=88.9px"
+    },
+    {
+      "label": "guest refresh preserves #request destination and scroll",
+      "pass": true,
+      "detail": "section top=88.9px"
+    },
+    {
+      "label": "guest anchor navigation reaches and scrolls to #track",
+      "pass": true,
+      "detail": "section top=139.4px"
+    },
+    {
+      "label": "guest anchor navigation returns and scrolls to #request",
+      "pass": true,
+      "detail": "section top=56.9px"
+    },
+    {
+      "label": "guest direct #track opens and scrolls to tracking destination",
+      "pass": true,
+      "detail": "section top=139.4px"
+    },
+    {
+      "label": "guest refresh preserves and scrolls to #track",
+      "pass": true,
+      "detail": "section top=107.4px"
+    },
+    {
+      "label": "tablet 768px no stage panel/caption overlap",
+      "pass": true,
+      "detail": "vertical=0.0px"
+    },
+    {
+      "label": "tablet 768px caption clears selector rail",
+      "pass": true,
+      "detail": "vertical=0.0px"
+    },
+    {
+      "label": "tablet 768px caption title remains >=16px",
+      "pass": true,
+      "detail": "16px"
+    },
+    {
+      "label": "tablet 768px stage label remains >=12px",
+      "pass": true,
+      "detail": "12px"
+    },
+    {
+      "label": "tablet 768px selector labels remain >=11px",
+      "pass": true,
+      "detail": "11.52px"
+    },
+    {
+      "label": "phone 390px selection trigger has >=44px target",
+      "pass": true,
+      "detail": "measured 76.4×48.4px"
+    },
+    {
+      "label": "phone 390px selection count is visible",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "phone 390px trigger does not cover hero visual",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "phone 390px trigger clears nav brand",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "phone 390px trigger clears menu control",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "phone 390px trigger center remains operable",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "phone 390px page has no horizontal overflow",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "390px selection trigger opens its panel on real click",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "phone 360px selection trigger has >=44px target",
+      "pass": true,
+      "detail": "measured 76.4×48.4px"
+    },
+    {
+      "label": "phone 360px selection count is visible",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "phone 360px trigger does not cover hero visual",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "phone 360px trigger clears nav brand",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "phone 360px trigger clears menu control",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "phone 360px trigger center remains operable",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "phone 360px page has no horizontal overflow",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "intermediate tablet width 681px avoids stacked overlap",
+      "pass": true,
+      "detail": "{\"stage\":{\"x\":327.25,\"y\":231.34375,\"width\":321.75,\"height\":284.734375,\"top\":231.34375,\"right\":649,\"bottom\":516.078125,\"left\":327.25},\"panelCaption\":0,\"captionRail\":0}"
+    },
+    {
+      "label": "intermediate tablet width 700px avoids stacked overlap",
+      "pass": true,
+      "detail": "{\"stage\":{\"x\":335.796875,\"y\":223.53125,\"width\":332.203125,\"height\":293.984375,\"top\":223.53125,\"right\":668,\"bottom\":517.515625,\"left\":335.796875},\"panelCaption\":0,\"captionRail\":0}"
+    },
+    {
+      "label": "intermediate tablet width 820px avoids stacked overlap",
+      "pass": true,
+      "detail": "{\"stage\":{\"x\":389.796875,\"y\":194.78125,\"width\":398.203125,\"height\":352.390625,\"top\":194.78125,\"right\":788,\"bottom\":547.171875,\"left\":389.796875},\"panelCaption\":0,\"captionRail\":0}"
+    },
+    {
+      "label": "intermediate tablet width 900px avoids stacked overlap",
+      "pass": true,
+      "detail": "{\"stage\":{\"x\":425.796875,\"y\":191,\"width\":442.203125,\"height\":391.328125,\"top\":191,\"right\":868,\"bottom\":582.328125,\"left\":425.796875},\"panelCaption\":0,\"captionRail\":0}"
+    },
+    {
+      "label": "intermediate tablet width 901px avoids stacked overlap",
+      "pass": true,
+      "detail": "{\"stage\":{\"x\":401.734375,\"y\":173.09375,\"width\":467.25,\"height\":413.484375,\"top\":173.09375,\"right\":868.984375,\"bottom\":586.578125,\"left\":401.734375},\"panelCaption\":0,\"captionRail\":0}"
+    },
+    {
+      "label": "intermediate tablet width 960px avoids stacked overlap",
+      "pass": true,
+      "detail": "{\"stage\":{\"x\":427.671875,\"y\":169.578125,\"width\":500.3125,\"height\":442.75,\"top\":169.578125,\"right\":927.984375,\"bottom\":612.328125,\"left\":427.671875},\"panelCaption\":0,\"captionRail\":0}"
+    },
+    {
+      "label": "intermediate tablet width 1024px avoids stacked overlap",
+      "pass": true,
+      "detail": "{\"stage\":{\"x\":457.234375,\"y\":169.90625,\"width\":526.765625,\"height\":466.15625,\"top\":169.90625,\"right\":984,\"bottom\":636.0625,\"left\":457.234375},\"panelCaption\":0,\"captionRail\":0}"
+    },
+    {
+      "label": "intermediate tablet width 1100px avoids stacked overlap",
+      "pass": true,
+      "detail": "{\"stage\":{\"x\":490.640625,\"y\":165.34375,\"width\":569.359375,\"height\":503.84375,\"top\":165.34375,\"right\":1060,\"bottom\":669.1875,\"left\":490.640625},\"panelCaption\":0,\"captionRail\":0}"
+    },
+    {
+      "label": "intermediate tablet width 1199px avoids stacked overlap",
+      "pass": true,
+      "detail": "{\"stage\":{\"x\":534.140625,\"y\":146.546875,\"width\":624.859375,\"height\":552.96875,\"top\":146.546875,\"right\":1159,\"bottom\":699.515625,\"left\":534.140625},\"panelCaption\":0,\"captionRail\":0}"
+    },
+    {
+      "label": "admin direct #request stays on and scrolls to quotation form",
+      "pass": true,
+      "detail": "section top=89.4px"
+    },
+    {
+      "label": "admin refresh preserves and scrolls to #request",
+      "pass": true,
+      "detail": "section top=89.4px"
+    },
+    {
+      "label": "admin in-app #track anchor stays on and scrolls to Business quotations",
+      "pass": true,
+      "detail": "section top=127.2px"
+    },
+    {
+      "label": "admin in-app #request anchor stays on and scrolls to Business quotations",
+      "pass": true,
+      "detail": "section top=66.4px"
+    },
+    {
+      "label": "admin direct #track opens and scrolls to tracking destination",
+      "pass": true,
+      "detail": "section top=88.2px"
+    },
+    {
+      "label": "admin refresh preserves and scrolls to #track",
+      "pass": true,
+      "detail": "section top=88.2px"
+    },
+    {
+      "label": "explicit #admin Console route remains functional",
+      "pass": true,
+      "detail": "businessShell=false, expected=Admin Core"
+    },
+    {
+      "label": "explicit #phantom Console route remains functional",
+      "pass": true,
+      "detail": "businessShell=false, expected=PHANTOM"
+    },
+    {
+      "label": "explicit #builder Console route remains functional",
+      "pass": true,
+      "detail": "businessShell=false, expected=Live Website Builder"
+    },
+    {
+      "label": "explicit #vault Console route remains functional",
+      "pass": true,
+      "detail": "businessShell=false, expected=CODE"
+    }
+  ],
+  "failures": []
+}

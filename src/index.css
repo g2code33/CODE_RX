@@ -6547,6 +6547,41 @@ body.biz-nav-open .biz-sel-trigger { display: none; }
   .biz-home-closing-actions { flex-direction: column; }
 }
 
+/* Tablet layouts keep the editorial two-column composition, but reserve a clear
+   upper stage zone for the empty/product state above the caption and selector rail. */
+@media (min-width: 681px) and (max-width: 1199px) {
+  .biz-home-stage-empty {
+    inset: 8% 9% 54%;
+    gap: 0.35rem;
+    padding: 0.45rem;
+  }
+  .biz-home-stage-wait {
+    font-size: clamp(0.95rem, 1.35vw, 1.1rem);
+    line-height: 1.25;
+  }
+  .biz-home-stage-empty button { min-height: 44px; }
+  .biz-home-stage-no-photo { inset: 8% 8% 54%; }
+  .biz-home-stage-no-photo-label { font-size: 0.75rem; line-height: 1.35; }
+  .biz-home-stage-rail button { font-size: 0.72rem; }
+}
+
+@media (min-width: 681px) and (max-width: 740px) {
+  .biz-home-stage-empty { bottom: 58%; }
+  .biz-home-stage-no-photo { bottom: 58%; }
+  .biz-home-stage-caption p { display: none; }
+}
+
+/* On phones the fixed selection control lives in the sticky header's spare
+   space, not over the hero artwork, caption, selector rail or page controls. */
+@media (max-width: 680px) {
+  .biz-sel-trigger {
+    top: calc(env(safe-area-inset-top) + 0.25rem);
+    right: calc(4.25rem + env(safe-area-inset-right));
+    bottom: auto;
+    z-index: 61;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .biz-home-stage-product { animation: none; }
   .biz-home-stage-caption > a,

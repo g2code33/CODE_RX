@@ -24,6 +24,7 @@ import { ConnectCardPage } from './components/ConnectCardPage';
 import { Footer } from './components/Footer';
 import { CommunityHub } from './components/CommunityHub';
 import { BusinessShell, isBusinessEntryAddress } from './components/Business/BusinessShell';
+import { isBusinessQuotationAnchor } from './lib/business/routes';
 import { VisualEditorProvider } from './components/VisualEditorContext';
 import { SiteEmojiProvider } from './components/SiteEmoji';
 import { SECTION_MAP } from './data/mockData';
@@ -43,17 +44,25 @@ const isPublicSiteHash = (hash: string): boolean => {
 };
 
 /**
- * Where a hash says a signed-in administrator should be. `'site'` means the
- * public website, which is not a console workspace at all.
+ * The quotation page owns two anchors that are intentionally not Society hashes.
+ * Keep them public only when the path resolves to that Business Solutions page;
+ * `#request` elsewhere must retain its existing meaning.
  */
-const adminLocationFromHash = (hash: string): 'controller' | 'builder' | 'vault' | 'phantom' | 'site' => {
+/**
+ * Where a hash says a signed-in administrator should be. `'site'` means a
+ * public page, including a quotation anchor only in its Business URL context.
+ */
+const adminLocationFromHash = (
+  hash: string,
+  pathname = window.location.pathname,
+): 'controller' | 'builder' | 'vault' | 'phantom' | 'site' => {
   if (hash.startsWith('#builder')) return 'builder';
-  // The console's own addresses. Anything else — including the bare root, which
-  // is the public website — is not a console.
+  // Explicit console addresses always win, including on a Business URL.
   if (hash.startsWith('#admin')) return 'controller';
   if (hash.startsWith('#vault')) return 'vault';
   if (hash.startsWith('#class-groups/phantom')) return 'phantom';
   if (hash.startsWith('#phantom')) return 'phantom';
+  if (isBusinessQuotationAnchor(pathname, hash)) return 'site';
   if (isPublicSiteHash(hash)) return 'site';
   return 'controller';
 };
@@ -277,7 +286,7 @@ function App() {
         setIsDashboard(false);
         setIsMemberVault(false);
         // Restoring a session must not overwrite where the link asked to go.
-        const restored = adminLocationFromHash(window.location.hash);
+        const restored = adminLocationFromHash(window.location.hash, window.location.pathname);
         setConsoleWorkspace(restored === 'site' ? null : restored);
       } else {
         setIsDashboard(true);
@@ -734,7 +743,7 @@ function App() {
 
     // A public page — including `#leadership` and a seat's own `#founders/…`
     // page — is the destination, whoever just signed in.
-    if (!hash || hash === '#' || isPublicSiteHash(hash)) {
+    if (!hash || hash === '#' || isPublicSiteHash(hash) || isBusinessQuotationAnchor(window.location.pathname, hash)) {
       const seat = hash.match(/^#\/?founders\/([a-z]+)/i);
       // `#founders/<seat>` is a page of its own; landing on the roster instead
       // of the page the person was reading is the same bug in another costume.
@@ -841,7 +850,7 @@ function App() {
       if (!current || !isAdminUser(current)) return;
       const hash = window.location.hash;
       if (!hash || hash === '#') return;
-      if (!isPublicSiteHash(hash)) return;
+      if (!isPublicSiteHash(hash) && !isBusinessQuotationAnchor(window.location.pathname, hash)) return;
       if (hash.startsWith('#builder')) return;
       setConsoleWorkspace(null);
       setIsDashboard(false);
