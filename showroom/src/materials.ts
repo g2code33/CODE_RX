@@ -35,10 +35,11 @@
  *      registered through the shell's merge bucket, so draw calls stay flat no
  *      matter how many surfaces use a finish.
  *
- * Colour management is the three.js default and is deliberately untouched:
- * hex colours are authored in sRGB, rendered in the linear working space, and
- * output through the sRGB transfer function with no tone mapping — the same
- * pipeline this room has always used, so lighting comparisons stay honest.
+ * Colour management: hex colours are authored in sRGB, rendered in the linear
+ * working space and output through the sRGB transfer function, with ACES filmic
+ * tone mapping at exposure 1.12 (Phase 2). The tone-mapping curve lives on the
+ * renderer in `stage.ts`, not on these materials, so a lighting change stays a
+ * one-line change and comparisons against earlier phases remain honest.
  */
 
 import * as THREE from 'three';
@@ -179,7 +180,7 @@ export const createArchMaterials = (
     // documented in docs/showroom-materials.md.
     glass: standard({
       color: 0xdfeaec, roughness: 0.05, metalness: 0,
-      transparent: true, opacity: 0.16, depthWrite: false,
+      transparent: true, opacity: 0.13, depthWrite: false,
       ...reflective,
     }),
   };

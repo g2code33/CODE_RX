@@ -194,6 +194,13 @@ const buildFloor = (shell: Shell, m: ArchMaterials): void => {
   const inlay = m.inlay;
   shell.plane(inlay, width - 3.4, depth - 5.2, 0, 0.004, 0.1, 'up', receive);
 
+  // Metal transition strips where the inlay meets the tile field — the
+  // expansion joint the change of finish requires, not a painted line.
+  shell.box(m.metal, 0.02, 0.006, depth - 5.2, -(width - 3.4) / 2, 0.005, 0.1, receive);
+  shell.box(m.metal, 0.02, 0.006, depth - 5.2, (width - 3.4) / 2, 0.005, 0.1, receive);
+  shell.box(m.metal, width - 3.4, 0.006, 0.02, 0, 0.005, 0.1 - (depth - 5.2) / 2, receive);
+  shell.box(m.metal, width - 3.4, 0.006, 0.02, 0, 0.005, 0.1 + (depth - 5.2) / 2, receive);
+
   // Entrance walk-off mat, sunk between the tiles: frame, field, ribs.
   const matZ = 5.93;
   const matW = 3.8;
@@ -402,7 +409,13 @@ const buildEntrance = (shell: Shell, m: ArchMaterials): void => {
 
   /* Storefront: threshold, base rail, mullions, transom, glass, doors. */
   shell.box(m.metalDark, portal, 0.02, 0.26, 0, 0.01, z, { receive: true });
-  shell.box(m.metalDark, portal, 0.14, 0.12, 0, 0.09, z, { receive: true, cast: true });
+  // Base rail runs only under the fixed lights — the door leaves have their
+  // own bottom rails down to the threshold, the way a real storefront is
+  // assembled (a continuous rail behind the doors would block their swing).
+  for (const side of [-1, 1]) {
+    shell.box(m.metalDark, 2.57, 0.14, 0.12, side * 2.295, 0.09, z,
+      { receive: true, cast: true });
+  }
 
   for (const x of [-3.55, -2.28, -1.04, 1.04, 2.28, 3.55]) {
     shell.box(m.metal, 0.07, 2.44, 0.1, x, 1.38, z, { receive: true, cast: true });
@@ -419,14 +432,37 @@ const buildEntrance = (shell: Shell, m: ArchMaterials): void => {
   pane(-1.0, -0.06, 0.16, 2.6); // door leaf, west
   pane(0.06, 1.0, 0.16, 2.6); // door leaf, east
 
-  /* Door leaves: stiles meeting at the centre, rails, kick plates, handles. */
+  /* Door leaves: stiles meeting at the centre, rails, kick plates, handles,
+   * hinge barrels at the jambs, overhead closers, and a brush sweep at the
+   * floor — the leaf now starts at the threshold (0.03) instead of hovering
+   * 16 cm above it, which is what made the doors read as un constructible. */
   const leaves: Array<[number, number]> = [[-1.04, 0.03], [-0.03, 1.04]];
   for (const [x0, x1] of leaves) {
-    shell.box(m.metal, 0.06, 2.44, 0.09, x0 + 0.03, 1.38, z, { receive: true, cast: true });
-    shell.box(m.metal, 0.06, 2.44, 0.09, x1 - 0.03, 1.38, z, { receive: true, cast: true });
-    shell.box(m.metal, x1 - x0, 0.07, 0.09, (x0 + x1) / 2, 2.565, z, { receive: true, cast: true });
-    shell.box(m.metalDark, x1 - x0, 0.26, 0.09, (x0 + x1) / 2, 0.29, z,
-      { receive: true, cast: true });
+    const cx = (x0 + x1) / 2;
+    shell.box(m.metal, 0.06, 2.57, 0.09, x0 + 0.03, 1.315, z, { receive: true, cast: true });
+    shell.box(m.metal, 0.06, 2.57, 0.09, x1 - 0.03, 1.315, z, { receive: true, cast: true });
+    shell.box(m.metal, x1 - x0, 0.07, 0.09, cx, 2.565, z, { receive: true, cast: true });
+    // Bottom rail: 13 cm, from the threshold plate up to the glass line.
+    shell.box(m.metal, x1 - x0 - 0.12, 0.13, 0.09, cx, 0.095, z, { receive: true, cast: true });
+    shell.box(m.metalDark, x1 - x0, 0.26, 0.09, cx, 0.29, z, { receive: true, cast: true });
+    // Brush sweep under the leaf, on the room face.
+    shell.box(m.metalDark, x1 - x0 - 0.12, 0.018, 0.012, cx, 0.038, z - 0.048, { receive: true });
+    // Overhead closer: body on the leaf, slide track on the transom bar.
+    shell.box(m.metal, 0.3, 0.07, 0.055, cx, 2.47, z - 0.03, { receive: true, cast: true });
+    shell.box(m.metalDark, 0.34, 0.03, 0.016, cx, 2.64, z - 0.056, { receive: true });
+  }
+  /* Hinges: three barrels per leaf at the jamb stile, with one plate on the
+   * leaf and one on the mullion that forms the door pocket. */
+  for (const [x0, x1] of leaves) {
+    const west = x0 < 0;
+    const leafPlateX = west ? x0 + 0.06 : x1 - 0.06;
+    const framePlateX = west ? x0 - 0.015 : x1 + 0.015;
+    const knuckleX = west ? x0 + 0.02 : x1 - 0.02;
+    for (const hy of [0.42, 1.35, 2.28]) {
+      shell.cylinder(m.metalDark, 0.014, 0.014, 0.1, 8, knuckleX, hy, z - 0.05, { cast: true });
+      shell.box(m.metal, 0.05, 0.032, 0.012, leafPlateX, hy, z - 0.045, {});
+      shell.box(m.metal, 0.05, 0.032, 0.012, framePlateX, hy, z - 0.045, {});
+    }
   }
   for (const side of [-1, 1]) {
     const hx = side * 0.15;
@@ -434,6 +470,10 @@ const buildEntrance = (shell: Shell, m: ArchMaterials): void => {
     shell.box(m.metal, 0.05, 0.03, 0.05, hx, 1.86, z - 0.055, {});
     shell.box(m.metal, 0.05, 0.03, 0.05, hx, 1.04, z - 0.055, {});
   }
+
+  /* Life-safety fitting: exit sign on the header face, under the brand reveal. */
+  shell.box(m.metalDark, 0.26, 0.1, 0.03, 0, 3.25, z - 0.125, { receive: true });
+  shell.box(m.lensSoft, 0.21, 0.055, 0.012, 0, 3.25, z - 0.142, {});
 };
 
 /* --------------------------------------------------------------- ceiling */
@@ -485,7 +525,18 @@ const buildCeiling = (shell: Shell, m: ArchMaterials): void => {
       { receive: true });
   }
 
-  /* Transverse beams at the two aisle lines, dropping under the grid. */
+  /* Shadow-gap reveals where the bulkhead meets the wall plane — the joint a
+   * real ceiling grid leaves against plaster instead of a bare abutment. */
+  shell.box(m.metalDark, width - 0.04, 0.014, 0.016, 0, slabY - bulkDrop - 0.007,
+    -depth / 2 + 0.008, { receive: true });
+  for (const side of [-1, 1]) {
+    shell.box(m.metalDark, 0.016, 0.014, depth - bulkW * 2,
+      side * (width / 2 - 0.008), slabY - bulkDrop - 0.007, 0, { receive: true });
+  }
+
+  /* Transverse beams at the two aisle lines, dropping under the grid.
+   * The rear beam (z −3.45) lands on two columns (see buildColumns); the
+   * front beam is a service furr-down buried into the side-wall plaster. */
   for (const z of [-3.45, 3.45]) {
     shell.box(m.beam, width - bulkW * 2, bulkDrop, 0.3, 0, slabY - bulkDrop / 2, z,
       { cast: true, receive: true });
@@ -560,6 +611,24 @@ const buildCeiling = (shell: Shell, m: ArchMaterials): void => {
     }
   }
 
+  /* Return-air grilles in the bulkhead: supply lives in the field, returns at
+   * the perimeter — frame recessed into the soffit with slot blades. */
+  const northReturn: Array<[number, number]> = [[-4.8, -depth / 2 + bulkW / 2], [4.8, -depth / 2 + bulkW / 2]];
+  for (const [x, z] of northReturn) {
+    shell.box(m.housing, 0.76, 0.02, 0.22, x, bulkUnder - 0.007, z, { receive: true });
+    for (const offset of [-0.075, -0.025, 0.025, 0.075]) {
+      shell.box(m.metalDark, 0.62, 0.012, 0.022, x, bulkUnder - 0.017, z + offset, {});
+    }
+  }
+  for (const [side, gz] of [[-1, -2.2], [1, 5.0]] as Array<[number, number]>) {
+    shell.box(m.housing, 0.24, 0.02, 0.78, side * (width / 2 - bulkW / 2), bulkUnder - 0.007, gz,
+      { receive: true });
+    for (const offset of [-0.075, -0.025, 0.025, 0.075]) {
+      shell.box(m.metalDark, 0.022, 0.012, 0.62, side * (width / 2 - bulkW / 2) + offset,
+        bulkUnder - 0.017, gz, {});
+    }
+  }
+
   /* Ceiling access panels: a frame line and a recessed pull. */
   for (const [x, z] of [[-7.2, 2.4], [1.2, -4.8]]) {
     shell.box(m.gridB, 0.62, 0.01, 0.62, x, gridY - 0.016, z, { receive: true });
@@ -615,7 +684,62 @@ const buildReception = (shell: Shell, m: ArchMaterials): void => {
   shell.box(m.metal, 0.07, 2.5, 0.07, px, 1.25, 4.6, options);
   shell.box(m.metal, 0.07, 2.5, 0.07, px, 1.25, 6.1, options);
   shell.box(m.metal, 0.07, 0.06, 1.5, px, 2.5, 5.35, options);
+  // Floor shoe: the glazing sits in a channel, it does not hover over the tile.
+  shell.box(m.metalDark, 0.05, 0.06, 1.54, px, 0.03, 5.35, options);
   shell.box(m.glass, 0.02, 2.36, 1.42, px, 1.24, 5.35, {});
+};
+
+/* -------------------------------------------------------------- columns */
+
+/**
+ * Two structural columns carrying the rear beam at z −3.45.
+ *
+ * The hall spans 22 m between the side walls; a 26 cm beam cannot do that
+ * alone, so the rear beam lands on columns at the aisle line (x ±6.2 — the
+ * same axes the ceiling channels already cross). Both sit at the back edge of
+ * the 2.6 m rear aisle with the zone fixtures behind them, so navigation is
+ * untouched: base plate and skirting collar at the floor, a reveal band at
+ * 2.86 m tying into the wall reveal line, capital plate under the beam.
+ */
+const buildColumns = (shell: Shell, m: ArchMaterials): void => {
+  const z = -3.45;
+  const receive = { receive: true } as const;
+  for (const side of [-1, 1]) {
+    const x = side * 6.2;
+    shell.box(m.plaster, 0.3, 3.34, 0.3, x, 1.67, z, { cast: true, receive: true });
+    shell.box(m.metalDark, 0.38, 0.014, 0.38, x, 0.007, z, receive);
+    shell.box(m.skirting, 0.34, 0.12, 0.34, x, 0.06, z, receive);
+    shell.box(m.metalDark, 0.312, 0.022, 0.312, x, 2.86, z, receive);
+    shell.box(m.metalDark, 0.34, 0.02, 0.34, x, 3.33, z, receive);
+  }
+};
+
+/* --------------------------------------------------------------- fittings */
+
+/**
+ * Wall-mounted electrical fittings: light switches at the entrance returns,
+ * power sockets above the skirting — placed where a visitor would actually
+ * reach for them, on plain plaster, away from the display fixtures.
+ */
+const buildFittings = (shell: Shell, m: ArchMaterials): void => {
+  const receive = { receive: true } as const;
+  // Two-gang switches on the room face of the portal returns (z 6.29).
+  for (const side of [-1, 1]) {
+    shell.box(m.plaster, 0.075, 0.12, 0.016, side * 3.95, 1.1, 6.283, receive);
+    shell.box(m.metal, 0.03, 0.045, 0.01, side * 3.95, 1.1, 6.272, receive);
+  }
+  // Sockets on the side walls, proud of the plaster face at x ±11.
+  const sideSockets: Array<[number, number, number]> = [
+    [-11, 0.3, 1.2], [-11, 0.3, -4.6], [11, 0.3, -6.0], [11, 0.3, 5.4],
+  ];
+  for (const [wx, y, z] of sideSockets) {
+    const face = Math.sign(wx);
+    shell.box(m.plaster, 0.016, 0.12, 0.075, wx - face * 0.008, y, z, receive);
+    shell.box(m.metalDark, 0.01, 0.05, 0.03, wx - face * 0.019, y, z, receive);
+  }
+  // One socket on the plain plaster of the back wall.
+  shell.box(m.plaster, 0.075, 0.12, 0.016, -8.5, 0.3, -6.992, receive);
+  shell.box(m.metalDark, 0.03, 0.05, 0.01, -8.5, 0.3, -6.979, receive);
 };
 
 /* ------------------------------------------------------------------- API */
@@ -626,6 +750,68 @@ const buildReception = (shell: Shell, m: ArchMaterials): void => {
  * Returns the group and everything it owns; the room adds it to the scene and
  * the stage disposes `disposables` at teardown.
  */
+/**
+ * What stands beyond the storefront: ground, sky and distant massing.
+ *
+ * Through-glass views previously looked out onto the clear colour — a flat
+ * wall of nothing that made the glazing read as a painted panel. Daylight has
+ * to have somewhere to come *from*: a sidewalk under the threshold, a hazy
+ * horizon and a few quiet blocks against a graded sky. Everything here is
+ * unlit (`MeshBasicMaterial`, vertex colours, no textures) — the exterior is
+ * already in full sun, it does not need the room's lights, it must not cast
+ * into the room's shadow map, and it adds no bitmap to the photograph budget.
+ */
+const buildExterior = (group: THREE.Group, disposables: Array<{ dispose(): void }>): void => {
+  const add = (mesh: THREE.Mesh, ...mats: THREE.Material[]): void => {
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    group.add(mesh);
+    disposables.push(mesh.geometry);
+    mats.forEach((mat) => disposables.push(mat));
+  };
+
+  // Sidewalk: continues the floor plane out under the threshold.
+  const groundMat = new THREE.MeshBasicMaterial({ color: 0xcac5bb });
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(64, 26), groundMat);
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.set(0, -0.004, ROOM.entranceZ + 13);
+  add(ground, groundMat);
+
+  // Sky: a two-row gradient from hazy horizon to clear daylight blue.
+  const skyGeo = new THREE.PlaneGeometry(90, 44, 1, 1);
+  const positions = skyGeo.attributes.position;
+  const colors = new Float32Array(positions.count * 3);
+  const horizon = new THREE.Color(0xf0eee6);
+  const zenith = new THREE.Color(0x8fb8e2);
+  const mixed = new THREE.Color();
+  for (let i = 0; i < positions.count; i += 1) {
+    const t = Math.min(1, Math.max(0, (positions.getY(i) + 22) / 44));
+    mixed.copy(horizon).lerp(zenith, Math.pow(t, 0.8));
+    colors[i * 3] = mixed.r;
+    colors[i * 3 + 1] = mixed.g;
+    colors[i * 3 + 2] = mixed.b;
+  }
+  skyGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  const skyMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+  const sky = new THREE.Mesh(skyGeo, skyMat);
+  sky.rotation.y = Math.PI;
+  sky.position.set(0, 12, ROOM.entranceZ + 24);
+  add(sky, skyMat);
+
+  // Distant massing — three quiet blocks so the horizon has a street edge.
+  const blocks: Array<[number, number, number, number, number, number]> = [
+    [-9, 17.5, 7, 6, 5, 0xb9b6ae],
+    [-3.5, 21, 8, 7, 6, 0xa6abb1],
+    [11.5, 16.5, 6, 4.5, 5, 0xc7c2b8],
+  ];
+  for (const [x, z, w, h, d, color] of blocks) {
+    const mat = new THREE.MeshBasicMaterial({ color });
+    const block = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    block.position.set(x, h / 2, z);
+    add(block, mat);
+  }
+};
+
 export const buildArchitecture = (env: THREE.Texture | null = null): ArchitectureBuild => {
   const group = new THREE.Group();
   const disposables: Array<{ dispose(): void }> = [];
@@ -638,8 +824,11 @@ export const buildArchitecture = (env: THREE.Texture | null = null): Architectur
   buildSideWalls(shell, m);
   buildEntrance(shell, m);
   buildCeiling(shell, m);
+  buildColumns(shell, m);
   buildReception(shell, m);
+  buildFittings(shell, m);
 
   shell.finish(group, disposables);
+  buildExterior(group, disposables);
   return { group, disposables };
 };

@@ -264,6 +264,28 @@ export class Stage {
     this.renderer.setClearColor(0xf2f0ec, 1);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // The studio is static: furniture and walls never move, so the shadow map
+    // does not need a full scene re-render every frame. Throttled updates keep
+    // the cast shadows pixel-identical while removing a whole geometry pass
+    // from most frames — decisive under SwiftShader, where three pages sharing
+    // one CPU were starving the service worker's catalogue fetches (the
+    // inspection suite's reduced-motion section timed out on chips that took
+    // eleven seconds to arrive). Six frames keeps newly loaded models in the
+    // map within about a second.
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
+    /*
+     * Filmic tone mapping so the white room stops clipping into paper.
+     * Without it every lit surface above 1.0 clamps flat, which is what made
+     * the interior read as a CAD viewport: no highlight rolloff, no separation
+     * between the sunlit floor and the painted ceiling. ACES rolls the
+     * highlights off instead, so the entrance daylight, the lens strips and
+     * the exterior beyond the glass can sit at different brightnesses in one
+     * image without the bright parts turning into holes. Exposure is tuned
+     * against the before/after pairs in section 9 of the report.
+     */
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
 
     this.palette = createPalette();
     this.rig = new CameraRig(1, poseOf(OVERVIEW), options.reducedMotion);
@@ -1689,6 +1711,7 @@ export class Stage {
       applyFocus(this.focusTargets, this.selectedId, this.focusT);
     }
 
+    if (this.frames % 6 === 0) this.renderer.shadowMap.needsUpdate = true;
     this.renderer.render(this.scene, this.rig.camera);
     this.frames += 1;
     this.quality.report(deltaMs);
@@ -1737,7 +1760,7 @@ export class Stage {
       quality: this.qualityLevel,
       memoryBytes: this.measureMemory(),
       residentZones: resident,
-      modelKinds: this.modelRuntime?.modelCacheSize() ?? 0,
+      modelKinds: this.modelRuntime?.loadedModelCount() ?? 0,
     };
   }
 
@@ -1810,6 +1833,14 @@ export class Stage {
       key.shadow.map?.dispose();
       key.shadow.map = null;
     }
+    // Fixture layer: full plan at high/balanced, points only at low (spots
+    // are the pricier cone maths), base rig alone at minimal. Toggling light
+    // visibility changes the shader's light count; the material sweep below
+    // recompiles everything with the right count either way.
+    const fullPlan = level.name === 'high' || level.name === 'balanced';
+    for (const light of this.room.fixtureLights) {
+      light.visible = light instanceof THREE.SpotLight ? fullPlan : level.name !== 'minimal';
+    }
     this.scene.traverse((child) => {
       if (child instanceof THREE.Mesh) {
         const materials = Array.isArray(child.material) ? child.material : [child.material];
@@ -1817,6 +1848,9 @@ export class Stage {
       }
     });
     this.qualityLevel = level.name;
+    // Tier changes move light visibility and map size; refresh the shadow map
+    // once so the next frame renders it under the new settings.
+    this.renderer.shadowMap.needsUpdate = true;
     this.resize();
   }
 
