@@ -39,6 +39,7 @@ const css = src('src/index.css');
 const groupWorkspace = src('src/components/ClassGroups/ClassGroupsWorkspace.tsx');
 const navbar = src('src/components/Navbar.tsx');
 const routesSrc = src('functions/lib/sampling/routes.ts');
+const linkAddressSrc = src('functions/lib/link-address.ts');
 const coreSrc = src('functions/lib/sampling/core.ts');
 const serviceSrc = src('functions/lib/sampling/service.ts');
 const schemaSrc = src('functions/lib/sampling/schema.ts');
@@ -146,6 +147,11 @@ check('the share text names the game and the team, never another team',
   /shareLink/.test(workspaceSrc) && /team\.name/.test(workspaceSrc));
 check('the clipboard path degrades to its own copy routine when the API is missing',
   /copyText/.test(workspaceSrc) && /fallback|execCommand/.test(lib));
+check('the organizer is warned to treat team URLs as private passes',
+  /private pass; share it only with that team/i.test(workspaceSrc));
+check('icon-only link actions have a descriptive accessible label',
+  /aria-label=\{`Regenerate link for \$\{team\.name\}`\}/.test(workspaceSrc)
+  && /aria-label=\{`Revoke link for \$\{team\.name\}`\}/.test(workspaceSrc));
 
 // ===========================================================================
 section('5. The team screen: waiting, my turn, spin, reveal');
@@ -278,6 +284,13 @@ check('the team payload carries no organizer fields',
 
 // ===========================================================================
 section('8. Wiring, schema and the design language');
+check('create, reload and lifecycle routes use one shared safe public-origin resolver',
+  (routesSrc.match(/linkOrigin\(c\.req\.raw, c\.env\)/g) || []).length >= 6
+  && !/requestOrigin\(/.test(routesSrc));
+check('configured HTTPS public origins win, and loopback/internal hostnames are rejected',
+  /SITE_URL/.test(linkAddressSrc) && /parsed\.protocol !== 'https:'/.test(linkAddressSrc)
+  && /localhost|\.local|\.internal|\.test/.test(linkAddressSrc)
+  && /DEFAULT_SITE/.test(linkAddressSrc));
 check('Sampling routes are registered additively next to the passkey routes',
   /registerSamplingRoutes\(app\)/.test(workerRoutes));
 check('the schema is appended to the platform schema, prefixed and non-destructive',

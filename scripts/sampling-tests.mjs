@@ -51,6 +51,15 @@ await build({
   outfile: path.join(CACHE, 'core.mjs'),
   logLevel: 'silent',
 });
+await build({
+  entryPoints: [path.join(ROOT, 'functions/lib/link-address.ts')],
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  target: 'es2022',
+  outfile: path.join(CACHE, 'link-address.mjs'),
+  logLevel: 'silent',
+});
 
 // ---------------------------------------------------------------------------
 // D1-compatible shim over node:sqlite
@@ -100,11 +109,13 @@ const env = {
   PHANTOM_EMAIL,
   ADMIN_PASSWORD: PHANTOM_PASSWORD,
   CGM_INVITATION_KEYS: JSON.stringify({ v1: INVITE_TEST_KEY }),
+  SITE_URL: 'https://coderxsociety.pages.dev',
 };
 
 const worker = await import(path.join(CACHE, 'worker.mjs'));
 const app = worker.default;
 const core = await import(path.join(CACHE, 'core.mjs'));
+const linkAddress = await import(path.join(CACHE, 'link-address.mjs'));
 
 let ipCounter = 0;
 const freshIp = () => `198.51.${(ipCounter >> 8) & 255}.${(ipCounter++ & 255)}`;
@@ -120,8 +131,8 @@ const call = async (method, urlPath, body, headers = {}) => {
   try { json = JSON.parse(text); } catch { /* non-JSON */ }
   return { status: response.status, json, text, headers: response.headers };
 };
-const memberCall = (method, urlPath, body, token) =>
-  call(method, urlPath, body, token ? { Authorization: `Bearer ${token}` } : {});
+const memberCall = (method, urlPath, body, token, extraHeaders = {}) =>
+  call(method, urlPath, body, { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...extraHeaders });
 const teamCall = (method, urlPath, body) => call(method, urlPath, body);
 
 const q = (sql, ...params) => sqlite.prepare(sql).all(...params.map(norm));
@@ -137,6 +148,18 @@ const check = (label, condition, detail = '') => {
   }
 };
 const section = (title) => console.log(`\n== ${title}`);
+
+section('Origin safety: generated links only use a public HTTPS site');
+check('the configured production site is reduced to its public HTTPS origin',
+  linkAddress.linkOrigin(undefined, { SITE_URL: 'https://coderxsociety.pages.dev/app?x=1' }) === 'https://coderxsociety.pages.dev');
+check('a configured production origin takes precedence over a hostile Origin header',
+  linkAddress.linkOrigin(new Request('https://worker.internal/api', { headers: { Origin: 'https://attacker.example' } }), { SITE_URL: 'https://coderxsociety.pages.dev' }) === 'https://coderxsociety.pages.dev');
+check('loopback request origins are rejected in favor of the public fallback',
+  linkAddress.linkOrigin(new Request('http://127.0.0.1:8788/api'), undefined) === 'https://coderxsociety.pages.dev');
+check('private/internal forwarded hostnames cannot become link origins',
+  linkAddress.requestOrigin(new Request('https://worker.internal/api', { headers: { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'db.internal' } })) === '');
+check('a validated public HTTPS preview host can be used when no site is configured',
+  linkAddress.linkOrigin(new Request('https://preview-123.pages.dev/api'), undefined) === 'https://preview-123.pages.dev');
 
 const b64url = (buffer) => Buffer.from(buffer).toString('base64url');
 const memberHash = (password) => {
@@ -238,8 +261,8 @@ const created = await memberCall('POST', '/api/sampling/games', {
   instructions: 'One number each, in turn. No skipping.',
   totalNumbers: 100,
   teamNames: ['Team A', 'Team B', 'Team C', 'Team D'],
-}, ownerToken);
-check('the organizer creates a game', created.status === 200, `status ${created.status} ${created.text?.slice(0, 160)}`);
+}, ownerToken, { Origin: 'https://spoofed-origin.example' });
+check('the organizer creates a game', created.status === 200, `status ${created.status}`);
 
 const bundle = created.json?.data;
 const gameId = Number(bundle?.game?.id);
@@ -250,10 +273,11 @@ check('four teams were created in the configured order',
   (bundle?.teams || []).map((team) => team.name).join(',') === 'Team A,Team B,Team C,Team D',
   (bundle?.teams || []).map((team) => team.name).join(','));
 check('every team has its own link', (bundle?.teams || []).length === 4 && bundle.teams.every((team) => /#sampling\/team\/spl_/.test(String(team.link))));
+check('create ignores the request Origin and emits the configured public domain',
+  bundle.teams.every((team) => String(team.link).startsWith('https://coderxsociety.pages.dev/#sampling/team/')));
 check('the four links are all different', new Set(bundle.teams.map((team) => team.link)).size === 4);
 check('each token is 32 random bytes of URL-safe text',
-  bundle.teams.every((team) => /#sampling\/team\/spl_[A-Za-z0-9_-]{43}$/.test(team.link)),
-  bundle.teams[0]?.link);
+  bundle.teams.every((team) => /#sampling\/team\/spl_[A-Za-z0-9_-]{43}$/.test(team.link)));
 check('the raw token is never stored in the database',
   q('SELECT token_hash, token_enc FROM sampling_teams').every((row) => row.token_hash && !String(row.token_hash).startsWith('spl_')));
 check('the stored credential is the sealed copy, not the token',
@@ -279,6 +303,9 @@ const strangerView = await memberCall('GET', `/api/sampling/games/${gameId}`, un
 check('another organizer cannot open this game (IDOR refused)', strangerView.status === 403, `status ${strangerView.status}`);
 const phantomView = await memberCall('GET', `/api/sampling/games/${gameId}`, undefined, phantomToken);
 check('PHANTOM oversight can inspect the game', phantomView.status === 200, `status ${phantomView.status}`);
+const redisplayed = await memberCall('GET', `/api/sampling/games/${gameId}`, undefined, ownerToken, { Origin: 'http://localhost:8788' });
+check('redisplayed team links retain the configured public origin',
+  redisplayed.status === 200 && redisplayed.json.data.teams.every((team) => String(team.link).startsWith('https://coderxsociety.pages.dev/#sampling/team/')));
 
 // ---------------------------------------------------------------------------
 // 3. Team interface + turn order
@@ -528,6 +555,8 @@ section('7. Team links can be revoked and regenerated, and never leak across tea
 
 const revoked = await memberCall('POST', `/api/sampling/games/${gameId}/teams/${Number(q1('SELECT id FROM sampling_teams WHERE game_id = ? AND position = 4', gameId).id)}/revoke`, { confirm: true }, ownerToken);
 check('the organizer can revoke a team link', revoked.status === 200, revoked.text?.slice(0, 140));
+check('revoke redisplay keeps links on the configured public domain',
+  revoked.json?.data?.teams?.every((team) => !team.link || String(team.link).startsWith('https://coderxsociety.pages.dev/#sampling/team/')));
 const revokedView = await teamCall('GET', `/api/sampling/team/${tokenOf(3)}`);
 check('a revoked link stops working at once', revokedView.status === 403, `status ${revokedView.status}`);
 
@@ -537,6 +566,9 @@ check('regenerating a link needs confirmation', unconfirmedRegen.status === 400)
 const regenerated = await memberCall('POST', `/api/sampling/games/${gameId}/teams/${Number(q1('SELECT id FROM sampling_teams WHERE game_id = ? AND position = 1', gameId).id)}/regenerate`, { confirm: true }, ownerToken);
 const newLinkA = String(regenerated.json?.data?.link || '');
 check('regenerating issues a brand-new link', regenerated.status === 200 && /#sampling\/team\/spl_/.test(newLinkA) && newLinkA !== teamLinks[0]);
+check('regenerate response and its bundle share the configured public origin',
+  newLinkA.startsWith('https://coderxsociety.pages.dev/#sampling/team/')
+  && regenerated.json?.data?.bundle?.teams?.every((team) => !team.link || String(team.link).startsWith('https://coderxsociety.pages.dev/#sampling/team/')));
 check('the old link stops working', (await teamCall('GET', `/api/sampling/team/${tokenOf(0)}`)).status === 404);
 check('the new link works', (await teamCall('GET', `/api/sampling/team/${newLinkA.split('#sampling/team/')[1]}`)).status === 200);
 
@@ -544,6 +576,9 @@ const restored = await memberCall('POST', `/api/sampling/games/${gameId}/teams/$
 const restoredLink = String(restored.json?.data?.link || '');
 check('restoring a revoked team issues a fresh, working link',
   restored.status === 200 && (await teamCall('GET', `/api/sampling/team/${restoredLink.split('#sampling/team/')[1]}`)).status === 200);
+check('restore response and bundle stay on the configured public origin',
+  restoredLink.startsWith('https://coderxsociety.pages.dev/#sampling/team/')
+  && restored.json?.data?.bundle?.teams?.every((team) => !team.link || String(team.link).startsWith('https://coderxsociety.pages.dev/#sampling/team/')));
 
 const tokenIsolation = await teamCall('GET', `/api/sampling/team/${newLinkA.split('#sampling/team/')[1]}`);
 check('a team link never returns organizer-only fields',

@@ -1,0 +1,474 @@
+{
+  "base": "http://127.0.0.1:8884",
+  "mediaBytesAvailable": false,
+  "viewports": [
+    {
+      "title": "Technologyfor business.",
+      "scenes": 6,
+      "ids": [
+        "ecosystem",
+        "featured-products",
+        "software",
+        "business-environments",
+        "showroom-preview",
+        "closing"
+      ],
+      "viewportWidth": 360,
+      "documentWidth": 360,
+      "horizontalOverflow": false,
+      "sceneBounds": [
+        {
+          "id": "ecosystem",
+          "top": 57,
+          "height": 835
+        },
+        {
+          "id": "featured-products",
+          "top": 892,
+          "height": 1160
+        },
+        {
+          "id": "software",
+          "top": 2053,
+          "height": 949
+        },
+        {
+          "id": "business-environments",
+          "top": 3002,
+          "height": 974
+        },
+        {
+          "id": "showroom-preview",
+          "top": 3976,
+          "height": 768
+        },
+        {
+          "id": "closing",
+          "top": 4744,
+          "height": 595
+        }
+      ],
+      "failedMediaStates": 3,
+      "imageElements": 0,
+      "width": 360,
+      "height": 800,
+      "screenshot": "homepage-360x800-full.png"
+    },
+    {
+      "title": "Technologyfor business.",
+      "scenes": 6,
+      "ids": [
+        "ecosystem",
+        "featured-products",
+        "software",
+        "business-environments",
+        "showroom-preview",
+        "closing"
+      ],
+      "viewportWidth": 390,
+      "documentWidth": 390,
+      "horizontalOverflow": false,
+      "sceneBounds": [
+        {
+          "id": "ecosystem",
+          "top": 57,
+          "height": 867
+        },
+        {
+          "id": "featured-products",
+          "top": 924,
+          "height": 1140
+        },
+        {
+          "id": "software",
+          "top": 2064,
+          "height": 887
+        },
+        {
+          "id": "business-environments",
+          "top": 2951,
+          "height": 933
+        },
+        {
+          "id": "showroom-preview",
+          "top": 3884,
+          "height": 774
+        },
+        {
+          "id": "closing",
+          "top": 4658,
+          "height": 559
+        }
+      ],
+      "failedMediaStates": 3,
+      "imageElements": 0,
+      "width": 390,
+      "height": 844,
+      "screenshot": "homepage-390x844-full.png"
+    },
+    {
+      "title": "Technologyfor business.",
+      "scenes": 6,
+      "ids": [
+        "ecosystem",
+        "featured-products",
+        "software",
+        "business-environments",
+        "showroom-preview",
+        "closing"
+      ],
+      "viewportWidth": 430,
+      "documentWidth": 430,
+      "horizontalOverflow": false,
+      "sceneBounds": [
+        {
+          "id": "ecosystem",
+          "top": 57,
+          "height": 911
+        },
+        {
+          "id": "featured-products",
+          "top": 968,
+          "height": 1141
+        },
+        {
+          "id": "software",
+          "top": 2109,
+          "height": 887
+        },
+        {
+          "id": "business-environments",
+          "top": 2997,
+          "height": 946
+        },
+        {
+          "id": "showroom-preview",
+          "top": 3943,
+          "height": 808
+        },
+        {
+          "id": "closing",
+          "top": 4751,
+          "height": 593
+        }
+      ],
+      "failedMediaStates": 3,
+      "imageElements": 0,
+      "width": 430,
+      "height": 932,
+      "screenshot": "homepage-430x932-full.png"
+    },
+    {
+      "title": "Technologyfor business.",
+      "scenes": 6,
+      "ids": [
+        "ecosystem",
+        "featured-products",
+        "software",
+        "business-environments",
+        "showroom-preview",
+        "closing"
+      ],
+      "viewportWidth": 768,
+      "documentWidth": 768,
+      "horizontalOverflow": false,
+      "sceneBounds": [
+        {
+          "id": "ecosystem",
+          "top": 57,
+          "height": 760
+        },
+        {
+          "id": "featured-products",
+          "top": 817,
+          "height": 834
+        },
+        {
+          "id": "software",
+          "top": 1651,
+          "height": 684
+        },
+        {
+          "id": "business-environments",
+          "top": 2335,
+          "height": 745
+        },
+        {
+          "id": "showroom-preview",
+          "top": 3080,
+          "height": 536
+        },
+        {
+          "id": "closing",
+          "top": 3616,
+          "height": 436
+        }
+      ],
+      "failedMediaStates": 3,
+      "imageElements": 0,
+      "width": 768,
+      "height": 1024,
+      "screenshot": "homepage-768x1024-full.png"
+    },
+    {
+      "title": "Technologyfor business.",
+      "scenes": 6,
+      "ids": [
+        "ecosystem",
+        "featured-products",
+        "software",
+        "business-environments",
+        "showroom-preview",
+        "closing"
+      ],
+      "viewportWidth": 1024,
+      "documentWidth": 1024,
+      "horizontalOverflow": false,
+      "sceneBounds": [
+        {
+          "id": "ecosystem",
+          "top": 57,
+          "height": 712
+        },
+        {
+          "id": "featured-products",
+          "top": 769,
+          "height": 1015
+        },
+        {
+          "id": "software",
+          "top": 1784,
+          "height": 660
+        },
+        {
+          "id": "business-environments",
+          "top": 2443,
+          "height": 868
+        },
+        {
+          "id": "showroom-preview",
+          "top": 3311,
+          "height": 668
+        },
+        {
+          "id": "closing",
+          "top": 3979,
+          "height": 439
+        }
+      ],
+      "failedMediaStates": 3,
+      "imageElements": 0,
+      "width": 1024,
+      "height": 768,
+      "screenshot": "homepage-1024x768-full.png"
+    },
+    {
+      "title": "Technologyfor business.",
+      "scenes": 6,
+      "ids": [
+        "ecosystem",
+        "featured-products",
+        "software",
+        "business-environments",
+        "showroom-preview",
+        "closing"
+      ],
+      "viewportWidth": 1440,
+      "documentWidth": 1440,
+      "horizontalOverflow": false,
+      "sceneBounds": [
+        {
+          "id": "ecosystem",
+          "top": 57,
+          "height": 761
+        },
+        {
+          "id": "featured-products",
+          "top": 818,
+          "height": 1229
+        },
+        {
+          "id": "software",
+          "top": 2047,
+          "height": 737
+        },
+        {
+          "id": "business-environments",
+          "top": 2784,
+          "height": 1046
+        },
+        {
+          "id": "showroom-preview",
+          "top": 3829,
+          "height": 812
+        },
+        {
+          "id": "closing",
+          "top": 4642,
+          "height": 559
+        }
+      ],
+      "failedMediaStates": 3,
+      "imageElements": 0,
+      "width": 1440,
+      "height": 1000,
+      "screenshot": "homepage-1440x1000-full.png"
+    },
+    {
+      "title": "Technologyfor business.",
+      "scenes": 6,
+      "ids": [
+        "ecosystem",
+        "featured-products",
+        "software",
+        "business-environments",
+        "showroom-preview",
+        "closing"
+      ],
+      "viewportWidth": 1920,
+      "documentWidth": 1920,
+      "horizontalOverflow": false,
+      "sceneBounds": [
+        {
+          "id": "ecosystem",
+          "top": 57,
+          "height": 789
+        },
+        {
+          "id": "featured-products",
+          "top": 846,
+          "height": 1276
+        },
+        {
+          "id": "software",
+          "top": 2122,
+          "height": 778
+        },
+        {
+          "id": "business-environments",
+          "top": 2900,
+          "height": 1095
+        },
+        {
+          "id": "showroom-preview",
+          "top": 3995,
+          "height": 864
+        },
+        {
+          "id": "closing",
+          "top": 4859,
+          "height": 708
+        }
+      ],
+      "failedMediaStates": 3,
+      "imageElements": 0,
+      "width": 1920,
+      "height": 1080,
+      "screenshot": "homepage-1920x1080-full.png"
+    }
+  ],
+  "sceneShots": [
+    {
+      "viewport": "desktop",
+      "scene": "ecosystem",
+      "screenshot": "scene-desktop-ecosystem.png"
+    },
+    {
+      "viewport": "desktop",
+      "scene": "featured-products",
+      "screenshot": "scene-desktop-featured-products.png"
+    },
+    {
+      "viewport": "desktop",
+      "scene": "software",
+      "screenshot": "scene-desktop-software.png"
+    },
+    {
+      "viewport": "desktop",
+      "scene": "business-environments",
+      "screenshot": "scene-desktop-business-environments.png"
+    },
+    {
+      "viewport": "desktop",
+      "scene": "showroom-preview",
+      "screenshot": "scene-desktop-showroom-preview.png"
+    },
+    {
+      "viewport": "desktop",
+      "scene": "closing",
+      "screenshot": "scene-desktop-closing.png"
+    },
+    {
+      "viewport": "tablet",
+      "scene": "ecosystem",
+      "screenshot": "scene-tablet-ecosystem.png"
+    },
+    {
+      "viewport": "tablet",
+      "scene": "featured-products",
+      "screenshot": "scene-tablet-featured-products.png"
+    },
+    {
+      "viewport": "tablet",
+      "scene": "software",
+      "screenshot": "scene-tablet-software.png"
+    },
+    {
+      "viewport": "tablet",
+      "scene": "business-environments",
+      "screenshot": "scene-tablet-business-environments.png"
+    },
+    {
+      "viewport": "tablet",
+      "scene": "showroom-preview",
+      "screenshot": "scene-tablet-showroom-preview.png"
+    },
+    {
+      "viewport": "tablet",
+      "scene": "closing",
+      "screenshot": "scene-tablet-closing.png"
+    },
+    {
+      "viewport": "mobile",
+      "scene": "ecosystem",
+      "screenshot": "scene-mobile-ecosystem.png"
+    },
+    {
+      "viewport": "mobile",
+      "scene": "featured-products",
+      "screenshot": "scene-mobile-featured-products.png"
+    },
+    {
+      "viewport": "mobile",
+      "scene": "software",
+      "screenshot": "scene-mobile-software.png"
+    },
+    {
+      "viewport": "mobile",
+      "scene": "business-environments",
+      "screenshot": "scene-mobile-business-environments.png"
+    },
+    {
+      "viewport": "mobile",
+      "scene": "showroom-preview",
+      "screenshot": "scene-mobile-showroom-preview.png"
+    },
+    {
+      "viewport": "mobile",
+      "scene": "closing",
+      "screenshot": "scene-mobile-closing.png"
+    }
+  ],
+  "reducedMotion": {
+    "scenes": 6,
+    "headlineVisible": true,
+    "quoteLinkVisible": true,
+    "scrollAnimations": "none"
+  },
+  "keyboard": {
+    "quoteLinkReached": true,
+    "activeElement": "A",
+    "focusedLabel": "Request a quotation",
+    "visibleFocusRing": true
+  }
+}
