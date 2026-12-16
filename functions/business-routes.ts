@@ -446,19 +446,24 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
     try {
       const row = await db.prepare(
         `SELECT m.r2_key, m.mime FROM business_media_assets m
+          JOIN business_products p
+            ON p.public_id = m.owner_id AND p.unit_id = m.unit_id
           WHERE m.id = ? AND m.owner_type = 'product'
-            AND ${LIVE_MEDIA} LIMIT 1`,
-      ).bind(id).first<any>();
+            AND ${LIVE_MEDIA}
+            AND p.status = 'published'
+            AND p.unit_id = ?
+            AND EXISTS (SELECT 1 FROM business_units u WHERE u.id = p.unit_id AND u.lifecycle = 'active')
+          LIMIT 1`,
+      ).bind(id, BUSINESS_UNIT_ID).first<any>();
       if (!row) return c.json({ success: false, error: 'Not found' }, 404);
       const object = await bucket.get(row.r2_key);
       if (!object) return c.json({ success: false, error: 'Not found' }, 404);
       return new Response(object.body, {
         headers: {
           'Content-Type': row.mime || 'image/jpeg',
-          // A photograph is immutable once published under its id; if it is
-          // replaced the id changes. Long cache, but revalidate so an unpublish
-          // is honoured within a day.
-          'Cache-Control': 'public, max-age=86400',
+          // Revalidate on every request so an unpublish or product unpublish is
+          // observed immediately; replacement publishes under a new id.
+          'Cache-Control': 'public, max-age=0, must-revalidate',
           'X-Content-Type-Options': 'nosniff',
         },
       });
@@ -532,6 +537,7 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
     if (!file.endsWith('.glb')) return c.json({ success: false, error: 'Not found' }, 404);
     const publicId = file.slice(0, -4);
     if (!isPublicId(publicId)) return c.json({ success: false, error: 'Not found' }, 404);
+    const requestedVersion = String(c.req.query('v') || '').trim();
 
     try {
       const row = await db.prepare(
@@ -541,9 +547,12 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
              ON p.public_id = m.product_public_id AND p.unit_id = m.unit_id
           WHERE m.product_public_id = ? AND m.status = 'published' AND m.is_public = 1
             AND p.status = 'published' AND p.unit_id = ?
+            AND EXISTS (SELECT 1 FROM business_units u WHERE u.id = p.unit_id AND u.lifecycle = 'active')
           LIMIT 1`,
       ).bind(publicId, BUSINESS_UNIT_ID).first<any>();
       if (!row) return c.json({ success: false, error: 'Not found' }, 404);
+      const version = String(row.checksum_sha256 || '').slice(0, 12);
+      if (requestedVersion && requestedVersion !== version) return c.json({ success: false, error: 'Not found' }, 404);
 
       const object = await bucket.get(row.r2_key);
       if (!object) return c.json({ success: false, error: 'Not found' }, 404);
@@ -553,7 +562,7 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
           'Content-Type': 'model/gltf-binary',
           // Immutable because the URL carries the checksum: a replacement publishes
           // a new version, so this exact URL can never mean different geometry.
-          'Cache-Control': 'public, max-age=31536000, immutable',
+          'Cache-Control': requestedVersion ? 'public, max-age=31536000, immutable' : 'public, max-age=0, must-revalidate',
           'X-Content-Type-Options': 'nosniff',
           // The service worker caches this response for offline viewing; the
           // declared length lets it refuse a truncated copy.
@@ -4481,14 +4490,10 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
         `UPDATE business_media_assets SET is_primary = 0, updated_at = ?
           WHERE owner_type = 'product' AND owner_id = ? AND is_primary = 1`,
       ).bind(new Date().toISOString(), publicId).run();
-      // Choosing the stand is choosing the picture the public sees, so the same
-      // statement makes it live. Leaving it private produced a stand marked "on
-      // the stand" that appeared nowhere — the room skips private photographs,
-      // and the customer's card fell back to the drawn plate.
+      // Primary selection is an editorial choice, not publication authority.
+      // Keep the asset's visibility unchanged; publishing is separately gated.
       await db.prepare(
-        `UPDATE business_media_assets
-            SET is_primary = 1, is_public = 1, status = 'published', updated_at = ?
-          WHERE id = ?`,
+        `UPDATE business_media_assets SET is_primary = 1, updated_at = ? WHERE id = ?`,
       ).bind(new Date().toISOString(), mediaId).run();
       await db.prepare(
         `UPDATE business_media SET is_primary = 0 WHERE product_id = ?`,
@@ -4515,35 +4520,52 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
 
     try {
       const before = await db.prepare(
-        `SELECT id, owner_type, owner_id, is_public, status, sort_order, alt_text
-           FROM business_media_assets WHERE id = ? LIMIT 1`,
-      ).bind(c.req.param('id')).first<any>();
+        `SELECT id, unit_id, owner_type, owner_id, r2_key, is_public, status, sort_order,
+                alt_text, caption, is_primary
+           FROM business_media_assets WHERE id = ? AND unit_id = ? LIMIT 1`,
+      ).bind(c.req.param('id'), BUSINESS_UNIT_ID).first<any>();
       if (!before) return c.json({ success: false, error: 'Not found' }, 404);
+      if (before.status === 'archived') return c.json({ success: false, error: 'That photograph is archived.' }, 409);
+      if (body?.archive === true && body?.isPublic === true) {
+        return c.json({ success: false, error: 'An archived photograph cannot also be published.' }, 422);
+      }
 
       const setters: string[] = [];
       const bind: unknown[] = [];
       if (body?.altText !== undefined) {
+        if (typeof body.altText !== 'string') return c.json({ success: false, error: 'Alt text must be text.' }, 422);
         setters.push('alt_text = ?');
-        bind.push(String(body.altText || '').slice(0, 500) || null);
+        bind.push(body.altText.trim().slice(0, 500) || null);
+      }
+      if (body?.caption !== undefined) {
+        if (typeof body.caption !== 'string') return c.json({ success: false, error: 'Caption must be text.' }, 422);
+        setters.push('caption = ?');
+        bind.push(body.caption.trim().slice(0, 500) || null);
       }
       if (body?.sortOrder !== undefined) {
+        const sortOrder = Number(body.sortOrder);
+        if (!Number.isSafeInteger(sortOrder) || sortOrder < 0 || sortOrder > 1_000_001) {
+          return c.json({ success: false, error: 'Image order must be a whole number from 0 to 1,000,001.' }, 422);
+        }
         setters.push('sort_order = ?');
-        bind.push(Number(body.sortOrder) || 0);
+        bind.push(sortOrder);
       }
       // Publishing an image to the public site requires the publish capability, which
       // `business.catalogue.edit` alone does not confer.
       if (body?.isPublic !== undefined) {
+        if (typeof body.isPublic !== 'boolean') return c.json({ success: false, error: 'Choose whether the image should be public.' }, 422);
         const publishGate = await requireBusinessStaff(c, 'business.catalogue.publish');
         if ('deny' in publishGate) return publishGate.deny;
-        // Both columns, always, in one statement. They mean the same thing —
-        // "the public may see this" — and the two were written separately often
-        // enough that a photograph could be flagged public and still be a draft,
-        // which is invisible to every reader that checks both.
         setters.push('is_public = ?', 'status = ?');
         bind.push(body.isPublic ? 1 : 0, body.isPublic ? 'published' : 'draft');
       }
-      if (body?.archive === true) {
-        setters.push("status = 'archived'", 'is_public = 0');
+      if (body?.archive !== undefined) {
+        if (body.archive !== true) return c.json({ success: false, error: 'Archive must be explicitly confirmed.' }, 422);
+        if (Number(before.is_public) === 1) {
+          const publishGate = await requireBusinessStaff(c, 'business.catalogue.publish');
+          if ('deny' in publishGate) return publishGate.deny;
+        }
+        setters.push("status = 'archived'", 'is_public = 0', 'is_primary = 0');
       }
       if (!setters.length) return c.json({ success: false, error: 'There was nothing to change.' }, 422);
 
@@ -4552,7 +4574,19 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
       await db.prepare(`UPDATE business_media_assets SET ${setters.join(', ')} WHERE id = ?`)
         .bind(...bind).run();
 
-      await audit(db, actor, 'business.media.update', 'business_media_asset', before.id, {
+      if (before.owner_type === 'product') {
+        const legacySetters: string[] = [];
+        const legacyBind: unknown[] = [];
+        if (body?.altText !== undefined) { legacySetters.push('alt_text = ?'); legacyBind.push(String(body.altText).trim().slice(0, 500)); }
+        if (body?.sortOrder !== undefined) { legacySetters.push('sort_order = ?'); legacyBind.push(Number(body.sortOrder)); }
+        if (body?.archive === true && Number(before.is_primary) === 1) { legacySetters.push('is_primary = 0'); }
+        if (legacySetters.length) {
+          await db.prepare(`UPDATE business_media SET ${legacySetters.join(', ')} WHERE r2_key = ?`)
+            .bind(...legacyBind, before.r2_key).run();
+        }
+      }
+
+      await audit(db, actor, body?.archive === true ? 'business.media.archive' : 'business.media.update', 'business_media_asset', before.id, {
         ownerType: before.owner_type, ownerId: before.owner_id, changes: Object.keys(body || {}),
       });
       return c.json({ success: true, data: { id: before.id } });

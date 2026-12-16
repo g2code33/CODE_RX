@@ -328,11 +328,37 @@ export const businessAdminApi = {
       method: 'PUT', body: JSON.stringify(patch),
     }),
 
-  uploadMedia: (form: FormData) =>
-    request<{
+  uploadMedia: (form: FormData, onProgress?: (percent: number) => void) =>
+    new Promise<Result<{
       id: string; mime: string; byteSize: number; width: number | null; height: number | null;
       isPrimary: boolean; isPublic: boolean; previewUrl: string;
-    }>('/api/business/admin/catalogue/media', { method: 'POST', body: form }),
+    }>>((resolve) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${API_BASE}/api/business/admin/catalogue/media`);
+      xhr.setRequestHeader('Accept', 'application/json');
+      const token = getToken();
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) onProgress?.(Math.round((event.loaded / event.total) * 100));
+      };
+      xhr.onerror = () => resolve({ ok: false, error: 'We could not reach the server. Check your connection and try again.' });
+      xhr.onload = () => {
+        let json: any = null;
+        try { json = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch { /* non-JSON */ }
+        if (xhr.status < 200 || xhr.status >= 300 || !json?.success) {
+          resolve({
+            ok: false,
+            error: typeof json?.error === 'string' && json.error
+              ? json.error
+              : `That request could not be completed (${xhr.status}).`,
+            status: xhr.status,
+          });
+          return;
+        }
+        resolve({ ok: true, data: json.data });
+      };
+      xhr.send(form);
+    }),
 
   /* ----------------------------------------------------------------------- */
   /* 3D models                                                               */

@@ -313,6 +313,7 @@ if (!(await reachable())) {
       check('an upload without a session is refused (401)', anonymousUpload.status === 401, String(anonymousUpload.status));
 
       const modelId = created[0];
+      let firstPublishedUrl = null;
       if (modelId) {
         // --- draft privacy
         const publicBefore = await fetch(`${BASE}/api/business/products/models/${PRODUCT}.glb`);
@@ -339,7 +340,8 @@ if (!(await reachable())) {
           publish.status === 200 && publishJson?.data?.isPublic === true && typeof publishJson?.data?.publicUrl === 'string',
           `${publish.status} ${publishJson?.data?.publicUrl ?? publishJson?.error}`);
 
-        const publicModel = await fetch(`${BASE}${publishJson?.data?.publicUrl}`);
+        firstPublishedUrl = publishJson?.data?.publicUrl || null;
+        const publicModel = await fetch(`${BASE}${firstPublishedUrl}`);
         const bytes = Buffer.from(await publicModel.arrayBuffer());
         check('the published model is served publicly and byte-identically',
           publicModel.status === 200 && bytes.equals(validGlb()),
@@ -356,20 +358,47 @@ if (!(await reachable())) {
           (listingAfter.data || []).some((entry) => entry.publicId === PRODUCT),
           JSON.stringify((listingAfter.data || []).map((entry) => entry.publicId)));
 
+        const failedReplacement = await upload(Buffer.from('%PDF-1.7\nnot a GLB'), 'replacement.glb');
+        const stillPublished = firstPublishedUrl ? await fetch(`${BASE}${firstPublishedUrl}`) : null;
+        check('an invalid replacement is rejected without disturbing the live model',
+          failedReplacement.status === 415 && stillPublished?.status === 200,
+          `${failedReplacement.status}; previous model ${stillPublished?.status}`);
+
         // --- replacement: exactly one published model per product
-        const second = await upload(validGlb(), 'triangle-v2.glb');
+        const v2 = makeGlb({ ...TRIANGLE.json, asset: { ...TRIANGLE.json.asset, generator: 'CodeRx replacement test' } }, TRIANGLE.bin);
+        const second = await upload(v2, 'triangle-v2.glb');
         if (second.json?.data?.id) {
           created.push(second.json.data.id);
+          const oldStillLive = firstPublishedUrl ? await fetch(`${BASE}${firstPublishedUrl}`) : null;
+          const draftPublic = await fetch(`${BASE}/api/business/products/models/${PRODUCT}.glb`);
+          check('the old published model remains live while its replacement is only a draft',
+            oldStillLive?.status === 200 && draftPublic.status === 200,
+            `${oldStillLive?.status}/${draftPublic.status}`);
           const replace = await fetch(`${BASE}/api/business/admin/catalogue/products/${PRODUCT}/models/${second.json.data.id}/publish`, {
             method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: '{}',
           }).then((response) => response.json());
           check('publishing a second model replaces the first and records what it replaced',
             replace?.data?.isPublic === true && replace?.data?.replacesId === modelId,
             `${replace?.data?.replacesId}`);
+          const staleVersion = firstPublishedUrl ? await fetch(`${BASE}${firstPublishedUrl}`) : null;
+          const replacementBytes = replace?.data?.publicUrl
+            ? Buffer.from(await (await fetch(`${BASE}${replace.data.publicUrl}`)).arrayBuffer())
+            : Buffer.alloc(0);
+          check('the old immutable URL is rejected and the new published bytes are served',
+            staleVersion?.status === 404 && replacementBytes.equals(v2),
+            `old URL ${staleVersion?.status}; new body ${replacementBytes.length} bytes`);
 
           const listing = await fetch(`${BASE}/api/business/admin/catalogue/products/${PRODUCT}/models`, { headers: auth }).then((r) => r.json());
           const published = (listing.data?.models || []).filter((model) => model.isPublic);
           check('exactly one model is published at a time', published.length === 1, `${published.length} published`);
+
+          const archiveOlder = await fetch(`${BASE}/api/business/admin/catalogue/products/${PRODUCT}/models/${modelId}/status`, {
+            method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'archived' }),
+          }).then((response) => response.json());
+          const currentStillLive = replace?.data?.publicUrl ? await fetch(`${BASE}${replace.data.publicUrl}`) : null;
+          check('archiving the previous version leaves the replacement live',
+            archiveOlder?.data?.status === 'archived' && currentStillLive?.status === 200,
+            `${archiveOlder?.data?.status}; current ${currentStillLive?.status}`);
 
           // --- unpublish
           const archive = await fetch(`${BASE}/api/business/admin/catalogue/products/${PRODUCT}/models/${second.json.data.id}/status`, {

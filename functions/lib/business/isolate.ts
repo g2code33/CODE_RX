@@ -202,7 +202,13 @@ export const ROUTE_CAPABILITIES = {
 
   'POST /api/business/admin/catalogue/media': 'business.catalogue.edit',
   'PUT /api/business/admin/catalogue/media/:id': 'business.catalogue.edit',
+  'POST /api/business/admin/catalogue/products/:publicId/primary-photo': 'business.catalogue.edit',
   'GET /api/business/admin/catalogue/media/:id/file': 'business.catalogue.view',
+  'GET /api/business/admin/catalogue/products/:publicId/models': 'business.catalogue.view',
+  'POST /api/business/admin/catalogue/products/:publicId/models': 'business.catalogue.edit',
+  'POST /api/business/admin/catalogue/products/:publicId/models/:id/publish': 'business.catalogue.publish',
+  'POST /api/business/admin/catalogue/products/:publicId/models/:id/status': 'business.catalogue.publish',
+  'GET /api/business/admin/catalogue/products/:publicId/models/:id/file': 'business.catalogue.view',
 
   'POST /api/business/admin/permissions/grant': 'business.grants.manage',
   'POST /api/business/admin/permissions/revoke': 'business.grants.manage',

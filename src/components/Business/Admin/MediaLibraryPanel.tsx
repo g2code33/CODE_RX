@@ -28,6 +28,7 @@ export const MediaLibraryPanel = ({ onChanged }: { onChanged: () => void }) => {
   const [ownerId, setOwnerId] = useState('');
   const [altText, setAltText] = useState('');
   const [busy, setBusy] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [message, setMessage] = useState<string | null>(null);
   const [bad, setBad] = useState<string | null>(null);
 
@@ -48,7 +49,8 @@ export const MediaLibraryPanel = ({ onChanged }: { onChanged: () => void }) => {
     form.set('ownerType', 'product');
     form.set('ownerId', ownerId);
     form.set('altText', altText);
-    const result = await businessAdminApi.uploadMedia(form);
+    setUploadProgress(0);
+    const result = await businessAdminApi.uploadMedia(form, setUploadProgress);
     if (result.ok) {
       setMessage(`Uploaded ${result.data.mime} · ${prettyBytes(result.data.byteSize)}. It stays private until published.`);
       setAltText('');
@@ -102,7 +104,7 @@ export const MediaLibraryPanel = ({ onChanged }: { onChanged: () => void }) => {
         <div className="mt-3">
           <label className={`inline-flex cursor-pointer items-center gap-2 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-800 ${busy || !ownerId ? 'pointer-events-none opacity-60' : ''}`}>
             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Upload className="h-3.5 w-3.5" aria-hidden="true" />}
-            {busy ? 'Checking the file…' : 'Choose an image'}
+            {busy ? `Uploading… ${uploadProgress}%` : 'Choose an image'}
             <input
               type="file"
               accept="image/png,image/jpeg,image/webp,image/avif"
@@ -115,6 +117,11 @@ export const MediaLibraryPanel = ({ onChanged }: { onChanged: () => void }) => {
               }}
             />
           </label>
+          {busy && (
+            <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-emerald-100" role="progressbar" aria-label="Image upload progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={uploadProgress}>
+              <div className="h-full rounded-full bg-emerald-700 transition-[width]" style={{ width: `${uploadProgress}%` }} />
+            </div>
+          )}
           <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
             PNG, JPEG, WebP or AVIF, up to 8 MB. The server reads the file’s own bytes to decide what it
             is — the name and the extension are not trusted, and an SVG is refused because it can carry

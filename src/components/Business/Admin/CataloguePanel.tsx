@@ -16,8 +16,8 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle, Archive, CheckCircle2, ChevronDown, ChevronRight, ClipboardCheck,
-  Eye, EyeOff, History, ImageIcon, Loader2, Pencil, Search, Tag, XCircle,
+  AlertTriangle, Archive, ArrowDown, ArrowUp, CheckCircle2, ChevronDown, ChevronRight, ClipboardCheck,
+  Eye, EyeOff, History, ImageIcon, Loader2, Pencil, RefreshCw, Save, Search, Tag, XCircle,
 } from 'lucide-react';
 import { appDialog } from '../../AppDialog';
 import {
@@ -506,24 +506,27 @@ const AdminPhoto = ({ id, alt }: { id: string; alt: string }) => {
   useEffect(() => {
     let live = true;
     void businessAdminApi.photoObjectUrl(id).then((url) => {
-      if (!live) return;
+      if (!live) {
+        if (url) businessAdminApi.releasePhoto(id);
+        return;
+      }
       if (url) setSrc(url);
       else setFailed(true);
     });
-    return () => { live = false; };
+    return () => { live = false; businessAdminApi.releasePhoto(id); };
   }, [id]);
 
   if (failed) {
     return (
-      <div className="grid h-24 w-full place-items-center bg-slate-100 text-[10px] font-bold text-slate-500">
+      <div className="grid h-44 w-full place-items-center bg-slate-100 text-xs font-bold text-slate-500 sm:h-52">
         Could not load
       </div>
     );
   }
   if (!src) {
-    return <div className="h-24 w-full animate-pulse bg-slate-100" aria-hidden="true" />;
+    return <div className="h-44 w-full animate-pulse bg-slate-100 sm:h-52" aria-hidden="true" />;
   }
-  return <img src={src} alt={alt} className="h-24 w-full object-cover" loading="lazy" />;
+  return <img src={src} alt={alt} className="h-44 w-full bg-slate-100 object-contain sm:h-52" loading="lazy" />;
 };
 
 const PhotosSection = ({
@@ -534,78 +537,63 @@ const PhotosSection = ({
   onReload: () => Promise<void> | void;
   busy: boolean;
 }) => {
-  const [uploading, setUploading] = useState(0);
+  const [progress, setProgress] = useState<{ total: number; done: number; percent: number; name: string } | null>(null);
   const [dragging, setDragging] = useState(false);
   const [working, setWorking] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, { altText: string; caption: string }>>({});
+  const [confirmArchive, setConfirmArchive] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDrafts(Object.fromEntries(detail.media.map((asset) => [asset.id, {
+      altText: asset.altText || '', caption: asset.caption || '',
+    }])));
+  }, [detail.media]);
+
+  const sendUpload = (file: File, altText: string, onProgress?: (percent: number) => void) => {
+    const form = new FormData();
+    form.set('file', file);
+    form.set('ownerType', 'product');
+    form.set('ownerId', detail.publicId);
+    form.set('altText', altText);
+    return businessAdminApi.uploadMedia(form, onProgress);
+  };
 
   const upload = useCallback(async (files: File[]) => {
     if (!files.length) return;
     setError(null);
-    setUploading(files.length);
     const failures: string[] = [];
-    const uploadedIds: string[] = [];
-    // Sequential on purpose: the server assigns `sort_order` from the current
-    // maximum, so parallel uploads of the same product would race for the same
-    // slot and could land in a different order than the photographer chose.
+    let done = 0;
+    setProgress({ total: files.length, done, percent: 0, name: files[0].name });
+    // Sequential requests preserve the photographer's chosen order.
     for (const file of files) {
-      const form = new FormData();
-      form.set('file', file);
-      form.set('ownerType', 'product');
-      form.set('ownerId', detail.publicId);
-      form.set('altText', '');
-      const result = await businessAdminApi.uploadMedia(form);
+      setProgress({ total: files.length, done, percent: 0, name: file.name });
+      const result = await sendUpload(file, '', (percent) => {
+        setProgress({ total: files.length, done, percent, name: file.name });
+      });
       if (!result.ok) failures.push(`${file.name}: ${result.error}`);
-      else uploadedIds.push(result.data.id);
-      setUploading((n) => Math.max(0, n - 1));
+      done += 1;
+      setProgress({ total: files.length, done, percent: 0, name: files[done]?.name || '' });
     }
-    /*
-     * The first photograph of a product goes live on upload.
-     *
-     * Every upload lands as a private draft, which is the right default for an
-     * extra angle added to a product that already has pictures. It is the wrong
-     * default for the *first* one: that product has nothing the public can see,
-     * so nothing can appear in the showroom, and the person who just uploaded a
-     * photograph reasonably concludes the upload failed. The founder hit exactly
-     * that — "image uploaded but not in users showcase".
-     *
-     * So: a product with no live photograph gets its first upload published, and
-     * the rest stay drafts until somebody chooses otherwise.
-     */
-    const wasLive = detail.media.filter((asset) => asset.isPublic).length > 0;
-    let wentLive = 0;
-    if (!wasLive) {
-      // Only the files just uploaded — never the older drafts, which somebody
-      // may have deliberately held back.
-      for (const mediaId of uploadedIds) {
-        const published = await businessAdminApi.updateMedia(mediaId, { isPublic: true });
-        if (!published.ok) failures.push(`Publishing: ${published.error}`);
-        else wentLive += 1;
-      }
-    }
-
+    setProgress(null);
     await onReload();
     if (failures.length) setError(failures.join(' · '));
-    else if (wentLive) {
-      onMessage(wentLive === 1
-        ? 'Photograph uploaded and published — it is in the showroom now.'
-        : `${wentLive} photographs uploaded and published — they are in the showroom now.`);
-    } else onMessage(files.length === 1 ? 'Photograph uploaded. Publish it when you are ready.' : `${files.length} photographs uploaded. Publish them when you are ready.`);
-  }, [detail.publicId, detail.media, onMessage, onReload]);
+    else onMessage(files.length === 1
+      ? 'Photograph uploaded as a private draft. Publish it when you are ready.'
+      : `${files.length} photographs uploaded as private drafts. Publish them when you are ready.`);
+  }, [detail.publicId, onMessage, onReload]);
 
   const setPrimary = async (mediaId: string) => {
-    setWorking(mediaId);
-    setError(null);
+    setWorking(mediaId); setError(null);
     const result = await businessAdminApi.setPrimaryPhoto(detail.publicId, mediaId);
     setWorking(null);
     if (!result.ok) { setError(result.error); return; }
     await onReload();
-    onMessage('That photograph now shows on the stand and leads the catalogue.');
+    onMessage('Primary photograph updated. Publication status was not changed.');
   };
 
   const togglePublic = async (mediaId: string, next: boolean) => {
-    setWorking(mediaId);
-    setError(null);
+    setWorking(mediaId); setError(null);
     const result = await businessAdminApi.updateMedia(mediaId, { isPublic: next });
     setWorking(null);
     if (!result.ok) { setError(result.error); return; }
@@ -613,142 +601,181 @@ const PhotosSection = ({
     onMessage(next ? 'Published — customers can see it now.' : 'Unpublished — it is private to the business again.');
   };
 
-  const count = detail.media.length;
+  const saveMetadata = async (assetId: string) => {
+    const draft = drafts[assetId];
+    if (!draft) return;
+    setWorking(assetId); setError(null);
+    const result = await businessAdminApi.updateMedia(assetId, draft);
+    setWorking(null);
+    if (!result.ok) { setError(result.error); return; }
+    await onReload();
+    onMessage('Image description and caption saved.');
+  };
 
-  // A product with photographs is the whole point of this section, so its drop
-  // target comes first and floats above the long description form. Searching
-  // for the uploader below six fields is how "there is nowhere to add a photo"
-  // became a report — it was there, it was just underneath the fold.
+  const move = async (index: number, direction: -1 | 1) => {
+    const ordered = [...detail.media].sort((a, b) => a.sortOrder - b.sortOrder);
+    const other = index + direction;
+    if (other < 0 || other >= ordered.length) return;
+    const current = ordered[index];
+    const adjacent = ordered[other];
+    // Reserve one safe integer outside the persisted range while swapping two rows.
+    const temporaryOrder = 1_000_001;
+    setWorking(current.id); setError(null);
+    const steps = [
+      [current.id, temporaryOrder],
+      [adjacent.id, current.sortOrder],
+      [current.id, adjacent.sortOrder],
+    ] as const;
+    for (const [id, sortOrder] of steps) {
+      const result = await businessAdminApi.updateMedia(id, { sortOrder });
+      if (!result.ok) {
+        setWorking(null); setError(`Order could not be saved: ${result.error}`);
+        await onReload();
+        return;
+      }
+    }
+    setWorking(null);
+    await onReload();
+    onMessage('Photograph order updated.');
+  };
+
+  const archive = async (assetId: string) => {
+    setWorking(assetId); setError(null);
+    const result = await businessAdminApi.updateMedia(assetId, { archive: true });
+    setWorking(null); setConfirmArchive(null);
+    if (!result.ok) { setError(result.error); return; }
+    await onReload();
+    onMessage('Photograph archived. The stored file is retained and is no longer public.');
+  };
+
+  const replace = async (old: AdminProductDetail['media'][number], file: File) => {
+    setError(null); setWorking(old.id);
+    setProgress({ total: 1, done: 0, percent: 0, name: file.name });
+    const replacement = await sendUpload(file, old.altText || '', (percent) => {
+      setProgress({ total: 1, done: 0, percent, name: file.name });
+    });
+    setProgress(null);
+    if (!replacement.ok) { setWorking(null); setError(`Replacement failed; the existing photograph is unchanged. ${replacement.error}`); return; }
+    const newId = replacement.data.id;
+    let failure: string | null = null;
+    const metadata = await businessAdminApi.updateMedia(newId, {
+      altText: old.altText || '', caption: old.caption || '', sortOrder: old.sortOrder,
+    });
+    if (!metadata.ok) failure = `New photograph uploaded privately, but its details could not be copied: ${metadata.error}`;
+    if (!failure && old.isPublic) {
+      const published = await businessAdminApi.updateMedia(newId, { isPublic: true });
+      if (!published.ok) failure = `New photograph uploaded but could not be published: ${published.error}`;
+    }
+    if (!failure && old.isPrimary) {
+      const primary = await businessAdminApi.setPrimaryPhoto(detail.publicId, newId);
+      if (!primary.ok) failure = `New photograph is saved, but could not become primary: ${primary.error}`;
+    }
+    if (!failure) {
+      const archived = await businessAdminApi.updateMedia(old.id, { archive: true });
+      if (!archived.ok) failure = `Replacement is ready, but the previous photograph could not be archived: ${archived.error}`;
+    }
+    setWorking(null);
+    await onReload();
+    if (failure) setError(`${failure} The previous photograph has not been removed.`);
+    else onMessage('Photograph replaced. The previous file was archived and retained.');
+  };
+
+  const count = detail.media.length;
+  const ordered = [...detail.media].sort((a, b) => a.sortOrder - b.sortOrder);
+
   return (
-    <section className="rounded-xl border-2 border-emerald-200 bg-emerald-50/40 p-3" data-testid="product-photos">
+    <section className="rounded-xl border border-emerald-200 bg-white p-3 sm:p-4" data-testid="product-photos">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-[0.14em] text-emerald-800">
-          <ImageIcon className="h-3 w-3" aria-hidden="true" /> Photographs ({count})
-          <span className="font-bold normal-case tracking-normal text-emerald-700">
-            — {count ? 'several per product, one on the stand' : 'none yet'}
-          </span>
-        </p>
-        <label className={`inline-flex cursor-pointer items-center gap-2 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800 ${working || uploading || busy ? 'pointer-events-none opacity-60' : ''}`}>
-          {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />}
-          {uploading ? `Uploading ${uploading}…` : 'Add photographs'}
-          <input
-            type="file"
-            multiple
-            accept="image/png,image/jpeg,image/webp,image/avif"
-            className="sr-only"
-            disabled={Boolean(working) || uploading > 0 || busy}
-            onChange={(event) => {
-              const files = [...(event.target.files || [])];
-              event.target.value = '';
-              void upload(files);
-            }}
-          />
+        <div>
+          <p className="flex items-center gap-1.5 text-xs font-black uppercase tracking-[0.12em] text-emerald-800">
+            <ImageIcon className="h-4 w-4" aria-hidden="true" /> Product photographs <span className="text-slate-500">({count})</span>
+          </p>
+          <p className="mt-0.5 text-[11px] text-slate-500">Private drafts stay hidden. Only published images of published products appear publicly.</p>
+        </div>
+        <label className={`inline-flex cursor-pointer items-center gap-2 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800 ${working || progress || busy ? 'pointer-events-none opacity-60' : ''}`}>
+          <ImageIcon className="h-4 w-4" aria-hidden="true" /> Add photographs
+          <input type="file" multiple accept="image/png,image/jpeg,image/webp,image/avif" className="sr-only"
+            disabled={Boolean(working) || Boolean(progress) || busy}
+            onChange={(event) => { const files = [...(event.target.files || [])]; event.target.value = ''; void upload(files); }} />
         </label>
       </div>
 
-      {error && (
-        <p role="alert" className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-800">{error}</p>
+      {progress && (
+        <div className="mt-3 rounded-lg border border-emerald-100 bg-emerald-50/60 p-2.5" role="status" aria-live="polite">
+          <div className="flex justify-between gap-2 text-[11px] font-semibold text-slate-700">
+            <span className="truncate">Uploading {progress.name || 'photographs'}</span>
+            <span className="shrink-0">{progress.done}/{progress.total} · {progress.percent}%</span>
+          </div>
+          <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-emerald-100">
+            <div className="h-full rounded-full bg-emerald-700 transition-[width]" style={{ width: `${progress.percent}%` }} />
+          </div>
+        </div>
       )}
+      {error && <p role="alert" className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-xs font-semibold text-rose-800">{error}</p>}
 
-      {/* The whole section is a drop target: a photographer with a folder open
-          should not have to find a button first. */}
-      <div
-        onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
+      <div onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
         onDragLeave={() => setDragging(false)}
-        onDrop={(event) => {
-          event.preventDefault();
-          setDragging(false);
-          void upload([...(event.dataTransfer.files || [])].filter((file) => file.type.startsWith('image/')));
-        }}
-        className={`mt-2 rounded-lg border-2 border-dashed p-2 transition ${dragging ? 'border-emerald-400 bg-emerald-50' : 'border-transparent'}`}
-      >
+        onDrop={(event) => { event.preventDefault(); setDragging(false); void upload([...(event.dataTransfer.files || [])]); }}
+        className={`mt-3 rounded-lg border-2 border-dashed p-2 ${dragging ? 'border-emerald-400 bg-emerald-50' : 'border-transparent'}`}>
         {count === 0 ? (
-          <p className="px-1 py-6 text-center text-xs text-slate-500">
-            No photographs yet. A product with no photograph does not appear in the 3D showroom —
-            drop one here, or use <span className="font-bold">Add photographs</span>.
-          </p>
+          <p className="px-1 py-8 text-center text-sm text-slate-500">No photographs yet. Add or drop image files here. New uploads remain private until published.</p>
         ) : (
-          <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {detail.media.map((asset, index) => (
-              <li key={asset.id} className={`overflow-hidden rounded-lg border ${asset.isPrimary ? 'border-emerald-400 ring-1 ring-emerald-200' : 'border-slate-200'}`}>
-                <div className="relative">
-                  <AdminPhoto id={asset.id} alt={asset.altText || `Photograph ${index + 1} of ${detail.name}`} />
-                  {asset.isPrimary && (
-                    <span className="absolute left-1 top-1 rounded bg-emerald-700 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide text-white">
-                      On the stand
-                    </span>
-                  )}
-                  {!asset.isPublic && (
-                    <span className="absolute right-1 top-1 rounded bg-slate-900/80 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide text-white">
-                      Private
-                    </span>
-                  )}
-                </div>
-                <div className="space-y-1 p-1.5">
-                  <div className="flex items-center justify-between gap-1 text-[10px]">
-                    <span className="truncate text-slate-500">
-                      {index + 1} · {asset.width && asset.height ? `${asset.width}×${asset.height}` : asset.mime.replace('image/', '')}
-                    </span>
-                    {working === asset.id && <Loader2 className="h-3 w-3 animate-spin text-emerald-700" aria-hidden="true" />}
+          <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {ordered.map((asset, index) => {
+              const draft = drafts[asset.id] || { altText: asset.altText || '', caption: asset.caption || '' };
+              const metadataChanged = draft.altText !== (asset.altText || '') || draft.caption !== (asset.caption || '');
+              return (
+                <li key={asset.id} className={`overflow-hidden rounded-xl border ${asset.isPrimary ? 'border-emerald-500 ring-1 ring-emerald-200' : 'border-slate-200'}`}>
+                  <div className="relative bg-slate-100">
+                    <AdminPhoto id={asset.id} alt={asset.altText || `Photograph ${index + 1} of ${detail.name}`} />
+                    {asset.isPrimary && <span className="absolute left-2 top-2 rounded bg-emerald-700 px-2 py-1 text-[10px] font-bold text-white">Primary</span>}
+                    <span className={`absolute right-2 top-2 rounded px-2 py-1 text-[10px] font-bold text-white ${asset.isPublic ? 'bg-emerald-700' : 'bg-slate-900/80'}`}>{asset.isPublic ? 'Published' : 'Private draft'}</span>
                   </div>
-                  <div className="flex flex-wrap gap-1">
-                    <button
-                      type="button"
-                      onClick={() => void setPrimary(asset.id)}
-                      disabled={asset.isPrimary || Boolean(working)}
-                      className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-1 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-40"
-                    >
-                      {asset.isPrimary ? 'Shows on the stand' : 'Show on the stand'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void togglePublic(asset.id, !asset.isPublic)}
-                      disabled={Boolean(working)}
-                      className="rounded border border-slate-200 px-1.5 py-1 text-[10px] font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40"
-                    >
-                      {asset.isPublic ? 'Unpublish' : 'Publish'}
-                    </button>
+                  <div className="space-y-2 p-3">
+                    <div className="flex items-center justify-between text-[11px] text-slate-500">
+                      <span>{asset.width && asset.height ? `${asset.width} × ${asset.height}` : asset.mime.replace('image/', '')}</span>
+                      <span>Order {index + 1}</span>
+                    </div>
+                    <label className="block text-[11px] font-semibold text-slate-700">Alt text
+                      <input maxLength={500} value={draft.altText} onChange={(event) => setDrafts((all) => ({ ...all, [asset.id]: { ...draft, altText: event.target.value } }))}
+                        className="mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5 font-normal focus:border-emerald-600 focus:outline-none" />
+                    </label>
+                    <label className="block text-[11px] font-semibold text-slate-700">Caption
+                      <input maxLength={500} value={draft.caption} onChange={(event) => setDrafts((all) => ({ ...all, [asset.id]: { ...draft, caption: event.target.value } }))}
+                        className="mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5 font-normal focus:border-emerald-600 focus:outline-none" />
+                    </label>
+                    {metadataChanged && <button type="button" onClick={() => void saveMetadata(asset.id)} disabled={Boolean(working)}
+                      className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2 py-1.5 text-[11px] font-bold text-white disabled:opacity-50"><Save className="h-3 w-3" /> Save details</button>}
+                    <div className="flex flex-wrap gap-1.5 border-t border-slate-100 pt-2">
+                      <button type="button" onClick={() => void setPrimary(asset.id)} disabled={asset.isPrimary || Boolean(working)}
+                        className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1.5 text-[11px] font-bold text-emerald-800 disabled:opacity-40">{asset.isPrimary ? 'Primary image' : 'Set primary'}</button>
+                      <button type="button" onClick={() => void togglePublic(asset.id, !asset.isPublic)} disabled={Boolean(working)}
+                        className="rounded-md border border-slate-300 px-2 py-1.5 text-[11px] font-bold text-slate-700 disabled:opacity-40">{asset.isPublic ? 'Unpublish' : 'Publish'}</button>
+                      <button type="button" onClick={() => void move(index, -1)} disabled={index === 0 || Boolean(working)} aria-label="Move photograph earlier"
+                        className="rounded-md border border-slate-300 p-1.5 text-slate-700 disabled:opacity-40"><ArrowUp className="h-3.5 w-3.5" /></button>
+                      <button type="button" onClick={() => void move(index, 1)} disabled={index === count - 1 || Boolean(working)} aria-label="Move photograph later"
+                        className="rounded-md border border-slate-300 p-1.5 text-slate-700 disabled:opacity-40"><ArrowDown className="h-3.5 w-3.5" /></button>
+                      <label className={`inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-300 px-2 py-1.5 text-[11px] font-bold text-slate-700 ${working ? 'pointer-events-none opacity-40' : ''}`}>
+                        <RefreshCw className="h-3 w-3" /> Replace
+                        <input type="file" accept="image/png,image/jpeg,image/webp,image/avif" className="sr-only" disabled={Boolean(working)}
+                          onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void replace(asset, file); }} />
+                      </label>
+                      {confirmArchive === asset.id ? (
+                        <span className="inline-flex items-center gap-1">
+                          <button type="button" onClick={() => void archive(asset.id)} disabled={Boolean(working)} className="rounded-md bg-rose-700 px-2 py-1.5 text-[11px] font-bold text-white">Confirm archive</button>
+                          <button type="button" onClick={() => setConfirmArchive(null)} className="rounded-md border border-slate-300 px-2 py-1.5 text-[11px] font-bold text-slate-600">Cancel</button>
+                        </span>
+                      ) : <button type="button" onClick={() => setConfirmArchive(asset.id)} disabled={Boolean(working)}
+                        className="rounded-md border border-rose-200 px-2 py-1.5 text-[11px] font-bold text-rose-700 disabled:opacity-40">Archive</button>}
+                    </div>
+                    {working === asset.id && <p className="text-[10px] font-semibold text-slate-500">Saving…</p>}
                   </div>
-                </div>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
-
-      {/* Products uploaded before the first-upload rule existed are sitting with
-          private photographs and therefore absent from the room. One button
-          fixes a product without re-uploading anything. */}
-      {count > 0 && !detail.media.some((asset) => asset.isPublic) && (
-        <button
-          type="button"
-          disabled={Boolean(working)}
-          onClick={async () => {
-            setWorking('publish-all');
-            setError(null);
-            const failures: string[] = [];
-            for (const asset of detail.media) {
-              const result = await businessAdminApi.updateMedia(asset.id, { isPublic: true });
-              if (!result.ok) failures.push(result.error);
-            }
-            setWorking(null);
-            await onReload();
-            if (failures.length) setError(failures.join(' · '));
-            else onMessage('Published. This product is in the showroom now.');
-          }}
-          className="mt-2 w-full rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
-        >
-          These photographs are private, so this product is not in the showroom — publish them
-        </button>
-      )}
-
-      {count > 0 && (
-        <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
-          The showroom shows a product only when at least one of its photographs is published.
-          The one marked <span className="font-bold text-emerald-800">on the stand</span> is what
-          stands on the display; the rest are the gallery a customer can page through.
-        </p>
-      )}
     </section>
   );
 };
