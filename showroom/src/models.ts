@@ -34,6 +34,13 @@ export interface Palette {
   wood: THREE.MeshStandardMaterial;
   /** Softer white for cable, paper and plastic packaging. */
   soft: THREE.MeshStandardMaterial;
+  /**
+   * PMREM studio environment, attached by the stage before anything builds.
+   * Metal and glazing materials read it at creation so they compile with it —
+   * assigning it after the fact recompiles shaders mid-flight (and mid-wait
+   * for a customer's first chip).
+   */
+  env: THREE.Texture | null;
 }
 
 export const createPalette = (): Palette => ({
@@ -48,6 +55,7 @@ export const createPalette = (): Palette => ({
   accent: new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.4, metalness: 0.1 }),
   wood: new THREE.MeshStandardMaterial({ color: 0xd8cdbe, roughness: 0.78, metalness: 0.02 }),
   soft: new THREE.MeshStandardMaterial({ color: 0xe8e6e1, roughness: 0.86, metalness: 0.02 }),
+  env: null,
 });
 
 /* ------------------------------------------------------------- primitives */

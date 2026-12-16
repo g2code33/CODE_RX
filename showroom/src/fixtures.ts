@@ -64,8 +64,9 @@ const box = (
  */
 export const buildCounter = (p: Palette, width: number, depth: number): FixtureBuild => {
   const group = new THREE.Group();
+  // Matte laminate body — matte by spec (r 0.68: a faint sheen, not a gloss).
   const bodyMaterial = new THREE.MeshStandardMaterial({
-    color: 0xd9cfc2, roughness: 0.74, metalness: 0.02,
+    color: 0xd9cfc2, roughness: 0.68, metalness: 0.02,
   });
   const topMaterial = new THREE.MeshStandardMaterial({
     color: 0xf4f2ef, roughness: 0.34, metalness: 0.04,
@@ -112,8 +113,10 @@ export const buildDesk = (p: Palette, width: number, depth: number): FixtureBuil
   const topMaterial = new THREE.MeshStandardMaterial({
     color: 0xf6f4f1, roughness: 0.3, metalness: 0.05,
   });
+  // Brushed steel legs: high metalness, brushed (not mirror) roughness.
   const legMaterial = new THREE.MeshStandardMaterial({
-    color: 0x8f959b, roughness: 0.35, metalness: 0.8,
+    color: 0x8f959b, roughness: 0.3, metalness: 0.92,
+    envMap: p.env, envMapIntensity: 0.5,
   });
   const height = 0.76;
 
@@ -153,8 +156,10 @@ export const buildShelving = (
   const shelfMaterial = new THREE.MeshStandardMaterial({
     color: 0xf1efeb, roughness: 0.55, metalness: 0.04,
   });
+  // Brushed metal shelf brackets, matched to the desk legs.
   const bracketMaterial = new THREE.MeshStandardMaterial({
-    color: 0x9aa0a6, roughness: 0.3, metalness: 0.85,
+    color: 0x9aa0a6, roughness: 0.3, metalness: 0.92,
+    envMap: p.env, envMapIntensity: 0.5,
   });
 
   for (const y of heights) {
