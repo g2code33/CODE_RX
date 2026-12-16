@@ -129,6 +129,22 @@ export const resolveBusinessLocation = (pathname: string, hash?: string | null):
   return { page: page.id, unknown: false, rest: rest.slice(1) };
 };
 
+/**
+ * The request and tracking fragments are anchors owned by the Business
+ * quotations page, not Society-wide destinations. The host app uses this
+ * predicate only while deciding whether an authenticated admin should stay on
+ * the public page; the BusinessShell itself still resolves the pathname.
+ */
+export const isBusinessQuotationAnchor = (pathname: string, hash: string): boolean => {
+  if (!isBusinessAddress(pathname)) return false;
+  const location = resolveBusinessLocation(pathname);
+  const anchor = String(hash || '').replace(/^#\/?/, '').trim().toLowerCase();
+  return !location.unknown
+    && location.page === 'quotations'
+    && location.rest.length === 0
+    && (anchor === 'request' || anchor === 'track');
+};
+
 /** True when the address belongs to the Business Solutions division. */
 export const isBusinessAddress = (pathname: string): boolean => {
   const path = segmentsOf(String(pathname || ''));

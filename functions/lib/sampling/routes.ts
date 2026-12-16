@@ -13,7 +13,7 @@
 
 import type { Hono } from 'hono';
 import { randomToken } from '../vault';
-import { requestOrigin } from '../link-address';
+import { linkOrigin } from '../link-address';
 import { checkRateLimit } from '../rate-limit';
 import { newTeamToken, teamTokenHash } from './tokens';
 import {
@@ -99,7 +99,7 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     const parsed = parseGameConfig(body);
     if (!parsed.ok) return fail(c, parsed.error, 400);
 
-    const origin = requestOrigin(c.req.raw) || 'https://coderxsociety.pages.dev';
+    const origin = linkOrigin(c.req.raw, c.env);
     let created;
     try {
       created = await createGame(c.env, {
@@ -142,7 +142,7 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     const game = await getGame(c.env.DB, gameIdFrom(c));
     if (!game) return fail(c, 'That game could not be found.', 404);
     if (!canManage(game, organizer)) return fail(c, 'This game belongs to another organizer.', 403);
-    const origin = requestOrigin(c.req.raw) || 'https://coderxsociety.pages.dev';
+    const origin = linkOrigin(c.req.raw, c.env);
     return ok(c, {
       ...(await organizerBundle(c.env, game, origin, { canManage: true })),
       ownerUserId: game.owner_user_id === null ? null : Number(game.owner_user_id),
@@ -169,7 +169,7 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
       userId: organizer.userId,
       profileId: organizer.profileId,
     }, detail);
-    const origin = requestOrigin(c.req.raw) || 'https://coderxsociety.pages.dev';
+    const origin = linkOrigin(c.req.raw, c.env);
     return ok(c, await organizerBundle(c.env, game, origin, { canManage: true }));
   };
 
@@ -245,7 +245,7 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     if (body.confirm !== true) return fail(c, 'Confirm a new link — the current link stops working immediately.', 400);
     const token = newTeamToken();
     const result = await regenerateTeamToken(c.env, team, token);
-    const origin = requestOrigin(c.req.raw) || 'https://coderxsociety.pages.dev';
+    const origin = linkOrigin(c.req.raw, c.env);
     await recordEvent(c.env.DB, Number(managed.game.id), 'team_link_regenerated', {
       type: managed.organizer.isPhantom ? 'phantom' : 'organizer',
       label: managed.organizer.name,
@@ -275,7 +275,7 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
       userId: managed.organizer.userId,
       profileId: managed.organizer.profileId,
     }, { teamId: Number(team.id), teamName: team.name });
-    const origin = requestOrigin(c.req.raw) || 'https://coderxsociety.pages.dev';
+    const origin = linkOrigin(c.req.raw, c.env);
     return ok(c, await organizerBundle(c.env, managed.game, origin, { canManage: true }));
   });
 
@@ -287,7 +287,7 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     if (!team) return fail(c, 'That team could not be found.', 404);
     const token = newTeamToken();
     await regenerateTeamToken(c.env, team, token);
-    const origin = requestOrigin(c.req.raw) || 'https://coderxsociety.pages.dev';
+    const origin = linkOrigin(c.req.raw, c.env);
     await recordEvent(c.env.DB, Number(managed.game.id), 'team_link_restored', {
       type: managed.organizer.isPhantom ? 'phantom' : 'organizer',
       label: managed.organizer.name,
