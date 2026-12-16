@@ -269,7 +269,10 @@ check('opening a public address takes the administrator out of the console',
   && /setConsoleWorkspace\(restored === 'site' \? null : restored\)/.test(appSource));
 check('a pasted public hash leaves the console even mid-session',
   /addEventListener\('hashchange', onHashChange\)/.test(appSource)
-  && /if \(!isPublicSiteHash\(hash\)\) return;/.test(appSource));
+  // The early-return may carry the Business quotation-anchor exception added
+  // with quotation routing: the contract is that anything which is not a
+  // public address leaves the console alone.
+  && /if \(!isPublicSiteHash\(hash\)(?: && !isBusinessQuotationAnchor\(window\.location\.pathname, hash\))?\) return;/.test(appSource));
 check('the console offers a way back to the website',
   /onViewSite/.test(appSource) && /data-testid="phantom-view-site"/.test(src('src/components/PhantomControlCenter.tsx')));
 check('the public site is still shown to an administrator, not the console',

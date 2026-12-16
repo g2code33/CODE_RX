@@ -403,16 +403,23 @@ for (const dom of opened) {
     const page = await boot('/business');
     await page.waitFor(/Start smart and simple/i, 25_000);
     const doc = page.window.document;
-    await page.waitForCondition(() => Boolean(doc.querySelector('.biz-home-stage-product, .biz-home-stage-empty')), 25_000);
-    const heroPhoto = doc.querySelector('.biz-home-stage img');
+    // The redesigned homepage tells the same story as six crx-story scenes:
+    // SceneImage media states replace the old .biz-home-stage component, and
+    // the product/service flow is the published-catalogue scenes plus the
+    // setup route (or the Installation & Support offering in the opening orbit).
+    await page.waitForCondition(() => Boolean(doc.querySelector('.crx-story-image')), 25_000);
+    const heroPhoto = doc.querySelector('.crx-story-opening-image img');
     check('/business: hero imagery is a published catalogue photo or an explicit no-photo state',
       heroPhoto
         ? new URL(heroPhoto.getAttribute('src') || '', BASE).pathname.startsWith('/api/business/products/photos/')
-        : Boolean(doc.querySelector('.biz-home-stage-no-photo, .biz-home-stage-empty')));
+        : Boolean(doc.querySelector('.crx-story-opening-image .crx-story-image-empty')));
+    const story = doc.querySelector('.crx-story');
+    const storyText = story?.textContent || '';
     check('/business: product and service flow is present',
-      Boolean(doc.querySelector('.biz-home-flow'))
-        && /published catalogue/i.test(doc.querySelector('.biz-home-flow')?.textContent || '')
-        && /setup and support/i.test(doc.querySelector('.biz-home-flow')?.textContent || ''));
+      Boolean(story)
+        && /published catalogue/i.test(storyText)
+        && (Boolean(doc.querySelector('a[href="/business/setup"]'))
+          || /installation & support/i.test(storyText)));
     check('/business: a product enquiry route remains visible',
       Array.from(doc.querySelectorAll('.biz a')).some((a) => /request a quotation/i.test(a.textContent || '')
         && /\/business\/quotations#request$/.test(a.getAttribute('href') || '')));
@@ -437,10 +444,15 @@ for (const dom of opened) {
       Boolean(bizRoot) && !/rgb\(6, 37, 28\)|rgb\(4, 27, 20\)/.test(
         (win.getComputedStyle(bizRoot).backgroundColor || '')), 
       bizRoot ? win.getComputedStyle(bizRoot).backgroundColor : '');
-    // One contained dark visual stage is allowed inside the otherwise light page.
-    const stage = win.document.querySelector('.biz-home-stage');
-    check('/business: one contained cinematic stage survives inside the light design',
-      Boolean(stage) && win.document.querySelectorAll('.biz-home-stage').length === 1);
+    // The redesign keeps the contained stage language as tone="stage" scene
+    // bands (the story's opening, environments and closing scenes) inside the
+    // light page — contained bands, never the page ground itself.
+    const stages = [...win.document.querySelectorAll('.biz-section--stage')];
+    check('/business: cinematic stage scenes survive, contained inside the light design',
+      stages.length >= 1
+        && Boolean(bizRoot)
+        && stages.every((stage) => stage.closest('.biz') === bizRoot),
+      `${stages.length} stage band(s)`);
     // And nothing anywhere may carry the old print palette as a class name.
     const html = win.document.querySelector('.biz').outerHTML;
     check('/business: no forest/gold/cream band classes remain',
@@ -509,9 +521,10 @@ for (const dom of opened) {
     check('/business: exactly one h1 on the page',
       doc.querySelectorAll('.biz h1').length === 1,
       String(doc.querySelectorAll('.biz h1').length));
-    // The slogan remains in the eyebrow; the concise h1 carries the technology scope.
+    // The redesign carries the slogan in the opening kicker (its eyebrow
+    // equivalent); the concise h1 still carries the technology scope.
     check('/business: the booklet slogan is kept, and the h1 states the scope',
-      /start smart and simple/i.test(doc.querySelector('.biz-eyebrow')?.textContent || '')
+      /start smart and simple/i.test(doc.querySelector('.crx-story-kicker')?.textContent || '')
         && /technology/i.test(doc.querySelector('.biz h1')?.textContent || ''),
       doc.querySelector('.biz h1')?.textContent || 'no h1');
 
