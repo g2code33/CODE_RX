@@ -27,7 +27,6 @@ import {
   Boxes,
   Check,
   ChevronRight,
-  Grid2X2,
   Info,
   Loader2,
   Monitor,
@@ -44,6 +43,7 @@ import type { LucideIcon } from 'lucide-react';
 import { businessApi, type PublicCategory, type PublicProduct } from '../../lib/business/api';
 import { businessPath } from '../../lib/business/routes';
 import { AddToSelectionButton } from './BusinessSelectionPanel';
+import { PublicProductPhoto } from './PublicProductPhoto';
 import {
   BizCard,
   BizContainer,
@@ -121,23 +121,17 @@ export const BusinessCatalogue = () => {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [statusResult, categoryResult, productResult] = await Promise.all([
-        businessApi.status(),
-        businessApi.categories(),
-        businessApi.products(),
-      ]);
+      const result = await businessApi.publicCatalogue();
       if (cancelled) return;
-      if (!productResult.ok) {
-        setError(productResult.error);
+      if (!result.ok) {
+        setError(result.error);
         setLoading(false);
         return;
       }
-      // `statusResult` is still consulted: a catalogue that reports
-      // `available: false` while returning rows would be a server bug, and the
-      // empty state below covers the case that matters to a reader.
-      if (statusResult.ok && statusResult.data.products === 0) setProducts([]);
-      if (categoryResult.ok) setCategories(categoryResult.data);
-      setProducts(productResult.data);
+      const visibleProducts = result.data.products;
+      const productCategories = new Set(visibleProducts.map((product) => product.categoryId));
+      setCategories(result.data.categories.filter((category) => productCategories.has(category.id)));
+      setProducts(visibleProducts);
       setLoading(false);
     })();
     return () => { cancelled = true; };
@@ -535,8 +529,8 @@ export const BusinessCatalogue = () => {
  * and no fallback number — the card cannot display a price the server withheld.
  */
 const ProductCard = ({ product, categoryName }: { product: PublicProduct; categoryName: string }) => {
-  const Icon = CATEGORY_ICONS[product.categoryId] ?? Grid2X2;
   const hasSpecs = Object.keys(product.specs).length > 0;
+  const primaryPhoto = product.photos?.find((photo) => photo.isPrimary) || product.photos?.[0];
   return (
     <BizCard className="flex h-full flex-col">
       {/*
@@ -548,26 +542,11 @@ const ProductCard = ({ product, categoryName }: { product: PublicProduct; catego
         here for the products that genuinely have no picture yet, because a card
         with an empty hole in it reads as a broken page.
       */}
-      {product.primaryMediaId ? (
-        <a
-          href={`${businessPath('products')}/${product.publicId}`}
-          className="biz-product-plate biz-product-plate--photo"
-          aria-label={`${product.name}`}
-        >
-          <img
-            src={`/api/business/products/photos/${product.primaryMediaId}`}
-            alt={product.name}
-            loading="lazy"
-            decoding="async"
-          />
-        </a>
-      ) : (
-        <div className="biz-product-plate" role="img" aria-label={`Illustration placeholder for the ${product.name}. Product photograph not yet supplied.`}>
-          <span className="biz-product-plate-grid" aria-hidden="true" />
-          <Icon className="biz-product-plate-glyph" aria-hidden="true" />
-          <span className="biz-product-plate-note">Image pending</span>
-        </div>
-      )}
+      <PublicProductPhoto
+        name={product.name}
+        photo={primaryPhoto}
+        href={`${businessPath('products')}/${product.publicId}`}
+      />
 
       <p className="biz-small mt-3 text-[0.66rem] font-extrabold uppercase tracking-[0.14em] text-[var(--biz-muted-text)]">
         {categoryName}
@@ -582,6 +561,7 @@ const ProductCard = ({ product, categoryName }: { product: PublicProduct; catego
           <span className="biz-product-price biz-product-price--request">Price on request</span>
         )}
         {!hasSpecs && <span className="biz-chip">Specs pending</span>}
+        <span className="biz-chip">{product.modelUrl ? '3D preview' : 'No 3D model'}</span>
       </div>
 
       <div className="mt-4 flex flex-wrap items-center gap-2">

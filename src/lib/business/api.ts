@@ -18,6 +18,30 @@
  */
 import { API_BASE, getToken } from '../cloudflare';
 
+export interface PublicPhoto {
+  id: string;
+  url: string;
+  width: number | null;
+  height: number | null;
+  altText: string;
+  caption: string;
+  isPrimary: boolean;
+}
+
+export interface PublicGalleryEntry {
+  publicId: string;
+  photos: PublicPhoto[];
+  primary: PublicPhoto;
+}
+
+export interface PublicModelAvailability {
+  publicId: string;
+  url: string;
+  byteSize: number;
+  triangles: number | null;
+  updatedAt: string | null;
+}
+
 export interface PublicProduct {
   publicId: string;
   categoryId: string;
@@ -40,6 +64,10 @@ export interface PublicProduct {
   sourceReference: string | null;
   status: 'published';
   updatedAt: string | null;
+  /** Published image assets, hydrated from the public gallery endpoint. */
+  photos?: PublicPhoto[];
+  /** Published GLB URL, hydrated from the public model listing. */
+  modelUrl?: string | null;
 }
 
 export interface ProductDetail extends PublicProduct {
@@ -186,6 +214,7 @@ export type Result<T> =
 const request = async <T>(path: string, init?: RequestInit): Promise<Result<T>> => {
   try {
     const response = await fetch(`${API_BASE}${path}`, {
+      cache: 'no-store',
       headers: { Accept: 'application/json', ...(init?.body ? { 'Content-Type': 'application/json' } : {}) },
       ...init,
     });
@@ -209,14 +238,43 @@ const request = async <T>(path: string, init?: RequestInit): Promise<Result<T>> 
   }
 };
 
-/** Session-scoped memory cache. `SYSTEM_ARCHITECTURE.md` §8.4: no global store. */
-const cache = new Map<string, unknown>();
+/** Short-lived session cache: fresh publishes appear on the next visit without redeploy. */
+const PUBLIC_CONTENT_TTL_MS = 15_000;
+const cache = new Map<string, { data: unknown; expiresAt: number }>();
+const pending = new Map<string, Promise<Result<unknown>>>();
 
 const cached = async <T>(key: string, load: () => Promise<Result<T>>): Promise<Result<T>> => {
-  if (cache.has(key)) return { ok: true, data: cache.get(key) as T };
-  const result = await load();
-  if (result.ok) cache.set(key, result.data);
-  return result;
+  const hit = cache.get(key);
+  if (hit && hit.expiresAt > Date.now()) return { ok: true, data: hit.data as T };
+  const active = pending.get(key);
+  if (active) return active as Promise<Result<T>>;
+
+  const requestPromise = load().then((result) => {
+    if (result.ok) cache.set(key, { data: result.data, expiresAt: Date.now() + PUBLIC_CONTENT_TTL_MS });
+    return result;
+  }).finally(() => pending.delete(key));
+  pending.set(key, requestPromise as Promise<Result<unknown>>);
+  return requestPromise;
+};
+
+const hydrateProducts = (
+  products: PublicProduct[],
+  gallery: PublicGalleryEntry[],
+  models: PublicModelAvailability[],
+): PublicProduct[] => {
+  const photosByProduct = new Map(gallery.map((entry) => [entry.publicId, entry.photos]));
+  const modelsByProduct = new Map(models.map((entry) => [entry.publicId, entry.url]));
+  return products.map((product) => {
+    const photos = photosByProduct.get(product.publicId) || [];
+    const primary = photos.find((photo) => photo.isPrimary) || photos[0];
+    return {
+      ...product,
+      photos,
+      // Trust only a currently published image from the gallery endpoint.
+      primaryMediaId: primary?.id || null,
+      modelUrl: modelsByProduct.get(product.publicId) || null,
+    };
+  });
 };
 
 export const businessApi = {
@@ -235,7 +293,35 @@ export const businessApi = {
     });
   },
 
-  product: (publicId: string) => cached<ProductDetail>(`product:${publicId}`, () => request(`/api/business/products/${encodeURIComponent(publicId)}`)),
+  product: (publicId: string) => cached<ProductDetail>(`product:${publicId}`, () => request(`/api/business/products/${encodeURIComponent(publicId)}?for=public`)),
+
+  gallery: () => cached<PublicGalleryEntry[]>('gallery', () => request('/api/business/products/gallery')),
+
+  models: () => cached<PublicModelAvailability[]>('models', () => request('/api/business/products/models')),
+
+  /** One shared read set for public product surfaces; parallel and deduplicated. */
+  publicCatalogue: async () => {
+    const [products, categories, gallery, models] = await Promise.all([
+      cached<PublicProduct[]>('public:products', () => request('/api/business/products?for=public')),
+      cached<PublicCategory[]>('public:categories', () => request('/api/business/categories?for=public')),
+      cached<PublicGalleryEntry[]>('public:gallery', () => request('/api/business/products/gallery?for=public')),
+      cached<PublicModelAvailability[]>('public:models', () => request('/api/business/products/models?for=public')),
+    ]);
+    if (!products.ok) return products;
+    return {
+      ok: true as const,
+      data: {
+        products: hydrateProducts(
+          products.data,
+          gallery.ok ? gallery.data : [],
+          models.ok ? models.data : [],
+        ),
+        // Category metadata is optional for a useful product listing. Falling
+        // back to an empty list avoids inventing category content on failure.
+        categories: categories.ok ? categories.data : [],
+      },
+    };
+  },
 
   checkCompatibility: async (
     pairs: Array<{ a: { type: string; id: string }; b: { type: string; id: string } }>,
@@ -360,7 +446,7 @@ export const businessApi = {
     }),
 
   /** Drop everything cached. Used when a page needs a fresh view. */
-  clearCache: () => { cache.clear(); },
+  clearCache: () => { cache.clear(); pending.clear(); },
 };
 
 /**

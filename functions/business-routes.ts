@@ -288,6 +288,7 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
    * to invent a filter that has no data behind it.
    */
   app.get('/api/business/catalogue/status', async (c: any) => {
+    c.header('Cache-Control', 'no-store');
     const ready = await ensureBusinessCatalogue(c.env);
     const categories = ready ? await listPublishedCategories(c.env) : [];
     const products = ready ? await listPublishedProducts(c.env) : [];
@@ -308,6 +309,7 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
 
   // --- categories ---------------------------------------------------------
   app.get('/api/business/categories', async (c: any) => {
+    c.header('Cache-Control', 'no-store');
     await ensureBusinessCatalogue(c.env);
     const rows = await listPublishedCategories(c.env);
     return c.json({
@@ -327,6 +329,7 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
 
   // --- products -----------------------------------------------------------
   app.get('/api/business/products', async (c: any) => {
+    c.header('Cache-Control', c.req.query('for') === 'showroom' ? 'public, max-age=0, must-revalidate' : 'no-store');
     /*
      * `?for=showroom` is read-only, and skips the schema bootstrap.
      *
@@ -375,6 +378,7 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
    * such asset simply does not appear.
    */
   app.get('/api/business/products/gallery', async (c: any) => {
+    c.header('Cache-Control', c.req.query('for') === 'showroom' ? 'public, max-age=0, must-revalidate' : 'no-store');
     // Same rule as the product list: the room's read does not pay for the schema.
     if (c.req.query('for') !== 'showroom') await ensureBusinessCatalogue(c.env);
     const db: D1Database = c.env.DB;
@@ -482,6 +486,7 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
    * so an unpublished model is undiscoverable rather than merely unfetchable.
    */
   app.get('/api/business/products/models', async (c: any) => {
+    c.header('Cache-Control', c.req.query('for') === 'showroom' ? 'public, max-age=0, must-revalidate' : 'no-store');
     if (c.req.query('for') !== 'showroom') await ensureBusinessCatalogue(c.env);
     const db: D1Database = c.env.DB;
     try {
@@ -577,6 +582,7 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
   });
 
   app.get('/api/business/products/:publicId', async (c: any) => {
+    c.header('Cache-Control', 'no-store');
     await ensureBusinessCatalogue(c.env);
     const publicId = c.req.param('publicId');
     if (!isPublicId(publicId)) {

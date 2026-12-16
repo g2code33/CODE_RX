@@ -1,38 +1,17 @@
 /**
- * The floating technology ecosystem — the hero's centrepiece.
+ * A lightweight, layered preview of published PHANTOM products.
  *
- * ─────────────────────────────────────────────────────────────────────────────
- * WHAT THIS ACTUALLY IS
- * ─────────────────────────────────────────────────────────────────────────────
- * **Layered visual inspection.** Twelve drawn objects, each stamped with a depth
- * band that sets its scale, blur and opacity, animated with transforms on a
- * compositor. It is not a 3D model and it is not a product photograph. The phase
- * forbids claiming otherwise, so the hero's copy says "drag to explore the
- * setup" and the caption names it as a composition.
+ * Product names and descriptions are fetched from the same public catalogue as
+ * the product grid; unpublished and sample records are never substituted. The
+ * existing coordinates and glyphs are only an art-directed layout, not claims
+ * about a product's appearance. Product photography appears on the product
+ * cards/detail page through the public media endpoint.
  *
- * ─────────────────────────────────────────────────────────────────────────────
- * WHY THE OBJECTS ARE DRAWN, NOT PHOTOGRAPHED
- * ─────────────────────────────────────────────────────────────────────────────
- * See `BUSINESS_ECOSYSTEM` in `src/data/business.ts`. Short version: no approved
- * product photography exists; the only candidate set is unlicensed material from
- * an unapproved draft; and a pile of mismatched stock cut-outs would misrepresent
- * both the equipment and the brand. A drawn glyph is honest; a borrowed photo is
- * not. `EcosystemObject.asset` already wins over the glyph when it is set, so
- * supplying real imagery needs no code change.
- *
- * ─────────────────────────────────────────────────────────────────────────────
- * MOTION BUDGET
- * ─────────────────────────────────────────────────────────────────────────────
- *   float    one slow sine bob per object, phase-offset — never in step
- *   recede   scroll-linked drift outward + slight dim as the hero leaves
- *   inspect  drag lifts an object and names it; release settles it back
- *   reveal   one assembly on entry, in depth order
- *
- * No rotation, no orbit, no glow, no colour cycling, no looping background.
- * Under `prefers-reduced-motion` float and recede do not run at all; the objects
- * sit still in their final positions, still visible, still operable.
+ * Motion stays compositor-driven and restrained: staggered entry, slow float,
+ * optional scroll-linked drift, and drag-to-inspect. Reduced-motion preferences
+ * leave every product still visible and operable.
  */
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { motion, useScroll, useTransform } from 'framer-motion';
 import type { MotionValue, PanInfo } from 'framer-motion';
 import {
@@ -53,12 +32,8 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { businessPath } from '../../lib/business/routes';
-import {
-  BUSINESS_ECOSYSTEM,
-  ECOSYSTEM_ASSET_COUNT,
-  ECOSYSTEM_TOTAL,
-  type EcosystemObject,
-} from '../../data/business';
+import { businessApi, type PublicCategory, type PublicProduct } from '../../lib/business/api';
+import { BUSINESS_ECOSYSTEM, type EcosystemObject } from '../../data/business';
 import {
   BIZ_DEPTH_BLUR,
   BIZ_DEPTH_OPACITY,
@@ -207,8 +182,40 @@ export const BusinessEcosystem = () => {
   const clusterOpacity = useTransform(scrollYProgress, [0, 1], [1, BIZ_RECEDE_OPACITY]);
   const spread = useTransform(scrollYProgress, [0, 1], [1, BIZ_RECEDE_SPREAD]);
 
+  const [products, setProducts] = useState<PublicProduct[]>([]);
+  const [categories, setCategories] = useState<PublicCategory[]>([]);
+  const [catalogueError, setCatalogueError] = useState(false);
   const [inspected, setInspected] = useState<string | null>(null);
-  const active = BUSINESS_ECOSYSTEM.find((object) => object.id === inspected) ?? null;
+
+  useEffect(() => {
+    let cancelled = false;
+    void businessApi.publicCatalogue().then((result) => {
+      if (cancelled) return;
+      if (result.ok) {
+        setProducts(result.data.products);
+        setCategories(result.data.categories);
+        setCatalogueError(false);
+      } else {
+        setProducts([]);
+        setCatalogueError(true);
+      }
+    });
+    return () => { cancelled = true; };
+  }, []);
+
+  // The existing art-directed coordinates are presentation only. Every label
+  // and description in this composition comes from published PHANTOM records.
+  const objects = useMemo(() => products.slice(0, BUSINESS_ECOSYSTEM.length).map((product, index) => {
+    const placement = BUSINESS_ECOSYSTEM[index];
+    const category = categories.find((entry) => entry.id === product.categoryId);
+    return {
+      ...placement,
+      id: product.publicId,
+      label: product.name,
+      role: product.summary || product.tagline || category?.name || '',
+    };
+  }), [products, categories]);
+  const active = objects.find((object) => object.id === inspected) ?? null;
 
   const onDragEnd = useCallback(
     (object: EcosystemObject, info: PanInfo) => {
@@ -231,7 +238,7 @@ export const BusinessEcosystem = () => {
             className="biz-ecosystem-cluster"
             style={live && !bizMotion.reduced ? { opacity: clusterOpacity } : undefined}
           >
-            {BUSINESS_ECOSYSTEM.map((object, index) => (
+            {objects.map((object, index) => (
               <EcoObject
                 key={object.id}
                 object={object}
@@ -250,11 +257,13 @@ export const BusinessEcosystem = () => {
 
         <div className="biz-ecosystem-caption">
           <div className="min-w-0">
-            <p className="biz-ecosystem-caption-title">A complete business setup</p>
+            <p className="biz-ecosystem-caption-title">Published products</p>
             <p className="biz-ecosystem-caption-body">
-              {ECOSYSTEM_ASSET_COUNT === 0
-                ? 'Twelve drawn objects, not photographs — product photography is pending approval.'
-                : `${ECOSYSTEM_TOTAL} objects in the setup.`}
+              {catalogueError
+                ? 'The current catalogue could not be reached.'
+                : products.length
+                  ? `${products.length} product${products.length === 1 ? '' : 's'} published in PHANTOM.`
+                  : 'No products are published yet. This space will update when items go live.'}
             </p>
           </div>
           {/* The door into the room.
@@ -276,7 +285,7 @@ export const BusinessEcosystem = () => {
             <div className="min-w-0">
               <p className="biz-eyebrow">In this setup</p>
               <p className="biz-h3 mt-2">{active.label}</p>
-              <p className="biz-body mt-1">{active.role}</p>
+              {active.role && <p className="biz-body mt-1">{active.role}</p>}
             </div>
             <button
               type="button"
@@ -290,14 +299,14 @@ export const BusinessEcosystem = () => {
           </>
         ) : (
           <p className="biz-small">
-            Drag an object to inspect it, or select one from the list below.
+            {objects.length ? 'Drag a published product to inspect it, or select one from the list below.' : catalogueError ? 'Reconnect and reload to see the live published catalogue.' : 'Published products will appear here when PHANTOM has items to show.'}
           </p>
         )}
       </div>
 
       {/* The accessible, always-present equivalent of the composition. */}
       <ul className="biz-ecosystem-list">
-        {BUSINESS_ECOSYSTEM.map((object) => (
+        {objects.map((object) => (
           <li key={object.id}>
             <button
               type="button"

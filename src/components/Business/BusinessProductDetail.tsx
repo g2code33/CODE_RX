@@ -1,17 +1,17 @@
 /**
  * CodeRx Business Solutions — one product, in full.
  *
- * The page the brief asks for, with the parts that cannot be honest left out
- * rather than faked:
+ * Published product data, photographs and model availability are loaded from
+ * PHANTOM's public endpoints. The detail page never exposes drafts and leaves
+ * missing assets explicit rather than substituting invented content.
  *
- *   · **Gallery** — a drawn plate today, because no approved photograph exists.
- *     It is labelled as a placeholder on the image itself, not only in a
- *     footnote. When `business_media` rows arrive the same component renders
- *     them; when `business_media_frames` frames arrive it offers drag-to-rotate.
+ *   · **Gallery** — published photos only, ordered with the primary first; a
+ *     graceful no-photo state is shown if none are live or the image fails.
+ *   · **3D preview** — the separate showroom preview bundle loads only when a
+ *     published model exists and the visitor opens it.
  *   · **Specifications** — rendered only from `product.specs`, which the server
  *     populates only from admin-authored, sourced values. An empty map renders an
- *     explicit "not confirmed yet" panel naming what *would* appear, so the reader
- *     learns the difference between "no specs" and "no such product".
+ *     explicit "not confirmed yet" panel naming what *would* appear.
  *   · **Compatibility** — the three-state answer from the server, with the basis
  *     and the caveat. Never a green tick invented from matching categories.
  *   · **Price** — `product.price` or "Price on request". No third option.
@@ -19,7 +19,7 @@
  *     is Phase 5. A button that pretends to add something to a list that does
  *     not exist is worse than a button that says why it is not ready.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -77,76 +77,144 @@ const STATE_ICONS: Record<CompatibilityState, LucideIcon> = {
   needs_verification: CircleHelp,
 };
 
-/**
- * The gallery.
- *
- * Four media states from `SYSTEM_ARCHITECTURE.md` §4: photograph, sequence,
- * model still, and none. Only "none" exists today. This component states which
- * state it is in rather than silently rendering an empty box.
- */
+/** Published PHANTOM photos with keyboard-accessible gallery navigation. */
 const Gallery = ({ product }: { product: ProductDetail }) => {
+  const photos = product.photos || [];
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [zoom, setZoom] = useState(false);
-  const hasMedia = Boolean(product.primaryMediaId);
-  const label = `Illustration placeholder for the ${product.name}. Product photograph not yet supplied.`;
+  const [imageFailed, setImageFailed] = useState(false);
+  const primary = photos.find((photo) => photo.isPrimary) || photos[0];
+  const selected = photos.find((photo) => photo.id === selectedId) || primary;
+
+  useEffect(() => {
+    setSelectedId(primary?.id || null);
+    setImageFailed(false);
+    setZoom(false);
+  }, [product.publicId, primary?.id]);
+
+  const choose = (id: string) => {
+    setSelectedId(id);
+    setImageFailed(false);
+    setZoom(false);
+  };
 
   return (
     <div className="biz-detail-gallery">
       <div
-        className={`biz-detail-plate ${hasMedia ? 'is-photo' : ''} ${zoom ? 'is-zoomed' : ''}`}
-        role={hasMedia ? undefined : 'img'}
-        aria-label={hasMedia ? undefined : label}
+        className={`biz-detail-plate ${selected && !imageFailed ? 'is-photo' : ''} ${zoom ? 'is-zoomed' : ''}`}
+        role={!selected || imageFailed ? 'img' : undefined}
+        aria-label={!selected || imageFailed ? `No published photograph is currently available for ${product.name}` : undefined}
       >
-        {hasMedia ? (
-          // The product's own photograph — the live one the card showed. This
-          // plate drew a placeholder over products that had pictures, so the
-          // detail page looked exactly as empty as the catalogue card did.
+        {selected && !imageFailed ? (
           <img
+            key={selected.id}
             className="biz-detail-photo"
-            src={`/api/business/products/photos/${product.primaryMediaId}`}
-            alt={product.name}
+            src={selected.url}
+            alt={selected.altText || product.name}
             decoding="async"
+            onError={() => setImageFailed(true)}
           />
         ) : (
           <>
             <span className="biz-product-plate-grid" aria-hidden="true" />
             <Boxes className="biz-detail-plate-glyph" aria-hidden="true" />
-            <span className="biz-product-plate-note">
-              <ImageOff className="h-3 w-3" aria-hidden="true" />
-              Image pending
+            <span className="biz-product-plate-note"><ImageOff className="h-3 w-3" aria-hidden="true" />
+              {imageFailed ? 'Photograph unavailable' : 'No published photographs'}
             </span>
           </>
         )}
-        {/* Zoom is offered only when there is a real image to zoom into. */}
-        {hasMedia && (
-          <button
-            type="button"
-            className="biz-detail-zoom"
-            onClick={() => setZoom((value) => !value)}
-            aria-pressed={zoom}
-          >
+        {selected && !imageFailed && (
+          <button type="button" className="biz-detail-zoom" onClick={() => setZoom((value) => !value)} aria-pressed={zoom}>
             {zoom ? <Minus className="h-3.5 w-3.5" aria-hidden="true" /> : <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />}
             <span className="sr-only">{zoom ? 'Zoom out' : 'Zoom in'}</span>
           </button>
         )}
       </div>
+      {photos.length > 1 && (
+        <div className="biz-detail-thumbs" aria-label="Product photographs">
+          {photos.map((photo, index) => (
+            <button
+              key={photo.id}
+              type="button"
+              className={`biz-detail-thumb${selected?.id === photo.id ? ' is-active' : ''}`}
+              aria-label={`Show photograph ${index + 1}${photo.isPrimary ? ', primary photograph' : ''}`}
+              aria-pressed={selected?.id === photo.id}
+              onClick={() => choose(photo.id)}
+            >
+              <img src={photo.url} alt="" aria-hidden="true" loading="lazy" decoding="async" />
+            </button>
+          ))}
+        </div>
+      )}
+      <p className="biz-small mt-2" aria-live="polite">
+        {photos.length ? `${photos.length} published photograph${photos.length === 1 ? '' : 's'}` : 'No photographs have been published for this product yet.'}
+      </p>
+    </div>
+  );
+};
 
-      <div className="biz-detail-thumbs">
-        {hasMedia ? (
-          <span className="biz-detail-thumb is-active" aria-current="true">
-            <img src={`/api/business/products/photos/${product.primaryMediaId}`} alt="" aria-hidden="true" decoding="async" />
-          </span>
-        ) : (
-          <span className="biz-detail-thumb is-active" aria-current="true">
-            <Boxes className="h-4 w-4" aria-hidden="true" />
-            <span className="sr-only">Placeholder image, selected</span>
-          </span>
-        )}
-        <p className="biz-small">
-          {hasMedia
-            ? 'The photograph supplied for this product. Ask us for close-ups of any part of it.'
-            : 'One drawn placeholder. No approved product photography exists for this item yet, so none is shown — and no stock picture stands in for it.'}
-        </p>
+/** Loads the existing separate showroom preview bundle only when requested. */
+const ProductModelPreview = ({ url }: { url: string }) => {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const handleRef = useRef<{ dispose: () => void; reset: () => void; setSpin: (on: boolean) => void } | null>(null);
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [spinning, setSpinning] = useState(true);
+
+  useEffect(() => {
+    if (!open || !hostRef.current) return;
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    (async () => {
+      try {
+        const previewModuleUrl: string = '/showroom/preview.js';
+        const module = await import(/* @vite-ignore */ previewModuleUrl) as unknown as {
+          mount: (element: HTMLElement, modelUrl: string, options?: { onReady?: () => void; onError?: (reason: string) => void }) => { dispose: () => void; reset: () => void; setSpin: (on: boolean) => void };
+        };
+        if (cancelled || !hostRef.current) return;
+        handleRef.current = module.mount(hostRef.current, url, {
+          onReady: () => { if (!cancelled) setLoading(false); },
+          onError: (reason) => { if (!cancelled) { setError(reason); setLoading(false); } },
+        });
+      } catch {
+        if (!cancelled) { setError('The 3D preview could not be loaded. Check your connection and try again.'); setLoading(false); }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      handleRef.current?.dispose();
+      handleRef.current = null;
+    };
+  }, [open, url]);
+
+  return (
+    <div className="mt-6 rounded-2xl border border-[var(--biz-line)] bg-[var(--biz-surface)] p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="biz-h3">3D product preview</h2>
+          <p className="biz-small mt-1">Drag to rotate; use the scroll wheel or pinch to zoom.</p>
+        </div>
+        <button type="button" className="biz-btn biz-btn--secondary" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+          {open ? 'Close 3D preview' : 'Open 3D preview'}
+        </button>
       </div>
+      {open && (
+        <>
+          <div ref={hostRef} className="mt-4 min-h-[260px] overflow-hidden rounded-xl bg-[var(--biz-band)]" aria-label="Interactive 3D model preview" />
+          {loading && <p className="biz-small mt-2 flex items-center gap-2" role="status"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Loading the published model…</p>}
+          {error && <p className="biz-small mt-2" role="status">{error}</p>}
+          <div className="mt-3 flex gap-2">
+            <button type="button" className="biz-btn biz-btn--quiet" onClick={() => handleRef.current?.reset()}>Reset view</button>
+            <button type="button" className="biz-btn biz-btn--quiet" aria-pressed={spinning} onClick={() => {
+              const next = !spinning;
+              setSpinning(next);
+              handleRef.current?.setSpin(next);
+            }}>{spinning ? 'Pause rotation' : 'Resume rotation'}</button>
+          </div>
+        </>
+      )}
     </div>
   );
 };
@@ -154,6 +222,7 @@ const Gallery = ({ product }: { product: ProductDetail }) => {
 export const BusinessProductDetail = ({ publicId }: { publicId: string }) => {
   const [product, setProduct] = useState<ProductDetail | null>(null);
   const [allProducts, setAllProducts] = useState<PublicProduct[]>([]);
+  const [categoryLabel, setCategoryLabel] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
@@ -163,13 +232,27 @@ export const BusinessProductDetail = ({ publicId }: { publicId: string }) => {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setError(null);
+    setNotFound(false);
+    setProduct(null);
+    setCategoryLabel(null);
+    setCompat([]);
+    setCompatLoading(true);
     (async () => {
-      const [result, listResult] = await Promise.all([
+      const [result, catalogueResult] = await Promise.all([
         businessApi.product(publicId),
-        businessApi.products(),
+        businessApi.publicCatalogue(),
       ]);
       if (cancelled) return;
-      if (listResult.ok) setAllProducts(listResult.data);
+      const catalogue = catalogueResult.ok ? catalogueResult.data : { products: [], categories: [] };
+      setAllProducts(catalogue.products);
+      if (result.ok) {
+        const liveProduct = catalogue.products.find((entry) => entry.publicId === publicId);
+        setCategoryLabel(catalogue.categories.find((entry) => entry.id === result.data.categoryId)?.name || null);
+        setProduct({ ...result.data, photos: liveProduct?.photos || [], modelUrl: liveProduct?.modelUrl || null });
+        setLoading(false);
+        return;
+      }
       if (!result.ok) {
         // A 404 is a real answer: either the product does not exist or it is not
         // published. Both read the same to a visitor, deliberately.
@@ -178,8 +261,6 @@ export const BusinessProductDetail = ({ publicId }: { publicId: string }) => {
         setLoading(false);
         return;
       }
-      setProduct(result.data);
-      setLoading(false);
     })();
     return () => { cancelled = true; };
   }, [publicId]);
@@ -316,7 +397,8 @@ export const BusinessProductDetail = ({ publicId }: { publicId: string }) => {
             <Gallery product={product} />
 
             <div>
-              {product.tagline && <p className="biz-eyebrow">{product.tagline}</p>}
+              {categoryLabel && <p className="biz-eyebrow">{categoryLabel}</p>}
+              {product.tagline && <p className="biz-eyebrow mt-2">{product.tagline}</p>}
               <h1 className="biz-h1 mt-2">{product.name}</h1>
               {product.summary && <p className="biz-lead mt-3">{product.summary}</p>}
 
@@ -327,6 +409,7 @@ export const BusinessProductDetail = ({ publicId }: { publicId: string }) => {
                   <span className="biz-detail-price biz-detail-price--request">Price on request</span>
                 )}
                 <BizChip>{hasSpecs ? 'Specifications confirmed' : 'Specifications pending'}</BizChip>
+                <BizChip>{product.modelUrl ? '3D model available' : 'No 3D preview'}</BizChip>
               </div>
 
               {/* The two actions the brief names, both live as of this phase. */}
@@ -361,6 +444,7 @@ export const BusinessProductDetail = ({ publicId }: { publicId: string }) => {
                   <p className="biz-body">{product.description}</p>
                 </div>
               )}
+              {product.modelUrl && <ProductModelPreview url={product.modelUrl} />}
             </div>
           </div>
         </BizContainer>
@@ -506,11 +590,11 @@ export const BusinessProductDetail = ({ publicId }: { publicId: string }) => {
                   {related.map((entry, index) => (
                     <BizReveal as="li" key={entry.publicId} delay={index * 0.04}>
                       <BizCard interactive className="flex h-full flex-col">
-                        {entry.primaryMediaId ? (
+                        {(entry.photos?.find((photo) => photo.isPrimary) || entry.photos?.[0]) ? (
                           <div className="biz-product-plate biz-product-plate--photo">
                             <img
-                              src={`/api/business/products/photos/${entry.primaryMediaId}`}
-                              alt={entry.name}
+                              src={(entry.photos?.find((photo) => photo.isPrimary) || entry.photos?.[0])!.url}
+                              alt={(entry.photos?.find((photo) => photo.isPrimary) || entry.photos?.[0])!.altText || entry.name}
                               loading="lazy"
                               decoding="async"
                             />
