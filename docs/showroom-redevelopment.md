@@ -142,3 +142,124 @@ Variant harness (`/tmp/south/perf-run.mjs`, fresh page per variant): full frame
 - Frame time on SwiftShader remains ~130 ms median (GPU hardware will be far
   faster); the residual gap to pristine (~115 ms) is the cost of the added
   surfaces and is within the suite's pass band.
+
+## 8. Phase 1 — physically believable materials (2026-11-16)
+
+A material pass over the architecture built in sections 1–7: selective PBR so
+surfaces read as what they are — plaster, porcelain, aluminium, glazing,
+timber — without turning the room into a mirror and without spending the
+suite's frame-time budget.
+
+### 8.1 Files changed
+
+- `showroom/src/materials.ts` (new) — `createArchMaterials(shell, env)`: the
+  whole phase-1 material library in one place.
+- `showroom/src/models.ts` — `Palette.env` (procedural reflection source,
+  `null` until generated).
+- `showroom/src/architecture.ts`, `showroom/src/room.ts` — consume the new
+  palette.
+- `showroom/src/fixtures.ts` — island legs/brackets join the reflective set.
+- `showroom/src/stage.ts` — procedural PMREM environment (`RoomEnvironment`,
+  σ 0.04), generated after `load`, handed to the palette and applied scene-wide;
+  `countBitmapTextures` now skips render-target textures (the env probe's
+  internal target was being counted as a bitmap).
+
+### 8.2 Material decisions
+
+| Surface | Class | Values (colour / roughness / metalness) |
+| --- | --- | --- |
+| Floor porcelain A–C, grout, subfloor, inlay | Lambert | `0xdad4c7`, `0xcfc8b9`, `0xe0dbd2`; grout/subfloor `0xaba59b`; inlay `0xf1efe9` |
+| Walls: plaster / soft / stone / timber veneer | Lambert | `0xf6f4f0`, `0xefece6`, stone `0xdcd5c8`, timber `0xb99b77` |
+| Ceiling grid, bulkhead, beams, carpet, lenses, green wall | Lambert | existing tones unchanged |
+| Skirting, T-bar, downlight housings | Standard | skirting `0x35373b` r0.55; T-bar `0xf2f1ec` r0.45 m0.12; housing `0x8f9297` r0.4 m0.75 |
+| Brushed aluminium, dark framing, counter legs/brackets | Standard | `0xb4b8bc` r0.35 m0.95; `0x3c3f44` r0.45 m0.9; legs r0.3 m0.92 |
+| Entrance glazing | Standard (transparent) | `0xdfeaec` r0.05, opacity 0.16, depthWrite off, env reflections |
+
+Rules that were tested, not assumed:
+
+- **MeshPhysicalMaterial transmission was rejected on measurement** (+~220 ms
+  per frame on SwiftShader). The glazing keeps its reflections from the
+  procedural environment instead.
+- **`scene.environment` was rejected** (~200 ms/frame). Reflections come only
+  from per-material `envMap` on metals and glazing — five programs, applied
+  once when the environment exists (after `load`, +4 s) and read at creation by
+  any zone fixture built later, so nothing compiles twice mid-session.
+- **Stone, timber veneer and floor tiles stayed Lambert** after Standard
+  measured +33 ms / +19 ms on their large areas. They differentiate by tone
+  and geometry (tile grid, veneer courses), which is what the before/after
+  floor pair shows.
+- Different materials now look different under the same light: matte plaster
+  beside r0.35/m0.95 aluminium beside 16 %-opacity glazing — no blanket
+  gloss.
+
+The environment is generated from procedural geometry (`RoomEnvironment`
+through a PMREM chain) — no bitmap source, so the one-bitmap-per-photograph
+rule is untouched: the scene still reports `textures === photographs`.
+It is deliberately scheduled after the window `load` event: PMREM work in the
+constructor delayed `load`, which schedules the service worker's
+register → install → claim → reload chain, and that reload was landing inside
+the offline suite's first evaluate (its context was destroyed mid-call).
+After `load` + 4 s the work sits where no suite is waiting, and metals
+recompile with their envMap exactly once.
+
+### 8.3 Before/after evidence (identical cameras, ACES, exposure 1.15)
+
+- App-flow pairs: `/tmp/mat-shots/{before,after}/` (overview, floor, ceiling,
+  reception, travel poses).
+- Fixed-camera pairs (entrance, doors, reception, floor, top):
+  `/tmp/mat-shots/{before-south,after-south}/` — strongest visible change is
+  the floor: flat white before, tile fields with grout and tone variation
+  after; the door pair shows the glazing tint difference (that harness runs
+  without the environment, so metal reflections are only visible in the
+  production shots above).
+- Department/travel shots: `/tmp/arch-shots/material-after/`.
+
+### 8.4 Build + test results (final build: 120.98 kB raw / 36.73 kB gzip)
+
+| Suite | Result |
+| --- | --- |
+| showroom-visual ×3 | 36/36 ×3 — frame medians **139.7 / 134.5 / 137.4 ms** |
+| showroom-performance | 24/24 — **110 draw calls, ~8.1k triangles, 1 texture = 1 photograph** |
+| model-offline-tests ×3 | 25/25 ×3 |
+| model-compression-check | 18/18 |
+| showroom-departments | 60/60 |
+| showroom-inspection | 60/60 |
+| showroom-responsive | 61/61 |
+| showroom-setup | 48/48 |
+| showroom-reference | 34/34 |
+| showroom-services | 36/36 |
+| showroom-content-audit | 31/31 |
+| showroom-failure-states | 23/23 |
+| showroom-progressive | 13/13 |
+| showroom-site-check | 15/15 |
+| showroom-models-visual | 7/7 |
+| showroom-dev-check | 5/5 (dev API proxy) |
+| admin-login-check | 14/14 |
+| showroom-journey | 51/52 — the one failure is pre-existing (section 7) |
+| `tsc -p .` / `tsc -p showroom` | 0 errors / 5 (both = baseline) |
+
+Budgets held: engine ≤180 kB (120.98), draw calls ≤300 (110), textures =
+photographs (1 = 1), geometry merging and progressive zone loading untouched.
+
+### 8.5 Frame-time decision table (SwiftShader, ms)
+
+| Variant | Median |
+| --- | --- |
+| baseline (Phase 0 end) | 129–138 |
+| glass as MeshPhysical (transmission) | 355–386 |
+| `scene.environment` | 192–206 |
+| post-hoc `envMap` recompile | 164–177 |
+| stone/timber/floor as Standard | +33 / +19 over Lambert |
+| **final (this phase)** | **134.5–139.7** |
+
+### 8.6 Remaining limitations
+
+- The fixed-camera door harness runs without the procedural environment, so
+  its glass/metal pair shows tint only; reflection evidence lives in the
+  production app-flow shots.
+- Software-raster rendering still has no texture grain — differentiation is
+  tone, geometry and PBR response, within the no-bitmap rule.
+- Pre-existing items from section 7 (channel lens depth, niche segments,
+  journey 51/52) are unchanged.
+- No deploy, tag or release was made; this change ships only when CI runs on
+  `main`.

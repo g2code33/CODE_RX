@@ -47,7 +47,7 @@ export const buildRoom = (p: Palette, reducedMotion: boolean): RoomParts => {
   const disposables: Array<{ dispose(): void }> = [];
 
   /* ------------------------------------------------------- the shell */
-  const architecture = buildArchitecture();
+  const architecture = buildArchitecture(p.env);
   group.add(architecture.group);
   architecture.disposables.forEach((item) => disposables.push(item));
 

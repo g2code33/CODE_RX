@@ -34,9 +34,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ROOM } from './layout';
-
-/** The site's brand green (`--brand-green`), used only as an architectural reveal. */
-const BRAND_GREEN = 0x15803d;
+import { createArchMaterials, type ArchMaterials } from './materials';
 
 export interface ArchitectureBuild {
   group: THREE.Group;
@@ -151,94 +149,13 @@ class Shell {
 
 /* --------------------------------------------------------------- materials */
 
-interface ArchMaterials {
-  plaster: THREE.MeshLambertMaterial;
-  plasterSoft: THREE.MeshLambertMaterial;
-  stone: THREE.MeshLambertMaterial;
-  timber: THREE.MeshLambertMaterial;
-  metal: THREE.MeshStandardMaterial;
-  metalDark: THREE.MeshStandardMaterial;
-  glass: THREE.MeshStandardMaterial;
-  tileA: THREE.MeshLambertMaterial;
-  tileB: THREE.MeshLambertMaterial;
-  tileC: THREE.MeshLambertMaterial;
-  subfloor: THREE.MeshLambertMaterial;
-  skirting: THREE.MeshLambertMaterial;
-  mat: THREE.MeshLambertMaterial;
-  gridA: THREE.MeshLambertMaterial;
-  gridB: THREE.MeshLambertMaterial;
-  bulkhead: THREE.MeshLambertMaterial;
-  tbar: THREE.MeshLambertMaterial;
-  housing: THREE.MeshStandardMaterial;
-  lensWarm: THREE.MeshLambertMaterial;
-  lensSoft: THREE.MeshLambertMaterial;
-  green: THREE.MeshLambertMaterial;
-  beam: THREE.MeshLambertMaterial;
-}
-
-const createMaterials = (shell: Shell): ArchMaterials => {
-  const standard = (parameters: THREE.MeshStandardMaterialParameters): THREE.MeshStandardMaterial =>
-    shell.material(new THREE.MeshStandardMaterial(parameters));
-  /**
-   * Matte finishes — plaster, stone, timber, tile, ceiling grid.
-   *
-   * Lambert computes the same per-fragment diffuse lighting with a fraction of
-   * the arithmetic of the full PBR shader, and these surfaces are most of the
-   * room's screen area. On a GPU the difference is unmeasurable; on the software
-   * raster the quality ladder exists for, it is the single largest saving
-   * available. Anything that needs a specular response — metal, glass — stays on
-   * `standard`.
-   */
-  const matte = (parameters: THREE.MeshLambertMaterialParameters): THREE.MeshLambertMaterial =>
-    shell.material(new THREE.MeshLambertMaterial(parameters));
-
-  return {
-    // Warm white plaster: the room's default wall finish.
-    plaster: matte({ color: 0xf6f4f0, }),
-    // A half-step down for the slab and soffits, so planes read as separate
-    // construction rather than one continuous white field.
-    plasterSoft: matte({ color: 0xefece6, }),
-    // Limestone-ish feature finish behind the central displays.
-    stone: matte({ color: 0xdcd5c8, }),
-    timber: matte({ color: 0xb99b77, }),
-    metal: standard({ color: 0xb4b8bc, roughness: 0.34, metalness: 0.85 }),
-    metalDark: standard({ color: 0x3c3f44, roughness: 0.48, metalness: 0.7 }),
-    glass: standard({
-      color: 0xd9e7ea, roughness: 0.06, metalness: 0.1,
-      transparent: true, opacity: 0.18, depthWrite: false,
-    }),
-    tileA: matte({ color: 0xdad4c7, }),
-    tileB: matte({ color: 0xcfc8b9, }),
-    tileC: matte({ color: 0xe0dbd2, }),
-    subfloor: matte({ color: 0xb9b3a9, }),
-    skirting: matte({ color: 0x35373b, }),
-    mat: matte({ color: 0x43464b, }),
-    gridA: matte({
-      color: 0xfaf9f6, emissive: 0xfaf9f6, emissiveIntensity: 0.42,
-    }),
-    gridB: matte({
-      color: 0xf5f3ef, emissive: 0xf5f3ef, emissiveIntensity: 0.42,
-    }),
-    bulkhead: matte({
-      color: 0xf1eee9, emissive: 0xf1eee9, emissiveIntensity: 0.38,
-    }),
-    // T-bar grid: painted steel, not bare metal — bare metal reads black in a
-    // scene with no environment map, and a real grid is white.
-    tbar: matte({ color: 0xf2f1ec, }),
-    housing: standard({ color: 0x8f9297, roughness: 0.42, metalness: 0.72 }),
-    // Fittings stay under 1.0 so they read as lit metal, not clipped white.
-    lensWarm: matte({
-      color: 0xfff6e8, emissive: 0xffeeda, emissiveIntensity: 0.85,
-    }),
-    lensSoft: matte({
-      color: 0xfff8ef, emissive: 0xffeeda, emissiveIntensity: 0.62,
-    }),
-    green: matte({ color: BRAND_GREEN, }),
-    beam: matte({
-      color: 0xefece7, emissive: 0xefece7, emissiveIntensity: 0.3,
-    }),
-  };
-};
+/*
+ * The material library lives in `materials.ts` (CODERX Architectural Realism
+ * 2.0): finish classes and roughness/metalness are chosen there by how each
+ * surface behaves — diffuse paint on Lambert, specular finishes on Standard,
+ * glazing on Physical — and registered here through the shell so every finish
+ * still merges into one mesh per material.
+ */
 
 /* ------------------------------------------------------------------- floor */
 
@@ -274,9 +191,7 @@ const buildFloor = (shell: Shell, m: ArchMaterials): void => {
 
   // The walkway inlay, kept from the prototype: a lighter band from the
   // entrance around the island, above the tiles so it cannot shimmer.
-  const inlay = shell.material(new THREE.MeshStandardMaterial({
-    color: 0xf1efe9, roughness: 0.3, metalness: 0.06,
-  }));
+  const inlay = m.inlay;
   shell.plane(inlay, width - 3.4, depth - 5.2, 0, 0.004, 0.1, 'up', receive);
 
   // Entrance walk-off mat, sunk between the tiles: frame, field, ribs.
@@ -711,11 +626,11 @@ const buildReception = (shell: Shell, m: ArchMaterials): void => {
  * Returns the group and everything it owns; the room adds it to the scene and
  * the stage disposes `disposables` at teardown.
  */
-export const buildArchitecture = (): ArchitectureBuild => {
+export const buildArchitecture = (env: THREE.Texture | null = null): ArchitectureBuild => {
   const group = new THREE.Group();
   const disposables: Array<{ dispose(): void }> = [];
   const shell = new Shell();
-  const m = createMaterials(shell);
+  const m = createArchMaterials(shell, env);
 
   buildFloor(shell, m);
   buildSkirting(shell, m);

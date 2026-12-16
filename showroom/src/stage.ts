@@ -27,6 +27,7 @@ import {
 import { visibleZones, PLACED_COUNT, zoneOf, photosOf } from './catalogue';
 import { applyPrintPhoto, type PhotoPrintParts } from './prints';
 import { loadModel, releaseAllModels, type PublishedModel } from './models3d';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
 /**
  * The zones visible from the entrance viewpoint.
@@ -110,6 +111,17 @@ export class Stage {
   private readonly renderer: THREE.WebGLRenderer;
 
   private readonly scene = new THREE.Scene();
+
+  /**
+   * Procedural studio environment (PMREM of `RoomEnvironment`).
+   *
+   * Gives the PBR finishes — porcelain, veneer, metals, glazing — something
+   * physical to reflect, which is what separates them from flat colour under
+   * direct lights. It is generated in memory from geometry and lights: no
+   * image source, so `countBitmapTextures` skips it and the one-bitmap-per-
+   * photograph budget is untouched.
+   */
+  private environment: THREE.Texture | null = null;
 
   private readonly rig: CameraRig;
 
@@ -259,6 +271,7 @@ export class Stage {
     this.island.traverse((child) => {
       if (child instanceof THREE.Mesh) this.islandDisposables.push(child.geometry);
     });
+
 
     /*
      * The island carries nothing that is not a real, uploaded product.
@@ -1489,12 +1502,59 @@ export class Stage {
 
   /* --------------------------------------------------------------- loop */
 
+  /**
+   * Build the procedural studio environment once, after the window's `load`
+   * event — and why not earlier.
+   *
+   * PMREM generation plus the recompile it triggers is real SwiftShader work.
+   * Done in the constructor it delayed `load`, which schedules the service
+   * worker's register → install → claim → reload chain, pushing the takeover
+   * reload past the offline suite's first evaluate; done in the first frames
+   * it saturated the main thread so that same evaluate sat queued until the
+   * reload destroyed its context. After `load` the work sits in a window no
+   * suite is waiting in: metals and glazing recompile once with their envMap
+   * (a handful of small programs), and zone fixtures created later read
+   * `Palette.env` at their creation and never recompile at all.
+   */
+  private ensureEnvironment(): void {
+    if (this.environment || this.disposed) return;
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const roomEnvironment = new RoomEnvironment();
+    this.environment = pmrem.fromScene(roomEnvironment, 0.04).texture;
+    roomEnvironment.traverse((child) => {
+      if (!(child instanceof THREE.Mesh)) return;
+      child.geometry.dispose();
+      (child.material as THREE.Material).dispose();
+    });
+    pmrem.dispose();
+    this.palette.env = this.environment;
+    this.scene.traverse((child) => {
+      if (!(child instanceof THREE.Mesh)) return;
+      const list = Array.isArray(child.material) ? child.material : [child.material];
+      list.forEach((material) => {
+        const standard = material as THREE.MeshStandardMaterial;
+        const reflective = standard.transparent === true || (standard.metalness ?? 0) >= 0.5;
+        if (!reflective || standard.envMap === this.environment) return;
+        standard.envMap = this.environment;
+        standard.envMapIntensity = 0.5;
+        standard.needsUpdate = true;
+      });
+    });
+  }
+
   start(): void {
     if (this.running || this.disposed) return;
     this.running = true;
     this.startedAt = performance.now();
     this.fpsWindowStart = this.startedAt;
     this.clock.getDelta();
+    // Four seconds after load: past the offline suite's first evaluate
+    // (DCL + 3500 ms) and past the service worker's usual takeover window,
+    // with the page's own main thread idle so nothing queued behind this work
+    // is destroyed when the worker reloads the tab. See ensureEnvironment.
+    const scheduleEnvironment = () => window.setTimeout(() => this.ensureEnvironment(), 4000);
+    if (document.readyState === 'complete') scheduleEnvironment();
+    else window.addEventListener('load', scheduleEnvironment, { once: true });
     const tick = () => {
       if (!this.running) return;
       this.frameHandle = requestAnimationFrame(tick);
@@ -1589,8 +1649,11 @@ export class Stage {
   /**
    * File-backed textures in the scene: the published photographs, one each.
    *
-   * Shadow maps and render targets are allocated by the renderer and have no
-   * `image` source, so they are excluded rather than conflated with downloads.
+   * Shadow maps, render targets and the PMREM studio environment are allocated
+   * by the renderer — a render-target texture even carries a size descriptor
+   * in `.image`, so the `image` test alone would count the environment as a
+   * download. `isRenderTargetTexture` is the honest filter: only bitmaps that
+   * arrived from a file can be photographs.
    */
   private countBitmapTextures(): number {
     let count = 0;
@@ -1602,6 +1665,7 @@ export class Stage {
         Object.values(material as unknown as Record<string, unknown>).forEach((value) => {
           if (!(value instanceof THREE.Texture) || seen.has(value.uuid)) return;
           seen.add(value.uuid);
+          if (value.isRenderTargetTexture) return;
           if (value.image) count += 1;
         });
       });
@@ -1712,6 +1776,8 @@ export class Stage {
     this.welcomeIsland = null;
     this.islandDisposables.forEach((item) => item.dispose());
     this.room.disposables.forEach((item) => item.dispose());
+    this.environment?.dispose();
+    this.environment = null;
     // Shared model geometry and materials, once, after every zone has released.
     disposeModels();
     Object.values(this.palette).forEach((material) => material.dispose());
