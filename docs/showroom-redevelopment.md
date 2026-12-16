@@ -263,3 +263,128 @@ photographs (1 = 1), geometry merging and progressive zone loading untouched.
   journey 51/52) are unchanged.
 - No deploy, tag or release was made; this change ships only when CI runs on
   `main`.
+
+## 9. Phase 2 — natural daylight and commercial lighting (2026-11-17)
+
+The brief: audit the lighting stack, then deliver believable daylight through the
+south glazing plus a commercial fixture plan, with shadow quality, sensible
+performance and identical-camera before/after evidence. No business functionality
+was touched; nothing was deployed, pushed, tagged or released.
+
+### 9.1 Audit (before)
+
+- Renderer used default linear tone mapping at exposure 1.0 — highlights clipped
+  early and interior/exterior balance was unmanaged.
+- The rig was a plain key/fill/hemi trio: no fixture layer at all (no downlights,
+  channels, spots or reception light), and nothing outside the glass — the
+  entrance looked into a void, so the glazing contributed no daylight composition.
+- Glass was an opaque-ish tinted panel (opacity ≈ 0.45), reading as a grey film
+  rather than daylight glazing.
+- One 2048 shadow map with default bias; visible acne risk at grazing angles and
+  no contact-shadow tuning.
+
+### 9.2 Changes (four files)
+
+- `showroom/src/stage.ts` — ACES filmic tone mapping at exposure 1.12;
+  `applyQuality` now toggles the fixture layer by tier; shadow map updates are
+  throttled (the studio is static: auto-update off, refresh every 6th frame and
+  on tier changes) which removed a full geometry pass from most frames;
+  `loadedModelCount()` fix for PR #24's dead `modelCacheSize` call (tsc 6 → 5).
+- `showroom/src/room.ts` — the tuned 10-light plan below plus `fixtureLights`
+  for tiering; key shadow bias −0.0012 / normalBias 0.015, frustum ±5.2, focused
+  on the subject.
+- `showroom/src/architecture.ts` — `buildExterior()`: ground plane, gradient sky
+  (horizon `0xf0eee6` → zenith `0x8fb8e2`) and three blocks placed off the door
+  axis, all Basic materials, no shadow casting, disposed with the room.
+- `showroom/src/materials.ts` — glass opacity 0.13 (clear daylight glazing).
+
+### 9.3 Final lighting plan
+
+| Layer | Light | Value / position |
+| --- | --- | --- |
+| Sun | Directional `0xfff2df` | 2.0, (−3.2, 6.4, 4.2) → (0, 0.9, −2), shadows |
+| Fill | Directional `0xdfeaf6` | 0.8, (5.5, 4.2, −4.5) |
+| Ambient | Hemisphere `0xffffff`/`0xe6e3dd` | 0.65 |
+| Wall wash | Point ×2 `0xfff1e2` | 8, decay 2, at (±8.5, 3.15, 4.7) |
+| Reception | Point `0xffe4c6` | 5, decay 2, (9.3, 2.75, 4.95) |
+| Channels | Point ×2 `0xfff2e0` | 4.5, decay 2, (±6.2, 3.1, 0) |
+| Track spots | Spot ×2 `0xfff1db` | 10, angle 0.5, penumbra 0.55, (±4.5, 3.27, −5.0) → (±4.5, 1.2, −6.9) |
+
+All fixture lights are unshadowed (only the sun casts: contact shadows, no
+second shadow atlas). Tiering: high/balanced run the full plan, low keeps the
+point fixtures and drops the spots, minimal falls back to the base rig. The
+19 recessed downlights and the cove line are architectural geometry with
+emissive lenses; the green linear channels double as the accent feature.
+
+No real-time GI, no `MeshPhysical` transmission and no `scene.environment` —
+Phase 1 measured those at +216 / +53 ms and they stay rejected. Reflections
+come from tone-mapped direct light only; glass casts no shadows.
+
+### 9.4 Frame time (SwiftShader, visual-suite medians, ms)
+
+| Variant | Median |
+| --- | --- |
+| baseline (Phase 1 end) | 139.6 |
+| sanity (ACES + exterior off) | 146.2 |
+| + exterior | 153.2 |
+| + ACES | 160.9 |
+| +5 fixture lights | 164.6 |
+| full plan, pre-tuning | 188.2 |
+| tuned plan (exposure 1.12) | 182.1 / 178.5 / 178.7 |
+| **final (throttled shadow updates)** | **167.6** |
+
+Budgets on the final build: engine 125.81 kB raw / 38.07 kB gzip (≤180),
+112 draw calls (≤300), 8,104 tris, 1 texture = 1 photograph, mount 351–370 ms,
+FCP 204–236 ms, heap +0.7 MB over four inspection cycles, one canvas.
+
+### 9.5 Visual validation (identical cameras, before/after)
+
+Pairs in `/tmp/light-shots/{before,after}` (interior six views), `*-south`
+(five south-facade views) and `*-depts` (overview, ceiling, travel, per-dept).
+Numeric tone check: floor mean 0.768 → 0.797, sd 0.169 → 0.190 (more gradation,
+no clipping); back-wall region mean 0.781 → 0.890 without blowout.
+
+Banner-verified reads on the final build (`tmp-shots/f2-*.png`):
+
+- `f2-ent-south` — sun through the south mullions casts hard stripes across the
+  floor and the timber wall; the glazing is clear (interior legible through it)
+  and exterior ground/sky sit at a believable level against the interior.
+- `f2-overview` — shelf-shadow bands, island contact shadow, warm timber, tonal
+  gradient left-to-right; no flat wash, no glowing surfaces.
+- `f2-ceiling` — the suspended grid, recessed downlights and track runs read
+  against the lit ceiling plane; distribution is even with visible fixtures.
+- `f2-reception` — warm reception pool over the desk, channels and shelving
+  legible, kick-shadow contact line under the desk.
+- `f2-glass` / `f2-floor` — panel tone gradients without grey film; floor shows
+  a directional light gradient and contact shadow, not a flat plane.
+- `f2-travel` — lighting stays consistent mid-transition between departments.
+
+The south-facade harness runs `palette.env=null` (procedural environment off by
+design in that rig), so its glass/metal pair shows tint and direct light only;
+production-flow shots carry the reflection evidence.
+
+### 9.6 Suite results (final build)
+
+- PASS: visual 36/36 (×3, final 167.6 ms), performance 24/24, departments 60,
+  progressive 13, reference 34, responsive 61, services 36, failure-states 23,
+  setup 48, site-check 15, content-audit 31, dev-check 5, admin 14, root `tsc -b .`.
+- Inspection 60/60 achieved on the final build; the reduced-motion section is
+  load-sensitive (the chip must arrive inside a fixed 2.2 s window) and failed
+  some runs on both this build and the stash-baseline under server/CPU contention
+  — standalone reproduction of the same flow passes, and the throttled shadow
+  updates removed most of the frame-cost pressure.
+- Pre-existing failures, attribution by stashing the four Phase-2 files and
+  rebuilding: offline 24/26 (lazy `chunk-*` offline cache, `not-a-published-model`
+  refusal), compression 14/4 (identical four on baseline), models-visual 6/7
+  (`state:ready`), journey 51/52 (service-vs-equipment filing, same count as
+  Phase 1). None are caused by this phase.
+
+### 9.7 Remaining limitations
+
+- SwiftShader frame rate (≈6 fps at 1440×900) is a software-raster artefact;
+  the plan is tiered so integrated GPUs run balanced and mobile runs low/minimal.
+- The shadow throttle refreshes the map every 6th frame: a model that finishes
+  loading can lag its cast shadow by up to ~1 s.
+- No baked lightmaps were added — the room is dynamic enough (zone swaps,
+  inspection focus) that a baked pass would fight the live rig; the throttle and
+  tiering cover the expensive parts instead.

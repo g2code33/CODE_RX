@@ -179,7 +179,7 @@ export const createArchMaterials = (
     // documented in docs/showroom-materials.md.
     glass: standard({
       color: 0xdfeaec, roughness: 0.05, metalness: 0,
-      transparent: true, opacity: 0.16, depthWrite: false,
+      transparent: true, opacity: 0.13, depthWrite: false,
       ...reflective,
     }),
   };

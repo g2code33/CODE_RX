@@ -626,6 +626,68 @@ const buildReception = (shell: Shell, m: ArchMaterials): void => {
  * Returns the group and everything it owns; the room adds it to the scene and
  * the stage disposes `disposables` at teardown.
  */
+/**
+ * What stands beyond the storefront: ground, sky and distant massing.
+ *
+ * Through-glass views previously looked out onto the clear colour — a flat
+ * wall of nothing that made the glazing read as a painted panel. Daylight has
+ * to have somewhere to come *from*: a sidewalk under the threshold, a hazy
+ * horizon and a few quiet blocks against a graded sky. Everything here is
+ * unlit (`MeshBasicMaterial`, vertex colours, no textures) — the exterior is
+ * already in full sun, it does not need the room's lights, it must not cast
+ * into the room's shadow map, and it adds no bitmap to the photograph budget.
+ */
+const buildExterior = (group: THREE.Group, disposables: Array<{ dispose(): void }>): void => {
+  const add = (mesh: THREE.Mesh, ...mats: THREE.Material[]): void => {
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    group.add(mesh);
+    disposables.push(mesh.geometry);
+    mats.forEach((mat) => disposables.push(mat));
+  };
+
+  // Sidewalk: continues the floor plane out under the threshold.
+  const groundMat = new THREE.MeshBasicMaterial({ color: 0xcac5bb });
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(64, 26), groundMat);
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.set(0, -0.004, ROOM.entranceZ + 13);
+  add(ground, groundMat);
+
+  // Sky: a two-row gradient from hazy horizon to clear daylight blue.
+  const skyGeo = new THREE.PlaneGeometry(90, 44, 1, 1);
+  const positions = skyGeo.attributes.position;
+  const colors = new Float32Array(positions.count * 3);
+  const horizon = new THREE.Color(0xf0eee6);
+  const zenith = new THREE.Color(0x8fb8e2);
+  const mixed = new THREE.Color();
+  for (let i = 0; i < positions.count; i += 1) {
+    const t = Math.min(1, Math.max(0, (positions.getY(i) + 22) / 44));
+    mixed.copy(horizon).lerp(zenith, Math.pow(t, 0.8));
+    colors[i * 3] = mixed.r;
+    colors[i * 3 + 1] = mixed.g;
+    colors[i * 3 + 2] = mixed.b;
+  }
+  skyGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  const skyMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+  const sky = new THREE.Mesh(skyGeo, skyMat);
+  sky.rotation.y = Math.PI;
+  sky.position.set(0, 12, ROOM.entranceZ + 24);
+  add(sky, skyMat);
+
+  // Distant massing — three quiet blocks so the horizon has a street edge.
+  const blocks: Array<[number, number, number, number, number, number]> = [
+    [-9, 17.5, 7, 6, 5, 0xb9b6ae],
+    [-3.5, 21, 8, 7, 6, 0xa6abb1],
+    [11.5, 16.5, 6, 4.5, 5, 0xc7c2b8],
+  ];
+  for (const [x, z, w, h, d, color] of blocks) {
+    const mat = new THREE.MeshBasicMaterial({ color });
+    const block = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    block.position.set(x, h / 2, z);
+    add(block, mat);
+  }
+};
+
 export const buildArchitecture = (env: THREE.Texture | null = null): ArchitectureBuild => {
   const group = new THREE.Group();
   const disposables: Array<{ dispose(): void }> = [];
@@ -641,5 +703,6 @@ export const buildArchitecture = (env: THREE.Texture | null = null): Architectur
   buildReception(shell, m);
 
   shell.finish(group, disposables);
+  buildExterior(group, disposables);
   return { group, disposables };
 };
