@@ -511,3 +511,191 @@ into `/tmp/detail/{before,after}`, banner-annotated contact sheets in
   this phase added none.
 - No navigation, quotation or catalogue code was touched; no deploy, push,
   tag or release.
+
+
+## 11. Phase 4 — architectural realism validation, visual collection and performance (2026-11-17)
+
+Phase 4 is a validation phase: it reviews the property every architect would
+walk, photographs it, profiles it, and runs the whole battery. It changed no
+showroom code — the tree at the start of the phase (after merging `origin/main`
+at `dfab7f0`, which carried only homepage/sampling evidence and scripts) is the
+tree that ships this report. Department navigation and the quotation system
+were not touched, and nothing was deployed, pushed, tagged or released.
+
+### 11.1 Environment review — every department, every angle
+
+Fourteen banner-verified captures cover the brief's walk-through: main entrance
+(interior and exterior), reception, the main overview, software, POS, computers,
+printers, networking, packages, services, a ceiling detail, ceiling cove and
+grille close-ups, and an architectural material close-up. Captures are in
+`/tmp/final/` (PNG, 1440x900, app camera for department views with the suite's
+own pose-poll framing waits; fixed south-harness poses for the exterior and
+ceiling close-ups), presented as three sheets —
+`tmp-shots/p4r3-A-1797435575.webp`, `p4r3-B-1797435575.webp`,
+`p4r3-C-1797436045.webp` — every tile carrying its `FINAL <name> <time>`
+banner.
+
+What the review found, consistently in every department:
+
+- **One floor language.** Porcelain tile grid with grout, perimeter skirting
+  and reveal, walk-off mat at the entrance, the brass trim strips from Phase 3
+  — identical everywhere the floor is visible.
+- **One ceiling language.** The 600 mm grid, the two structural beams, the
+  recessed dark channels with their luminous lines, the 19 downlights, the
+  square diffusers, the return grilles and the access panels read the same from
+  the reception corner to the services wall.
+- **One wall language.** White board finish, the back-wall display bays with
+  pilasters, the green accent line, the timber slat feature panels, the switch
+  and socket positions — no department invents its own wall.
+- **Coordinated lighting.** The warm key/fill plan from Phase 2 holds in all
+  fourteen views: daylight enters from the glazed entrance, the fixtures pool
+  warm light under the channels, and no view shows a lighting discontinuity
+  between departments.
+- **Spatial transitions.** Columns, beams and the ceiling grid line up across
+  department boundaries; walking from computers to printers changes the
+  merchandise, not the building.
+- **Human scale.** Doors, handles, hinges, closers, counter heights, shelf
+  spacings and the reception screen all sit at believable dimensions against the
+  3.6 m slab.
+
+No inconsistency between departments warranted a code change; the review's
+outcome is the collection above, not a patch list.
+
+### 11.2 Photorealistic presentation — what the screenshots support
+
+- **Materials.** Phase 1's photograph-backed prints, satin floor, timber slats
+  (with real cast shadow stripes in the material close-up), brushed trim and
+  consistent board finishes; one photograph texture, no synthetic bitmap floors.
+- **Lighting balance and exposure.** ACES tone mapping at exposure 1.12
+  (documented in `showroom/src/materials.ts`), warm interior plan, daylight
+  from the entrance — no clipped highlights or crushed blacks appear in the
+  fourteen captures.
+- **Architectural depth.** Shadow-gap reveals, pilasters, reveals at columns
+  and beams, the ceiling cove and grille close-ups all hold at close range.
+- **Glass.** The entrance glazing shows the interior through it with a
+  believable tint; glass casts no shadows (by rule) and the reception screen
+  reads as glass rather than a hole.
+- **Shadow quality.** One2048² directional cascade with tuned bias/normalBias,
+  soft PCF, throttled to every sixth frame; the material close-up shows the
+  slat shadows landing cleanly.
+- **Camera composition.** Department cameras keep their subject in frame with
+  the suite's own framing probe (e.g. computers: product fully inside, fill
+  0.39, margin 0.84); the collection uses the canonical poses.
+- **No excess post-processing.** No bloom, no vignette, no colour-grading LUT,
+  no game-like or sci-fi effects — the presentation is tone mapping, exposure
+  and light only.
+
+**Claim:** the screenshots support *believable, coherently lit architectural
+presentation*. They do not support a claim of photographic photorealism: this
+sandbox rasterises in SwiftShader (software), which flattens specular response
+and softens detail relative to a real GPU, and the honest ceiling of the
+current geometry is stated in the limitations below.
+
+### 11.3 Performance profile (Phase-4 measurements)
+
+| Metric | Measured | Budget / note |
+| --- | --- | --- |
+| Draw calls | **64** per frame (performance suite) | ≤ 300 |
+| Triangles | **7,044** | reference scene ~131 k; this persist's catalogue shows fewer display models (see L2) |
+| Texture memory | **1 texture, 541 KB** (= the one photograph) | rule: photographs only |
+| JS heap | **10.0 → 7.2 MB** over 4 inspection cycles (no leak); ~16 MB after a full session | stable |
+| Frame time (visual suite) | median **196.3 ms**, p95 356.8 ms, fps 5.1 (worst 2.8) | SwiftShader software raster — not a GPU figure; Phase-3's cross-session baseline re-measure (197.5 ms) shows session drift of this size |
+| Initial load | first `ready` **~1.53 s**; stable after the service-worker takeover **~5.5–6.4 s** | cold headless profile |
+| Department switch | camera arrival + zone build **1.2–3.6 s** | software raster; pose-poll measured |
+| Quality tier | `balanced @1.00x`, adaptive ladder intact | low/minimal drop lights as designed |
+| Engine bundle | **128,035 B / 38,663 gzip** | ≤ 180 kB |
+
+Adaptive quality, the shadow throttle and the light tiering from Phases 2–3 are
+unchanged; no architectural detail was removed for any benchmark.
+
+### 11.4 Final test battery (same tree, after the merge)
+
+| Suite | Result |
+| --- | --- |
+| journey | green — exit 0, no failing checks (final phase 33/33) |
+| offline (`model-offline-tests`) | **25/1** — pre-existing `not-a-published-model` |
+| compression (`model-compression-check`) | **14/4** — pre-existing model-placement set |
+| performance | **24/24** (measures in 11.3) |
+| models-visual | **6/1** — pre-existing `state:ready` |
+| admin (`ADMIN_PASSWORD=r96-check-pass`, `CODE_RX_PREVIEW=:9014`) | **14/14** |
+| reference (`SHOWROOM_BASE=:9014`) | **34/34** |
+| departments | **60/60** |
+| progressive | **13/13** |
+| setup | **48/48** |
+| responsive | **61/61** |
+| services | **36/36** |
+| failure-states | **23/23** |
+| site-check | **15/15** (first run 13/2 — leaving-showroom timing flake; green on rerun) |
+| visual | **36/36** (first frame 3629 ms; timing in 11.3) |
+| content-audit | **31/31** |
+| dev-check | **5/5** |
+| inspection (`SHOWROOM_BASE` + `CODE_RX_PREVIEW`) | **57/60** — see limitation L3 |
+| root `tsc -b .` | 0 errors; `tsc -b showroom` = the same five pre-existing errors |
+
+### 11.5 Acceptance against the brief
+
+- **Believable construction / coherent property** — supported by 11.1 and the
+  collection: one floor, one ceiling, one wall language, coordinated lighting,
+  aligned transitions.
+- **Convincing materials, natural/artificial lighting, human scale** —
+  supported by the banner-verified captures in 11.2 (with the SwiftShader
+  caveat stated).
+- **All existing functionality preserved** — 11.4: navigation, quotations,
+  inspection, catalogue, offline and admin flows all green except the
+  pre-existing families and L3.
+- **Usable on ordinary computers** —64 draw calls, one 541 KB texture, no GI,
+  no transmission materials, no `scene.environment`, throttled shadows, adaptive
+  quality; the engine stays at 38.6 kB gzip.
+- **Screenshots and test results provided** — `/tmp/final/` (14 PNGs),
+  `tmp-shots/p4r3-{A,B,C}-*.webp`, this section's tables.
+- **No photorealism over-claim** — see the explicit claim boundary in 11.2.
+
+### 11.6 Limitations (complete list for this phase)
+
+- **L1 — Software raster.** All frame/fps figures come from SwiftShader in
+  this sandbox (no GPU). Real-GPU performance will be materially better; the
+  numbers here are a conservative ceiling, not a device benchmark.
+- **L2 — Catalogue display state of this environment.** The persisted local
+  catalogue holds 45 product records across the seven categories, but the
+  gallery endpoint returns 1 displayable item and the models endpoint 0 — the
+  shelves of software/POS/printers/networking/packages/services therefore read
+  sparse in the collection. Chips, records, inspection, quotation and all
+  catalogue suites are green (the suites assert this state softly), the
+  placement code was not touched by Phases 1–4, and the live PR24 catalogue
+  carries the display models; this is an environment state, not a regression.
+- **L3 — Inspection 57/60.** The run aborts in the reduced-motion section at
+  the suite's fixed 2.2 s chip window (line 528): on a second page opened
+  while the first page's renderer keeps running, the chip arrives late. The
+  identical flow passes in isolation on the same build (dept bar → chip →
+  panel opens), the pre-merge tree (`be2f5ea`) fails the same way, and the
+  identical showroom code recorded 60/60 in Phase 3 — the cause is session
+  machine drift (the same drift that moved the frame baseline from ~167 ms to
+  197 ms), not a product defect. Retried five times.
+- **L4 — Pre-existing suite failures, unchanged:** offline 1
+  (`not-a-published-model`), compression 4 (model placement), models-visual 1
+  (`state:ready`), showroom `tsc` 5 (prints.ts ×4, stage.ts PhotoPrintParts).
+- **L5 — Cross-session timing invalid.** Frame comparisons between sessions
+  are meaningless on this host (Phase-3 baseline re-measure proved ~18 %
+  drift); only in-suite budgets (≤ 300 calls, ≤ 180 kB) are enforceable here.
+- **L6 — Deliberate engine limits (by rule, not defects):** no real-time GI,
+  no `MeshPhysical` transmission, no `scene.environment`, single shadow
+  cascade, no volumetrics, no screen-space reflections, glass without
+  refraction — all retained to keep ordinary computers comfortable.
+- **L7 — Exterior simplicity.** The storefront is honest but plain: a white
+  facade band, the glazed entrance and the mat. No streetscape, signage
+  programme or neighbouring context was modelled — out of the brief's scope.
+- **L8 — Hold in force.** Nothing was pushed, deployed, tagged or released;
+  this phase exists only as local commits on `arena/fb22fdab-code-rx`.
+
+### 11.7 Operational notes (reproducing the battery)
+
+- Suites needing the preview: set `SHOWROOM_BASE=http://127.0.0.1:9014`
+  (performance, reference, inspection) and `CODE_RX_PREVIEW` for admin and
+  inspection; admin also needs `ADMIN_PASSWORD=r96-check-pass` (the suite's
+  default password is `DevPreviewPassword1`, which this environment's API
+  correctly rejects).
+- `NODE_PATH=/tmp/pptr/node_modules` for the showroom suites (inspection
+  included); `LD_LIBRARY_PATH=/tmp/crlibs/lib`; run scripts from the repo root.
+- Capture harness: `/tmp/final-shots.mjs` (app-camera Part A with pose-poll +
+  `framing()` product waits after `settleShowroom`, south-harness Part B via
+  `window.__done`), `/tmp/one-shot.mjs` for single harness poses.
