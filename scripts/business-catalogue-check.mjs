@@ -336,17 +336,25 @@ for (const route of ['', '/solutions', '/businesses', '/services', '/about', '/c
 }
 
 // ===========================================================================
-// 7. No catalogue media is preloaded on the homepage.
+// 7. The homepage uses only published media and defers non-hero imagery.
 // ===========================================================================
 {
   const page = await boot('/business');
   const doc = page.window.document;
-  // The homepage must not fetch product imagery: there is none, and the rule is
-  // that a homepage never preloads a catalogue.
-  const images = doc.querySelectorAll('main img');
-  check('the homepage preloads no product images', images.length === 0, `${images.length} images`);
+  const heroImages = doc.querySelectorAll('.biz-home-stage img');
+  const otherImages = doc.querySelectorAll('.biz-home-product-art img');
+  check('the hero uses at most one current catalogue photograph', heroImages.length <= 1, `${heroImages.length} hero images`);
+  check('the hero photograph comes from the public PHANTOM endpoint',
+    Array.from(heroImages).every((img) =>
+      new URL(img.getAttribute('src') || '', BASE).pathname.startsWith('/api/business/products/photos/')));
+  check('the visible hero photograph is loaded eagerly',
+    Array.from(heroImages).every((img) => img.getAttribute('loading') === 'eager'));
+  check('other product photographs are lazy-loaded',
+    Array.from(otherImages).every((img) => img.getAttribute('loading') === 'lazy'));
   const preloads = doc.querySelectorAll('link[rel="preload"][as="image"]');
-  check('the homepage declares no image preloads', preloads.length === 0, `${preloads.length}`);
+  check('the homepage adds no speculative image preloads', preloads.length === 0, `${preloads.length} images`);
+  check('the homepage does not initialize a 3D viewer',
+    !doc.querySelector('.biz-home-stage canvas, .biz-home-product-grid canvas, model-viewer'));
 }
 
 clearTimeout(watchdog);

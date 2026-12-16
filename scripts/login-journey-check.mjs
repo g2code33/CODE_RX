@@ -398,23 +398,24 @@ for (const dom of opened) {
       Boolean(form?.querySelector('input[type="password"]')), (form?.textContent || '').slice(0, 100));
   }
 
-  // The reserved presentation plate must not be a stock photograph: the phase
-  // forbids filling the hero with unrelated imagery, and the booklet's own image
-  // notes record that its photographs are not permission-cleared.
+  // The cinematic stage uses only media returned by the public PHANTOM feed.
   {
     const page = await boot('/business');
     await page.waitFor(/Start smart and simple/i, 25_000);
-    const heroImages = [...page.window.document.querySelectorAll('main img')];
-    check('/business: the hero has no stock photograph standing in for the ecosystem',
-      heroImages.length === 0, `${heroImages.length} images in main`);
-    // Phase 3 replaced the reserved plate with the working ecosystem. The
-    // composition layer is still decorative to a screen reader — the twelve
-    // objects are exposed through the real <ul> beside it.
-    check('/business: the ecosystem is present and its composition is decorative',
-      Boolean(page.window.document.querySelector('.biz-ecosystem'))
-        && page.window.document.querySelector('.biz-ecosystem-stage')?.getAttribute('aria-hidden') === 'true');
-    // 364px-class layout is checked in the real-browser sweep; here the contract
-    // is that no price is asserted anywhere on a page whose source is a draft.
+    const doc = page.window.document;
+    await page.waitForCondition(() => Boolean(doc.querySelector('.biz-home-stage-product, .biz-home-stage-empty')), 25_000);
+    const heroPhoto = doc.querySelector('.biz-home-stage img');
+    check('/business: hero imagery is a published catalogue photo or an explicit no-photo state',
+      heroPhoto
+        ? new URL(heroPhoto.getAttribute('src') || '', BASE).pathname.startsWith('/api/business/products/photos/')
+        : Boolean(doc.querySelector('.biz-home-stage-no-photo, .biz-home-stage-empty')));
+    check('/business: product and service flow is present',
+      Boolean(doc.querySelector('.biz-home-flow'))
+        && /published catalogue/i.test(doc.querySelector('.biz-home-flow')?.textContent || '')
+        && /setup and support/i.test(doc.querySelector('.biz-home-flow')?.textContent || ''));
+    check('/business: a product enquiry route remains visible',
+      Array.from(doc.querySelectorAll('.biz a')).some((a) => /request a quotation/i.test(a.textContent || '')
+        && /\/business\/quotations#request$/.test(a.getAttribute('href') || '')));
     const body = page.body();
     check('/business: no cedi figure is printed', !/GH\u20B5\s*\d/i.test(body), (body.match(/GH\u20B5[^<]{0,20}/) || [''])[0]);
   }
@@ -436,9 +437,10 @@ for (const dom of opened) {
       Boolean(bizRoot) && !/rgb\(6, 37, 28\)|rgb\(4, 27, 20\)/.test(
         (win.getComputedStyle(bizRoot).backgroundColor || '')), 
       bizRoot ? win.getComputedStyle(bizRoot).backgroundColor : '');
-    // The single dark plate is allowed and expected — it is the ecosystem stage.
-    const stage = win.document.querySelector('.biz-plate');
-    check('/business: one dark stage survives for the ecosystem', Boolean(stage));
+    // One contained dark visual stage is allowed inside the otherwise light page.
+    const stage = win.document.querySelector('.biz-home-stage');
+    check('/business: one contained cinematic stage survives inside the light design',
+      Boolean(stage) && win.document.querySelectorAll('.biz-home-stage').length === 1);
     // And nothing anywhere may carry the old print palette as a class name.
     const html = win.document.querySelector('.biz').outerHTML;
     check('/business: no forest/gold/cream band classes remain',
@@ -486,7 +488,7 @@ for (const dom of opened) {
   }
 
   // A structural outline of the landing page. This is not decoration: it is
-  // the checkable form of "the page has the six bands, in order, with one h1",
+  // the checkable form of "the page has six alternating light bands, in order, with one h1",
   // and it is what a reader of this file can inspect instead of a screenshot.
   {
     const page = await boot('/business');
@@ -494,14 +496,11 @@ for (const dom of opened) {
     const doc = page.window.document;
     const bands = [...doc.querySelectorAll('.biz section')]
       .map((section) => [...section.classList].find((c) => c.startsWith('biz-section--')) || '');
-    // Phase 3 grew the page from six bands to seven: Featured products now sits
-    // between Solutions and the Setup Studio.
-    check('/business: the landing page is seven bands', bands.length === 7, bands.join(' '));
-    // The division now uses the Society website's own light language, which has
-    // exactly two band grounds (white and one shade deeper) plus the single
-    // dark stage. So the property that matters is not "many colours" but that
-    // **adjacent bands never share a ground** — otherwise two sections read as
-    // one, which is precisely what the bands exist to prevent.
+    // Milestone 4 streamlines the landing page to six distinct editorial bands.
+    check('/business: the landing page has six bands', bands.length === 6, bands.join(' '));
+    // The division uses the Society website's own white/light language. Adjacent
+    // bands alternate, with the dark cinematic stage contained inside the hero
+    // rather than turning the whole page into a dark theme.
     const sameNeighbour = bands.filter((band, i) => i > 0 && band === bands[i - 1]);
     check('/business: adjacent bands never share a ground',
       sameNeighbour.length === 0, bands.join(' '));
@@ -510,11 +509,10 @@ for (const dom of opened) {
     check('/business: exactly one h1 on the page',
       doc.querySelectorAll('.biz h1').length === 1,
       String(doc.querySelectorAll('.biz h1').length));
-    // The slogan is still on the page, but as the eyebrow above the headline.
-    // Phase 3 gave the h1 the job of saying what the division actually is.
+    // The slogan remains in the eyebrow; the concise h1 carries the technology scope.
     check('/business: the booklet slogan is kept, and the h1 states the scope',
       /start smart and simple/i.test(doc.querySelector('.biz-eyebrow')?.textContent || '')
-        && /every piece of technology/i.test(doc.querySelector('.biz h1')?.textContent || ''),
+        && /technology/i.test(doc.querySelector('.biz h1')?.textContent || ''),
       doc.querySelector('.biz h1')?.textContent || 'no h1');
 
     // Heading order: no level may be skipped going down the page.
@@ -528,7 +526,7 @@ for (const dom of opened) {
     const hrefs = [...doc.querySelectorAll('.biz a[href^="/business"]')]
       // Anchors are part of the design: "Pharmacy -> POS devices" links to
       // /business/solutions#pos. The page is what has to exist; the fragment is
-      // checked against the rendered page by the Phase 3 suite.
+      // checked against the rendered page by the Milestone 4 homepage suite.
       .map((a) => a.getAttribute('href').split('?')[0].split('#')[0].replace(/\/$/, '') || '/business');
     /*
      * Pages this division really has. `/business/showroom` was missing, and the
