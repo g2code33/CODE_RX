@@ -60,6 +60,8 @@ export interface PanelState {
    * the time a product is inspected the answer is already known.
    */
   model?: { url: string; byteSize: number } | null;
+  modelStatus?: 'loading' | 'ready' | 'failed' | 'no-model' | 'unavailable';
+  modelLoadError?: string | null;
   /** `unknown` until the worker has answered; never guessed from `navigator.onLine`. */
   modelSaved?: 'unknown' | 'saved' | 'not-saved';
   /** A save is in flight, so the button is busy rather than clickable twice. */
@@ -288,6 +290,25 @@ export class InspectionPanel {
     return this.quantity;
   }
 
+  private appendModelStatus(state: PanelState): void {
+    const status = state.modelStatus;
+    if (!status) return;
+    const copy = status === 'loading'
+      ? 'Loading the published 3D model… The product photo remains available.'
+      : status === 'ready'
+        ? '3D model ready. Rotate and inspect the product in the showroom.'
+        : status === 'failed'
+          ? 'The published 3D model could not be loaded. The product photo remains available; select it again to retry.'
+          : status === 'no-model'
+            ? 'No 3D model is published for this product. The product photo remains available.'
+            : state.modelLoadError || '3D model availability could not be checked. The product photo remains available.';
+    const note = el('p', `inspection-model-status is-${status}`, copy);
+    note.dataset.state = status;
+    note.setAttribute('role', 'status');
+    note.setAttribute('aria-live', 'polite');
+    this.body.append(note);
+  }
+
   render(state: PanelState): void {
     this.root.hidden = false;
     this.root.removeAttribute('aria-hidden');
@@ -313,6 +334,7 @@ export class InspectionPanel {
       this.root.querySelector<HTMLElement>('#inspection-category')!.textContent = '';
       this.root.querySelector<HTMLElement>('#inspection-title')!.textContent = 'Loading product';
       this.body.append(el('p', 'inspection-note', 'Reading the catalogue…'));
+      this.appendModelStatus(state);
       return;
     }
 
@@ -326,6 +348,7 @@ export class InspectionPanel {
           ? 'The catalogue could not be reached, so this product cannot be described. Pricing and details are confirmed by the team.'
           : 'This product is not in the public catalogue, so its details cannot be shown.',
       ));
+      this.appendModelStatus(state);
       return;
     }
 
@@ -351,6 +374,7 @@ export class InspectionPanel {
     /* ------------------------------------------------------------- summary */
 
     if (product.summary) this.body.append(el('p', 'inspection-summary', product.summary));
+    this.appendModelStatus(state);
 
     /*
      * The record's own longer description.

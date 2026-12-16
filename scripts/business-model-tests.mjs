@@ -354,9 +354,16 @@ if (!(await reachable())) {
           /\?v=[0-9a-f]{12}$/.test(publishJson?.data?.publicUrl || ''), publishJson?.data?.publicUrl);
 
         const listingAfter = await fetch(`${BASE}/api/business/products/models?for=showroom`).then((r) => r.json());
+        const listedModel = (listingAfter.data || []).find((entry) => entry.publicId === PRODUCT);
         check('the published model appears in the public listing',
-          (listingAfter.data || []).some((entry) => entry.publicId === PRODUCT),
-          JSON.stringify((listingAfter.data || []).map((entry) => entry.publicId)));
+          Boolean(listedModel), JSON.stringify((listingAfter.data || []).map((entry) => entry.publicId)));
+        check('the listing exposes version identity and useful model metadata',
+          listedModel?.modelId === modelId
+            && /^[a-f0-9]{64}$/i.test(listedModel?.checksum || '')
+            && /\?v=[a-f0-9]{12}$/i.test(listedModel?.url || '')
+            && Number(listedModel?.byteSize) > 0
+            && typeof listedModel?.updatedAt === 'string',
+          JSON.stringify(listedModel));
 
         const failedReplacement = await upload(Buffer.from('%PDF-1.7\nnot a GLB'), 'replacement.glb');
         const stillPublished = firstPublishedUrl ? await fetch(`${BASE}${firstPublishedUrl}`) : null;

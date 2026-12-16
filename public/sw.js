@@ -50,6 +50,16 @@ const ENGINE_CACHE = 'code-rx-showroom-engine';
 // from a staff-only URL this worker never caches.
 const MODEL_CACHE = 'code-rx-showroom-models';
 const MODEL_PATH = /^\/api\/business\/products\/models\/[\w.-]+\.glb$/;
+const publishedModelCacheKey = (value) => {
+  try {
+    const url = new URL(value, self.location.origin);
+    if (url.origin !== self.location.origin || !MODEL_PATH.test(url.pathname)) return null;
+    if (!/^[a-f0-9]{12}$/i.test(url.searchParams.get('v') || '')) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+};
 const ENGINE_URL = '/showroom/showroom.js';
 // The Draco decoder files the GLTFLoader uses to read compressed models
 // (showroom/src/decoders.ts), copied from three's own `libs/draco/gltf`. They are
@@ -68,6 +78,9 @@ const ENGINE_ASSETS = [
   ...DRACO_ASSETS,
 ];
 const ENGINE_PATHS = new Set(ENGINE_ASSETS);
+// Rollup's hashed chunks include the lazily-loaded GLTF parser. Cache them on first
+// use so a model that was opened and saved online can still be decoded offline.
+const SHOWROOM_CHUNK_PATH = /^\/showroom\/chunk-[\w-]+\.js$/;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -135,14 +148,14 @@ self.addEventListener('message', (event) => {
     event.waitUntil((async () => {
       const reply = { type: 'model-save-result', url: data.url, ok: false, reason: 'unknown' };
       try {
-        const path = new URL(data.url, self.location.origin).pathname;
-        // Only the public published-model route is cacheable. A draft preview URL
-        // is staff-only and must never enter a shared cache.
-        if (!MODEL_PATH.test(path)) {
+        const key = publishedModelCacheKey(data.url);
+        // Only a same-origin, checksum-versioned published-model URL is cacheable.
+        // Draft preview routes and unversioned URLs must never enter this cache.
+        if (!key) {
           reply.reason = 'not-a-published-model';
         } else {
           const cache = await caches.open(MODEL_CACHE);
-          const response = await fetch(data.url, { cache: 'no-store' });
+          const response = await fetch(key, { cache: 'no-store' });
           if (!response || response.status !== 200) {
             reply.reason = response ? `status-${response.status}` : 'no-response';
           } else {
@@ -154,7 +167,18 @@ self.addEventListener('message', (event) => {
             if (declared && blob.size !== declared) {
               reply.reason = 'truncated';
             } else {
-              await cache.put(path, new Response(blob, {
+              // Keep only the latest saved version for this product. The query
+              // string is the server's checksum identity, so v2 can never be
+              // mistaken for an older saved v1 at the same pathname.
+              const modelPath = new URL(key).pathname;
+              const keys = await cache.keys();
+              await Promise.all(keys
+                .filter((request) => {
+                  const cached = new URL(request.url);
+                  return cached.pathname === modelPath && cached.href !== key;
+                })
+                .map((request) => cache.delete(request)));
+              await cache.put(key, new Response(blob, {
                 headers: { 'Content-Type': 'model/gltf-binary', 'Content-Length': String(blob.size) },
               }));
               reply.ok = true;
@@ -174,11 +198,13 @@ self.addEventListener('message', (event) => {
   }
   if (data.type === 'model-status' && typeof data.url === 'string') {
     event.waitUntil((async () => {
-      const path = new URL(data.url, self.location.origin).pathname;
+      const key = publishedModelCacheKey(data.url);
       let cached = false;
       try {
-        const cache = await caches.open(MODEL_CACHE);
-        cached = Boolean(await cache.match(path));
+        if (key) {
+          const cache = await caches.open(MODEL_CACHE);
+          cached = Boolean(await cache.match(key));
+        }
       } catch { cached = false; }
       replyTo(event, { type: 'model-status-result', url: data.url, cached });
     })());
@@ -186,9 +212,9 @@ self.addEventListener('message', (event) => {
   }
   if (data.type === 'model-remove' && typeof data.url === 'string') {
     event.waitUntil((async () => {
-      const path = new URL(data.url, self.location.origin).pathname;
+      const key = publishedModelCacheKey(data.url);
       const cache = await caches.open(MODEL_CACHE);
-      const removed = await cache.delete(path).catch(() => false);
+      const removed = key ? await cache.delete(key).catch(() => false) : false;
       replyTo(event, { type: 'model-remove-result', url: data.url, removed });
     })());
     return;
@@ -370,8 +396,13 @@ self.addEventListener('fetch', (event) => {
   if (MODEL_PATH.test(url.pathname)) {
     event.respondWith((async () => {
       const cache = await caches.open(MODEL_CACHE).catch(() => null);
-      const cached = cache ? await cache.match(url.pathname).catch(() => null) : null;
+      // Checksum query is part of identity. Never return a saved v1 model for a
+      // replacement v2 URL, even though both share the same product pathname.
+      const cached = cache ? await cache.match(request).catch(() => null) : null;
       if (cached) return cached;
+      // Drop legacy unversioned entries written by the previous worker. They are
+      // not safe to associate with a particular PHANTOM publication.
+      if (cache) await cache.delete(url.pathname).catch(() => false);
       return fetch(request);
     })());
     return;
@@ -382,7 +413,7 @@ self.addEventListener('fetch', (event) => {
   // The showroom engine: cache-first, revalidated in the background. This is the
   // one asset whose failure the visitor experiences as a broken page, so it is
   // answered from the cache even when the network refuses.
-  if (ENGINE_PATHS.has(url.pathname)) {
+  if (ENGINE_PATHS.has(url.pathname) || SHOWROOM_CHUNK_PATH.test(url.pathname)) {
     // Opening the showroom is the moment to have its catalogue in hand, rather
     // than the moment it is already needed and possibly already offline.
     if (url.pathname === ENGINE_URL) event.waitUntil(showroomPageOpened().then((open) => (open

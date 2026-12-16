@@ -1,33 +1,21 @@
 /**
- * Which real catalogue record is displayed where, and as what.
+ * Where published catalogue products appear in the room.
  *
- * Every `publicId` below is a seeded record from
- * `functions/lib/business/seed.ts` — verified against a live
- * `GET /api/business/products`, which returned 44 records across the seven
- * categories. Nothing here invents a product.
+ * This file owns presentation layout only: department, display position and the
+ * few honest representation labels needed for services/software. Product names,
+ * photographs and 3D model identity come from the public PHANTOM endpoints. There
+ * are no per-product GLB assignments here; replacing a published model changes its
+ * checksum URL in the server listing, not this source file.
  *
- * The mapping is deliberately explicit rather than derived from the category.
- * A category tells you *what* a product is about; it does not tell you whether it
- * belongs on a counter, a shelf or a panel, and getting that wrong is what makes
- * a showroom look like a spreadsheet with perspective. So each entry names its
- * model, its fixture and its slot.
- *
- * Honest fallbacks
- * ----------------
- * Where a record has no distinct physical form — a software edition, a support
- * agreement, a consumable sold as a pack — the entry says so and the room shows
- * a *representational* object (a licence box, an information station, a ream of
- * paper). Those are labelled in `representational: true` so the UI can say as
- * much, and no entry pretends a support contract is a machine.
+ * Authored positions keep the established showroom composition for existing
+ * catalogue records. Newly photographed PHANTOM products receive a free display
+ * position from their category's department, without inventing a model.
  */
 import type { DepartmentId } from './layout';
-import type { ModelName } from './models';
 
 export interface Placement {
   /** Real catalogue record. */
   publicId: string;
-  /** Which model builder stands for it. */
-  model: ModelName;
   /** Where it sits, relative to the zone's own centre. Metres. */
   offset: [number, number, number];
   /** Facing, radians. */
@@ -40,16 +28,6 @@ export interface Placement {
   representational?: boolean;
   /** Inspection framing overrides, where the default is wrong for the shape. */
   inspect?: { distance: number; pitchDeg?: number };
-  /**
-   * Display scale for the model.
-   *
-   * Only used where a 1:1 object is illegible from the zone's viewing distance —
-   * a 22 cm router mounted on a 4.6 m panel seen from 4 m away. This is a
-   * *display* enlargement on a display board, not a false dimension claim: the
-   * inspection view exists to show the real proportions, and no specification is
-   * shown in 3D.
-   */
-  scale?: number;
 }
 
 export interface ZoneContent {
@@ -58,24 +36,21 @@ export interface ZoneContent {
 }
 
 /**
- * All seven zones.
- *
- * Product counts per zone come from the catalogue itself: software 5, POS 6,
- * computers 8, printers 4, networking 12, packages 3, services 6. That is 44, and
- * every one is placed — a department that showed four of its eight products
- * would be a lie about what the business sells.
+ * Authored positions for the seven showroom zones. Product visibility is driven
+ * by the published catalogue and photo gallery below; these positions do not
+ * define or imply a 3D model.
  */
 export const ZONES: ZoneContent[] = [
   {
     department: 'software',
-    // Software has no physical form, so it is presented as licence boxes on a
-    // lit wall panel — the honest retail form for a licence, not a computer.
+    // Software remains represented by the published product photo, never by a
+    // fabricated 3D product model.
     placements: [
-      { publicId: 'biz-sw-startup-a', model: 'softwareBox', offset: [-1.05, 0, 0.28], representational: true, inspect: { distance: 0.75 } },
-      { publicId: 'biz-sw-startup-b', model: 'softwareBox', offset: [-0.55, 0, 0.3], representational: true, inspect: { distance: 0.75 } },
-      { publicId: 'biz-sw-startup-c', model: 'softwareBox', offset: [-0.05, 0, 0.28], representational: true, inspect: { distance: 0.75 } },
-      { publicId: 'biz-sw-master', model: 'softwareBox', offset: [0.9, 0, 0.3], representational: true, inspect: { distance: 0.78 } },
-      { publicId: 'biz-sw-advanced', model: 'softwareBox', offset: [1.42, 0, 0.3], representational: true, inspect: { distance: 0.78 } },
+      { publicId: 'biz-sw-startup-a', offset: [-1.05, 0, 0.28], representational: true, inspect: { distance: 0.75 } },
+      { publicId: 'biz-sw-startup-b', offset: [-0.55, 0, 0.3], representational: true, inspect: { distance: 0.75 } },
+      { publicId: 'biz-sw-startup-c', offset: [-0.05, 0, 0.28], representational: true, inspect: { distance: 0.75 } },
+      { publicId: 'biz-sw-master', offset: [0.9, 0, 0.3], representational: true, inspect: { distance: 0.78 } },
+      { publicId: 'biz-sw-advanced', offset: [1.42, 0, 0.3], representational: true, inspect: { distance: 0.78 } },
     ],
   },
   {
@@ -83,12 +58,12 @@ export const ZONES: ZoneContent[] = [
     // The demonstration counter from the brief: terminal, customer display,
     // receipt printer, scanner and cash drawer as one working till.
     placements: [
-      { publicId: 'biz-pos-terminal', model: 'posTerminal', offset: [0, 0, 0.02], inspect: { distance: 1.5 } },
-      { publicId: 'biz-pos-customer-display', model: 'customerDisplay', offset: [1.16, 0, 0.06], rotationY: -0.3, inspect: { distance: 1.15 } },
-      { publicId: 'biz-pos-receipt-printer', model: 'receiptPrinter', offset: [-0.98, 0, -0.04], rotationY: 0.22, inspect: { distance: 1.1 } },
-      { publicId: 'biz-pos-scanner', model: 'barcodeScanner', offset: [0.92, 0, -0.08], rotationY: -0.24, inspect: { distance: 1.0 } },
-      { publicId: 'biz-pos-cash-drawer', model: 'cashDrawer', offset: [-1.78, 0, 0.04], inspect: { distance: 1.35 } },
-      { publicId: 'biz-pos-hand-pos', model: 'handPos', offset: [1.88, 0, 0.02], rotationY: -0.15, inspect: { distance: 0.95 } },
+      { publicId: 'biz-pos-terminal', offset: [0, 0, 0.02], inspect: { distance: 1.5 } },
+      { publicId: 'biz-pos-customer-display', offset: [1.16, 0, 0.06], rotationY: -0.3, inspect: { distance: 1.15 } },
+      { publicId: 'biz-pos-receipt-printer', offset: [-0.98, 0, -0.04], rotationY: 0.22, inspect: { distance: 1.1 } },
+      { publicId: 'biz-pos-scanner', offset: [0.92, 0, -0.08], rotationY: -0.24, inspect: { distance: 1.0 } },
+      { publicId: 'biz-pos-cash-drawer', offset: [-1.78, 0, 0.04], inspect: { distance: 1.35 } },
+      { publicId: 'biz-pos-hand-pos', offset: [1.88, 0, 0.02], rotationY: -0.15, inspect: { distance: 0.95 } },
     ],
   },
   {
@@ -96,14 +71,14 @@ export const ZONES: ZoneContent[] = [
     // Desks and stands, per the brief: desktops on desks, monitors and laptops
     // on stands, peripherals laid out beside them.
     placements: [
-      { publicId: 'biz-hw-business-desktop', model: 'desktopComputer', offset: [-1.85, 0, 0.02], rotationY: 0.34, inspect: { distance: 1.95 } },
-      { publicId: 'biz-hw-touch-pos-terminal', model: 'posTerminal', offset: [-0.72, 0, 0.05], rotationY: 0.16, inspect: { distance: 1.4 } },
-      { publicId: 'biz-hw-monitor', model: 'monitor', offset: [0.42, 0, -0.04], rotationY: -0.2, inspect: { distance: 1.75 } },
-      { publicId: 'biz-hw-laptop', model: 'laptop', offset: [1.5, 0, -0.02], rotationY: -0.42, inspect: { distance: 1.25 } },
-      { publicId: 'biz-hw-tablet', model: 'tablet', offset: [2.24, 0, 0.02], rotationY: -0.5, inspect: { distance: 1.0 } },
-      { publicId: 'biz-hw-ups', model: 'ups', offset: [-1.9, 0, 0.1], inspect: { distance: 1.2 } },
-      { publicId: 'biz-hw-keyboard-mouse', model: 'keyboardMouse', offset: [0.46, 0, 0.2], rotationY: -0.1, inspect: { distance: 1.15 } },
-      { publicId: 'biz-hw-webcam', model: 'webcam', offset: [1.16, 0, -0.42], inspect: { distance: 0.8 } },
+      { publicId: 'biz-hw-business-desktop', offset: [-1.85, 0, 0.02], rotationY: 0.34, inspect: { distance: 1.95 } },
+      { publicId: 'biz-hw-touch-pos-terminal', offset: [-0.72, 0, 0.05], rotationY: 0.16, inspect: { distance: 1.4 } },
+      { publicId: 'biz-hw-monitor', offset: [0.42, 0, -0.04], rotationY: -0.2, inspect: { distance: 1.75 } },
+      { publicId: 'biz-hw-laptop', offset: [1.5, 0, -0.02], rotationY: -0.42, inspect: { distance: 1.25 } },
+      { publicId: 'biz-hw-tablet', offset: [2.24, 0, 0.02], rotationY: -0.5, inspect: { distance: 1.0 } },
+      { publicId: 'biz-hw-ups', offset: [-1.9, 0, 0.1], inspect: { distance: 1.2 } },
+      { publicId: 'biz-hw-keyboard-mouse', offset: [0.46, 0, 0.2], rotationY: -0.1, inspect: { distance: 1.15 } },
+      { publicId: 'biz-hw-webcam', offset: [1.16, 0, -0.42], inspect: { distance: 0.8 } },
     ],
   },
   {
@@ -111,10 +86,10 @@ export const ZONES: ZoneContent[] = [
     // Office printer on the floor display, receipt printers and consumables on
     // shelving — and only consumables that are actually catalogue records.
     placements: [
-      { publicId: 'biz-pr-receipt-pos', model: 'receiptPrinter', offset: [-0.9, 0.9425, -0.1], rotationY: 0.12, inspect: { distance: 1.05 } },
-      { publicId: 'biz-pr-ink-cartridges', model: 'inkCartridge', offset: [-0.15, 1.4825, -0.16], inspect: { distance: 0.8 } },
-      { publicId: 'biz-pr-a4-paper', model: 'paperReam', offset: [0.5, 0.9425, -0.16], rotationY: 0.06, inspect: { distance: 1.1 } },
-      { publicId: 'biz-pr-thermal-rolls', model: 'thermalRolls', offset: [0.5, 1.4825, -0.16], inspect: { distance: 0.85 } },
+      { publicId: 'biz-pr-receipt-pos', offset: [-0.9, 0.9425, -0.1], rotationY: 0.12, inspect: { distance: 1.05 } },
+      { publicId: 'biz-pr-ink-cartridges', offset: [-0.15, 1.4825, -0.16], inspect: { distance: 0.8 } },
+      { publicId: 'biz-pr-a4-paper', offset: [0.5, 0.9425, -0.16], rotationY: 0.06, inspect: { distance: 1.1 } },
+      { publicId: 'biz-pr-thermal-rolls', offset: [0.5, 1.4825, -0.16], inspect: { distance: 0.85 } },
     ],
   },
   {
@@ -122,18 +97,18 @@ export const ZONES: ZoneContent[] = [
     // Dedicated display panels, per the brief: hardware mounted on a wall panel,
     // small accessories on the shelf in front of it.
     placements: [
-      { publicId: 'biz-net-router', scale: 1.9, model: 'router', offset: [-1.3, 1.545, 0.06], rotationY: 0.1, inspect: { distance: 1.0 } },
-      { publicId: 'biz-net-switch', scale: 1.75, model: 'networkSwitch', offset: [-0.18, 1.545, 0.06], rotationY: 0.06, inspect: { distance: 1.15 } },
-      { publicId: 'biz-net-access-point', scale: 2.1, model: 'accessPoint', offset: [0.92, 1.545, 0.06], inspect: { distance: 0.9 } },
-      { publicId: 'biz-net-ethernet', scale: 1.8, model: 'cables', offset: [1.62, 1.545, 0.06], inspect: { distance: 0.9 } },
-      { publicId: 'biz-acc-flash-drive', scale: 1.7, model: 'flashDrive', offset: [-1.55, 0.945, 0.24], rotationY: -0.3, inspect: { distance: 0.7 } },
-      { publicId: 'biz-acc-external-hdd', model: 'externalHdd', offset: [-1.05, 0.945, 0.24], rotationY: -0.2, inspect: { distance: 0.85 } },
-      { publicId: 'biz-acc-memory-card', scale: 1.7, model: 'memoryCard', offset: [-0.62, 0.945, 0.24], inspect: { distance: 0.65 } },
-      { publicId: 'biz-acc-power-bank', model: 'powerBank', offset: [-0.18, 0.945, 0.24], rotationY: 0.25, inspect: { distance: 0.85 } },
-      { publicId: 'biz-acc-extension-socket', model: 'extensionSocket', offset: [0.5, 0.945, 0.24], rotationY: 0.1, inspect: { distance: 1.15 } },
-      { publicId: 'biz-acc-chargers', scale: 1.6, model: 'charger', offset: [1.1, 0.945, 0.24], inspect: { distance: 0.7 } },
-      { publicId: 'biz-acc-headset', model: 'headset', offset: [1.62, 1.545, 0.06], rotationY: -0.35, inspect: { distance: 1.0 } },
-      { publicId: 'biz-acc-keyboard-mouse', model: 'keyboardMouse', offset: [0.5, 1.545, 0.06], rotationY: 0.04, inspect: { distance: 1.1 } },
+      { publicId: 'biz-net-router', offset: [-1.3, 1.545, 0.06], rotationY: 0.1, inspect: { distance: 1.0 } },
+      { publicId: 'biz-net-switch', offset: [-0.18, 1.545, 0.06], rotationY: 0.06, inspect: { distance: 1.15 } },
+      { publicId: 'biz-net-access-point', offset: [0.92, 1.545, 0.06], inspect: { distance: 0.9 } },
+      { publicId: 'biz-net-ethernet', offset: [1.62, 1.545, 0.06], inspect: { distance: 0.9 } },
+      { publicId: 'biz-acc-flash-drive', offset: [-1.55, 0.945, 0.24], rotationY: -0.3, inspect: { distance: 0.7 } },
+      { publicId: 'biz-acc-external-hdd', offset: [-1.05, 0.945, 0.24], rotationY: -0.2, inspect: { distance: 0.85 } },
+      { publicId: 'biz-acc-memory-card', offset: [-0.62, 0.945, 0.24], inspect: { distance: 0.65 } },
+      { publicId: 'biz-acc-power-bank', offset: [-0.18, 0.945, 0.24], rotationY: 0.25, inspect: { distance: 0.85 } },
+      { publicId: 'biz-acc-extension-socket', offset: [0.5, 0.945, 0.24], rotationY: 0.1, inspect: { distance: 1.15 } },
+      { publicId: 'biz-acc-chargers', offset: [1.1, 0.945, 0.24], inspect: { distance: 0.7 } },
+      { publicId: 'biz-acc-headset', offset: [1.62, 1.545, 0.06], rotationY: -0.35, inspect: { distance: 1.0 } },
+      { publicId: 'biz-acc-keyboard-mouse', offset: [0.5, 1.545, 0.06], rotationY: 0.04, inspect: { distance: 1.1 } },
     ],
   },
   {
@@ -141,22 +116,22 @@ export const ZONES: ZoneContent[] = [
     // Coordinated setups as one demonstration: the package crate behind, and its
     // constituent equipment laid out in front as a working arrangement.
     placements: [
-      { publicId: 'biz-pkg-startup', model: 'packageCrate', offset: [-1.5, 0, 0.05], rotationY: 0.12, inspect: { distance: 1.55 } },
-      { publicId: 'biz-pkg-master', model: 'packageCrate', offset: [0, 0, 0.05], rotationY: -0.04, inspect: { distance: 1.55 } },
-      { publicId: 'biz-pkg-advanced', model: 'packageCrate', offset: [1.5, 0, 0.05], rotationY: -0.16, inspect: { distance: 1.55 } },
+      { publicId: 'biz-pkg-startup', offset: [-1.5, 0, 0.05], rotationY: 0.12, inspect: { distance: 1.55 } },
+      { publicId: 'biz-pkg-master', offset: [0, 0, 0.05], rotationY: -0.04, inspect: { distance: 1.55 } },
+      { publicId: 'biz-pkg-advanced', offset: [1.5, 0, 0.05], rotationY: -0.16, inspect: { distance: 1.55 } },
     ],
   },
   {
     department: 'services',
-    // Information stations only. These are not products and are never modelled
-    // as equipment; see `serviceStation` in models.ts.
+    // Service records use their published photos when available; their metadata
+    // remains the catalogue's source of truth.
     placements: [
-      { publicId: 'biz-svc-computer-setup', model: 'serviceStation', offset: [-1.9, 0, 0], rotationY: 0.12, representational: true, inspect: { distance: 1.35 } },
-      { publicId: 'biz-svc-software-deployment', model: 'serviceStation', offset: [-0.65, 0, 0], rotationY: 0.04, representational: true, inspect: { distance: 1.35 } },
-      { publicId: 'biz-svc-networking', model: 'serviceStation', offset: [0.62, 0, 0], rotationY: -0.04, representational: true, inspect: { distance: 1.35 } },
-      { publicId: 'biz-svc-printer-configuration', model: 'serviceStation', offset: [1.88, 0, 0], rotationY: -0.12, representational: true, inspect: { distance: 1.35 } },
-      { publicId: 'biz-svc-maintenance', model: 'serviceStation', offset: [-1.28, 0, 0.02], rotationY: 0.08, representational: true, inspect: { distance: 1.35 } },
-      { publicId: 'biz-svc-backup-migration', model: 'serviceStation', offset: [1.26, 0, 0.02], rotationY: -0.08, representational: true, inspect: { distance: 1.35 } },
+      { publicId: 'biz-svc-computer-setup', offset: [-1.9, 0, 0], rotationY: 0.12, representational: true, inspect: { distance: 1.35 } },
+      { publicId: 'biz-svc-software-deployment', offset: [-0.65, 0, 0], rotationY: 0.04, representational: true, inspect: { distance: 1.35 } },
+      { publicId: 'biz-svc-networking', offset: [0.62, 0, 0], rotationY: -0.04, representational: true, inspect: { distance: 1.35 } },
+      { publicId: 'biz-svc-printer-configuration', offset: [1.88, 0, 0], rotationY: -0.12, representational: true, inspect: { distance: 1.35 } },
+      { publicId: 'biz-svc-maintenance', offset: [-1.28, 0, 0.02], rotationY: 0.08, representational: true, inspect: { distance: 1.35 } },
+      { publicId: 'biz-svc-backup-migration', offset: [1.26, 0, 0.02], rotationY: -0.08, representational: true, inspect: { distance: 1.35 } },
     ],
   },
 ];
@@ -165,11 +140,8 @@ export const ZONES: ZoneContent[] = [
  * Flat index, so a selection can find its placement without scanning the zones.
  *
  * Built lazily and rebuilt whenever the gallery changes, because the index has
- * to agree with `visibleZones()`: a product auto-placed from its category is a
- * real placement with a real model, and code that asks "how is this product
- * drawn?" must get the same answer as the code that drew it. A static index of
- * the authored list returned `undefined` for every newly photographed product,
- * which is how a photographed desktop ended up inspected as a bare default box.
+ * to agree with `visibleZones()`: products added by PHANTOM get positions from
+ * their published department metadata, not from a model assignment in this file.
  */
 let placementIndex: Map<string, Placement> | null = null;
 
@@ -256,25 +228,6 @@ export const hasPhoto = (publicId: string): boolean => {
   return Boolean(entry && entry.photos.length > 0);
 };
 
-/**
- * Which model stands for a product type.
- *
- * A category says what a product is about; it does not say what shape to build.
- * `PLACEMENT_INDEX` still wins wherever a product has been deliberately art
- * directed — a shelf of licence boxes for software, a wall panel for a service.
- * Everything else is derived from its category so that a product Phantom has
- * just photographed appears in the room without anybody editing this file.
- */
-const MODEL_BY_CATEGORY: Record<string, ModelName> = {
-  software: 'softwareBox',
-  pos: 'posTerminal',
-  computers: 'desktopComputer',
-  printers: 'officePrinter',
-  networking: 'router',
-  packages: 'packageCrate',
-  services: 'serviceStation',
-};
-
 /** Where a generated placement stands, per department, by slot index. */
 const SLOTS: Array<[number, number]> = [
   [0, 0], [-1.0, 0.02], [1.0, 0.02], [-1.95, 0.06], [1.95, 0.06], [-2.6, -0.1], [2.6, -0.1],
@@ -288,11 +241,9 @@ const SLOTS: Array<[number, number]> = [
  *   1. **Keep only photographed products.** No photograph, no product — the
  *      founder's instruction, and the only honest rule for a room that is
  *      supposed to be showing real stock.
- *   2. **Fill in the rest of the zone.** A department with eight photographed
- *      products must show eight, not the three that somebody once placed by
- *      hand. So any photographable product in that department which has no
- *      authored placement gets one, in a free slot, with a model chosen from
- *      its category.
+ *   2. **Fill in the rest of the zone.** Newly photographed products in a known
+ *      department receive a free display position, while their published photo
+ *      remains the visual fallback until a real PHANTOM GLB is selected and loaded.
  *
  * The result is that the room is a function of what has been uploaded. Upload a
  * photograph of a receipt printer and there is a receipt printer in the room on
@@ -313,7 +264,6 @@ export const visibleZones = (): ZoneContent[] =>
       slot += 1;
       placed.push({
         publicId,
-        model: MODEL_BY_CATEGORY[product.categoryId] || 'packageCrate',
         offset: [x, 0, z],
         rotationY: slot % 2 ? -0.18 : 0.14,
       });
@@ -378,8 +328,16 @@ export const setProducts = (
  * active department", and the department is what the customer is standing in.
  */
 export const neighboursOf = (publicId: string): string[] => {
-  const zone = ZONES.find((entry) => entry.placements.some((p) => p.publicId === publicId));
-  return zone ? zone.placements.map((p) => p.publicId) : [];
+  const visible = visibleZones().find((entry) => entry.placements.some((p) => p.publicId === publicId));
+  if (visible) return visible.placements.map((placement) => placement.publicId);
+
+  // A catalogue record without a photo is not placed in the room, but it remains
+  // selectable from catalogue-backed panels. Keep its neighbouring records from
+  // the same published department instead of making its Previous/Next controls dead.
+  const department = zoneOf(publicId);
+  if (!department) return [];
+  const products = [...(PRODUCTS_BY_DEPARTMENT.get(department)?.keys() ?? [])];
+  return products.length ? products : [publicId];
 };
 
 /** The zone a record belongs to, for "take me to that product". */
