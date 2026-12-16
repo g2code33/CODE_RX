@@ -247,25 +247,22 @@ self.addEventListener('notificationclick', (event) => {
 // ---------------------------------------------------------------------------
 // The showroom's own catalogue, kept for offline use.
 //
-// These are the only API answers this worker stores, and they are stored
-// because the founder's requirement is that the room works offline: a customer
-// on a shop floor with no signal must still see the products Phantom uploaded —
-// photographs, catalogue *and* which products have a published model. That
-// third listing (`/api/business/products/models`) was missing here: offline, the
-// room could load its photographs and still show every modelled product as a
-// print, because nothing told it the model existed. Everything else under
-// `/api/` is left to the network, so nothing else can go stale.
+// These are the only API answers this worker stores: the showroom's read set,
+// and the public website's catalogue read set. Both contain only currently
+// published data because the server applies publication gates before serialising.
+// The `for` query marks these intentional offline reads; all other API traffic
+// remains network-only.
 //
-// All three are network-first on purpose: a normal visit is always current
-// (the model listing shrinks when a model is unpublished, so a stale copy would
-// keep showing a model that is no longer public), and a dead network is served
-// the last good copy instead of an empty room.
+// Network-first is deliberate: a normal visit sees publication changes and an
+// unpublish returns the server's empty/404 answer, while a disconnected visitor
+// can browse the last successfully published catalogue rather than a blank page.
 //
 // Each is answered with the short timeout described above, so a normal visit is
 // always current and a dead network is served the last good copy instead of an
 // empty room.
 const CATALOGUE_CACHE = 'code-rx-showroom-catalogue';
 const CATALOGUE_URLS = ['/api/business/products', '/api/business/products/gallery', '/api/business/products/models'];
+const PUBLIC_CATALOGUE_URLS = [...CATALOGUE_URLS, '/api/business/categories'];
 const CATALOGUE_TIMEOUT_MS = 4000;
 
 const cachedCatalogue = (request) => caches.open(CATALOGUE_CACHE)
@@ -328,6 +325,14 @@ const isShowroomCatalogueRequest = (request) => {
   }
 };
 
+const isPublicCatalogueRequest = (request) => {
+  try {
+    return new URL(request.url).searchParams.get('for') === 'public';
+  } catch {
+    return false;
+  }
+};
+
 const showroomPageOpened = async () => {
   const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
   return clients.some((client) => typeof client.url === 'string' && client.url.includes('/business/showroom'));
@@ -335,8 +340,8 @@ const showroomPageOpened = async () => {
 
 // ---------------------------------------------------------------------------
 // Fetch: shell network-first (a deploy is live on the next visit), content
-// cache-first with a background refresh. API traffic is never cached, except
-// the showroom's two read-only catalogue listings above.
+// cache-first with a background refresh. API traffic is network-only except
+// the explicitly marked published catalogue reads above.
 // ---------------------------------------------------------------------------
 self.addEventListener('fetch', (event) => {
   const request = event.request;
@@ -344,10 +349,10 @@ self.addEventListener('fetch', (event) => {
 
   // Only handle same-origin GET requests; never cache API calls.
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
-  if (CATALOGUE_URLS.includes(url.pathname)) {
-    // Only the room's own marked request is cached; every other reader of this
-    // URL gets the plain network, and the plain truth when it is unavailable.
-    if (isShowroomCatalogueRequest(request)) {
+  const isPublicProductDetailPath = /^\/api\/business\/products\/[^/]+$/.test(url.pathname);
+  if (PUBLIC_CATALOGUE_URLS.includes(url.pathname) || isPublicProductDetailPath) {
+    // Explicit markers keep public offline copies separate from unmarked reads.
+    if (isShowroomCatalogueRequest(request) || isPublicCatalogueRequest(request)) {
       event.respondWith(networkCatalogue(request));
       return;
     }

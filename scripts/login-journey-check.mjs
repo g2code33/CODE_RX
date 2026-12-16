@@ -466,9 +466,10 @@ for (const dom of opened) {
       /enquiry, not an order/i.test(page.body()), page.body().slice(0, 120));
     // The risk is a *working* commerce affordance, not the word "checkout" —
     // "a fast, reliable checkout counter" is the booklet's own wording for a
-    // POS till, so matching the bare word would fail on correct copy.
+    // POS till. Use whole words for aria labels too: a legitimate product name
+    // such as "Ink Cartridges" must not be mistaken for a cart control.
     const commerce = page.window.document.querySelector(
-      '[data-testid*="cart"], [data-testid*="checkout"], .cart, .checkout, button[aria-label*="cart" i]',
+      '[data-testid*="cart"], [data-testid*="checkout"], .cart, .checkout, button[aria-label~="cart" i], button[aria-label~="checkout" i]',
     );
     check('reduced motion: no cart or checkout control exists', commerce === null,
       commerce ? (commerce.outerHTML || '').slice(0, 100) : '');
@@ -540,7 +541,11 @@ for (const dom of opened) {
       '/business/products', '/business/setup', '/business/services',
       '/business/quotations', '/business/about', '/business/contact',
       '/business/showroom']);
-    const broken = [...new Set(hrefs)].filter((h) => !known.has(h));
+    // Published catalogue records have real product detail routes. The list
+    // cannot be hardcoded here because PHANTOM is now the source of the public
+    // catalogue and product IDs are created administratively.
+    const isProductDetail = (href) => /^\/business\/products\/[a-z0-9-]+$/i.test(href);
+    const broken = [...new Set(hrefs)].filter((h) => !known.has(h) && !isProductDetail(h));
     check('/business: every division link points at a real page', broken.length === 0, broken.join(' '));
 
     // The way back to the Society, from the header and the footer.

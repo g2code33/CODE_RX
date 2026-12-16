@@ -109,9 +109,8 @@ export const BusinessHome = () => (
             </p>
           </div>
 
-          {/* The ecosystem. The one dark surface in the whole division: a
-              counter of the twelve devices a complete setup is made of, on the
-              same #040704 ground the Society hero uses for its brand panel. */}
+          {/* A live preview of currently published products, using the
+              established art-directed layout without inventing product records. */}
           <BusinessEcosystem />
         </div>
       </BizContainer>
