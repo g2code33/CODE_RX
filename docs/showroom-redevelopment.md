@@ -388,3 +388,126 @@ production-flow shots carry the reflection evidence.
 - No baked lightmaps were added — the room is dynamic enough (zone swaps,
   inspection focus) that a baked pass would fight the live rig; the throttle and
   tiering cover the expensive parts instead.
+
+## 10. Phase 3 — architectural construction and detailing (2026-11-17)
+
+The brief: make the building read as something that could be built — real
+junctions, real hardware, real service fittings, nothing floating, nothing
+decorative — without touching navigation, quotations or the budget envelopes.
+
+### 10.1 Building envelope
+
+- Wall-to-floor: the charcoal skirting already ran the perimeter; the walkway
+  inlay now ends in **metal transition strips** on all four edges, so the change
+  of floor finish has the expansion joint it requires instead of a bare seam.
+- Wall-to-ceiling: **shadow-gap reveals** (metalDark, 16 mm) now run where the
+  bulkhead meets the plaster on the back and both side walls — the joint a real
+  suspended ceiling leaves against a wall instead of a bare abutment.
+- Structural columns: the hall spans 22 m and a 26 cm beam cannot do that
+  alone, so the **rear beam now lands on two columns** at x ±6.2, z −3.45 —
+  the same axes the ceiling channels already cross. Each column has a steel
+  base plate, a skirting collar at the floor, a reveal band at 2.86 m that
+  continues the wall reveal line, and a capital plate under the beam. Both sit
+  at the back edge of the 2.6 m rear aisle with the display fixtures behind
+  them; the front beam is documented as a service furr-down buried into the
+  side-wall plaster.
+- Wall thickness (30 cm), portal returns (22 cm) and the storefront mullions
+  were already dimensioned correctly and were left alone.
+
+### 10.2 Entrance and glazing
+
+The doors were the real defect: leaf stiles started 16 cm above the threshold
+(a floating door) and the base rail ran the full portal width behind them, so
+the leaves could never swing.
+
+- Base rail split into the two fixed-light zones only; each **door leaf now
+  carries its own 13 cm bottom rail down to the threshold plate**, with the
+  glass and kick plate landing on it.
+- **Three hinge barrels per leaf** at the jamb stile with leaf and frame plates.
+- **Overhead closers**: body on the leaf head, slide track on the transom bar.
+- **Brush sweep** under each leaf on the room face.
+- Existing pull handles, kick plates, transom, mullions and glass divisions
+  kept; **exit sign** mounted on the header face under the brand reveal.
+
+### 10.3 Ceiling details
+
+Grid intersections (T-bars), recessed channel housings, downlight trim rings,
+slot diffusers, access panels and the track were already built in Phase 0/1.
+Added in this phase:
+
+- **Return-air grilles** — four of them: two in the north bulkhead soffit, one
+  per side bulkhead, each a recessed frame with four slot blades. Supply lives
+  in the field, returns at the perimeter, as a real system would run.
+- The **wall/bulkhead shadow-gap reveals** from section 10.1 double as the
+  ceiling edge transition; the cove gap and dark reveal at the grid edge were
+  already in place.
+
+### 10.4 Interior finishing
+
+- Skirting, slab reveals, panel joints, metal transitions at finish changes
+  and the2.86 m reveal line already existed; the inlay strips (10.1) and the
+  column bands extend the same language.
+- **Wall-mounted electrical fittings** (new): two light switches at 1.1 m on
+  the portal returns where a visitor reaches them, four sockets at 0.3 m on the
+  side walls (clear of the display zones), one on the plain back-wall plaster,
+  each a proud plate with a dark face — geometry only, no product information.
+- **Reception glass screen**: added the floor shoe the glazing was missing —
+  the panel now sits in a channel instead of hovering 6 cm over the tile.
+
+### 10.5 Human scale (measured from the built geometry)
+
+- Door leaves 2.57 m tall on a 3.0 m portal opening, double leaf ≈ 2.1 m wide
+  — standard commercial storefront proportions.
+- Reception counter top at 1.04 m — the standard standing-transaction height.
+- Rear aisle 2.6 m; columns stand at its back edge (≥1.0 m clearance to the
+  walkway centre line), the entrance aisle down the middle of the hall has no
+  columns at all, and nothing new sits below head height outside the ceiling
+  zone (all fittings ≥ 3.3 m; switches/sockets on walls out of the walk line).
+
+### 10.6 Quality control and optimization
+
+- Every new piece goes through the existing `Shell` bucket system: merged by
+  material, shared material instances, no new materials were added — draw
+  calls stayed at **112** (envelope 300) and the engine is **128.0 kB raw /
+  38.7 kB gzip** (envelope 180 kB).
+- No floating elements: doors reach the threshold, the screen sits in its
+  shoe, columns meet beam and floor with plates, grilles and reveals are
+  recessed into the surfaces they belong to.
+- Frame timing in this sandbox drifted upward during the session (the Phase-2
+  build re-measured at 197 ms on the same machine that once read 168 ms), so
+  Phase-3's median of **189 ms** is not distinguishable from the Phase-2
+  baseline (197 ms re-measured with Phase-3 stashed) — the added detail is
+  within run-to-run noise of the environment, not a regression.
+
+### 10.7 Evidence (before/after, identical free-camera poses)
+
+Captured with the fixed-camera harness (`.tmp-south-entry.mjs`, exposure 1.12)
+into `/tmp/detail/{before,after}`, banner-annotated contact sheets in
+`tmp-shots/p3-before-sheet{1,2}.png` and `p3a1-*/p3a2b-*.jpg`:
+
+- **Doors**: before — leaves floating above the floor, no hardware; after —
+  bottom rails on the threshold, hinge barrels, closers, sweeps, exit sign
+  (sheet1: d-doorback, d-doorhead, d-threshold).
+- **Columns**: before — empty corner; after — shaft, base plate, collar,
+  reveal band, capital at the beam (sheet1 d-column, sheet2 d-aisle shows both
+  columns with the aisle clear).
+- **Ceiling**: before — bare bulkhead/wall abutment, no return grille; after —
+  shadow-gap reveal line, slotted return grilles in the soffits (sheet2
+  d-cove, d-grille), diffuser and T-bar intersections (d-diffuser).
+- **Finishing**: inlay transition strip (d-inlay), sockets and switches
+  (d-skirting, d-return), reception floor shoe (d-reception).
+
+### 10.8 Suite results (Phase-3 build)
+
+- PASS: visual 36/36, performance 24/24 (112 calls, 1 tex = 1 photo),
+  reference 34, departments 60, progressive 13, setup 48, responsive 61,
+  services 36, failure-states 23, site-check 15, content-audit 31, dev-check 5,
+  admin 14, root `tsc -b .`, and **inspection 60/60** (after retries — the
+  reduced-motion chip window is the same load-sensitive race documented in
+  Phase 2; the baseline build also passes only intermittently under load).
+- Pre-existing, unchanged from Phase 2 (stash-verified then, identical counts
+  now): offline 24/26, compression 14/4, models-visual 6/7, journey 51/52.
+- `tsc -b showroom`: the same five pre-existing errors as the Phase-2 commit;
+  this phase added none.
+- No navigation, quotation or catalogue code was touched; no deploy, push,
+  tag or release.
