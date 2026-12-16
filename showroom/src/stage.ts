@@ -92,6 +92,13 @@ export interface StageOptions {
   onModelFailure?: (publicId: string, reason: string) => void;
   /** A model was placed in the room, so the host can say so. */
   onModelReady?: (publicId: string, triangles: number) => void;
+  /**
+   * How many photographs are standing on the counters right now. It changes
+   * whenever a print is shown or hidden — most importantly when a placed model
+   * takes the print's place — so the host can assert "only the 3D is on the
+   * desk" rather than assume it.
+   */
+  onPrintState?: (visiblePrints: number) => void;
 }
 
 const poseOf = (department: Department): Pose => ({
@@ -426,6 +433,20 @@ export class Stage {
     return this.placedModels.size;
   }
 
+  /** How many photographs are standing on a counter right now. */
+  visiblePrintCount(): number {
+    let visible = 0;
+    this.zones.forEach((zone) => {
+      zone.prints.forEach((parts) => { if (parts.print.visible) visible += 1; });
+    });
+    return visible;
+  }
+
+  /** Tell the host the current print count, after any visibility change. */
+  private syncPrintReadout(): void {
+    this.options.onPrintState?.(this.visiblePrintCount());
+  }
+
   /**
    * Put a product's published model on its counter, replacing the print.
    *
@@ -459,6 +480,7 @@ export class Stage {
      */
     const print = this.zones.get(zoneOf(publicId) ?? this.department)?.prints.get(publicId);
     if (print) print.print.visible = false;
+    this.syncPrintReadout();
 
     group.add(loaded.root);
     this.placedModels.set(publicId, loaded.root);
@@ -483,6 +505,7 @@ export class Stage {
       const parts = zone.prints.get(publicId);
       if (parts) parts.print.visible = true;
     });
+    this.syncPrintReadout();
     const group = this.zones.get(zoneOf(publicId) ?? this.department)?.placementGroups.get(publicId);
     if (group) {
       delete group.userData.model3d;
@@ -538,7 +561,13 @@ export class Stage {
         this.photoTextures.set(photo.id, texture);
       }
       applyPrintPhoto(parts, texture, photo.width, photo.height);
+      // The photograph may arrive after the model has already taken this
+      // counter's place (a cached model places in a microtask; the photo loop
+      // above runs synchronously during the build). The stage decides, never
+      // the photograph: a modelled product shows its model, not a board behind it.
+      parts.print.visible = !this.placedModels.has(publicId);
     });
+    this.syncPrintReadout();
 
     /*
      * Then upgrade any product that has a published model.
@@ -571,7 +600,16 @@ export class Stage {
         this.photoTextures.set(photo.id, texture);
       }
       applyPrintPhoto(parts, texture, photo.width, photo.height);
+      /*
+       * The whole point of this guard: the photo viewer re-enters here every
+       * time a frame is shown (opening the panel, paging to the next
+       * photograph). Without it the print was switched back on behind a model
+       * that had already replaced it — a photograph standing at the back of the
+       * desk with the 3D in front of it. A modelled product keeps its model.
+       */
+      parts.print.visible = !this.placedModels.has(publicId);
     }
+    this.syncPrintReadout();
   }
 
   /** How many photographs the room has decoded, for the host's readout. */
@@ -635,12 +673,23 @@ export class Stage {
       // `id` is the map key; keep-set membership is the whole test.
       if (!zone.built || keep.has(id) || resident <= MAX_RESIDENT_ZONES) return;
       const publicIds = Array.from(zone.placementGroups.keys());
-      publicIds.forEach((publicId) => this.focusTargets.delete(publicId));
+      publicIds.forEach((publicId) => {
+        this.focusTargets.delete(publicId);
+        /*
+         * The zone's root — and with it the model standing in it — is about to
+         * be torn down. Forget the model here too, or the next visit early-
+         * returns on a ghost entry: the counter would rebuild its photograph
+         * with nothing behind it, which is the very "photo instead of the
+         * model" bug this room had on first release.
+         */
+        this.placedModels.delete(publicId);
+      });
       releaseZone(zone);
       resident -= 1;
       this.options.onZoneState?.(id, 'released');
     });
     this.refreshHitTargets();
+    this.syncPrintReadout();
   }
 
   /**

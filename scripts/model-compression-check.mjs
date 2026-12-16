@@ -256,6 +256,18 @@ try {
   });
   check('the room places the published Draco model',
     Number(placed?.count ?? counts?.modelCount ?? 0) > 0, JSON.stringify(counts));
+  /*
+   * The model took the counter's place — the photograph that used to stand
+   * behind it must not be standing there too. This is the whole of the
+   * founder's rule: on a modelled desk, only the 3D shows.
+   */
+  const deskAfterPlace = await page.evaluate(() => {
+    const host = document.querySelector('#showroom-root');
+    return host ? { modelCount: host.dataset.modelCount, visiblePrints: host.dataset.visiblePrints } : null;
+  });
+  check('with the model placed, no photograph stands on the desk',
+    Number(deskAfterPlace?.modelCount ?? 0) > 0 && deskAfterPlace?.visiblePrints === '0',
+    JSON.stringify(deskAfterPlace));
   await new Promise((resolve) => setTimeout(resolve, 1200));
   await page.screenshot({ path: path.join(SHOTS, '08-room-with-compressed-model.png') });
 
@@ -298,7 +310,59 @@ try {
     check('the model saves for offline from the inspection panel', false,
       `chip=${chipFound} action=${saveAction}`);
   }
+  /*
+   * Opening the panel opens the photograph viewer, and the viewer tells the
+   * room which frame is showing — the exact path that used to switch the print
+   * back on behind the already-placed model. The desk must still be model-only.
+   */
+  const deskWithPanel = await page.evaluate(() => {
+    const host = document.querySelector('#showroom-root');
+    return host ? { modelCount: host.dataset.modelCount, visiblePrints: host.dataset.visiblePrints } : null;
+  });
+  check('opening the photo panel leaves only the 3D on the desk',
+    Number(deskWithPanel?.modelCount ?? 0) > 0 && deskWithPanel?.visiblePrints === '0',
+    JSON.stringify(deskWithPanel));
   await page.screenshot({ path: path.join(SHOTS, '09-saved-for-offline.png') });
+
+  /*
+   * Walk out to a far department and back. Leaving releases the computers
+   * zone (only two zones stay resident), and the rebuilt counter must come
+   * back with its model — not fall back to the photograph, and not keep a
+   * ghost of the released model that would block the rebuild.
+   *
+   * The return leg waits for a *fresh* `showroom:model-ready` event rather
+   * than `modelCount > 0`: the dataset is not reset when a zone is released,
+   * so reading it straight would pass on the stale value from the first
+   * placement while the room was still showing nothing.
+   */
+  await page.evaluate(() => {
+    document.querySelector('.dept[data-department="services"]')
+      ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  const afterWalk = await page.evaluate(() => new Promise((resolve) => {
+    const host = document.querySelector('#showroom-root');
+    if (!host) { resolve(null); return; }
+    const timer = setTimeout(() => resolve(null), 45000);
+    host.addEventListener('showroom:model-ready', () => {
+      clearTimeout(timer);
+      resolve({
+        modelCount: host.dataset.modelCount,
+        visiblePrints: host.dataset.visiblePrints,
+        department: host.dataset.department,
+      });
+    }, { once: true });
+    document.querySelector('.dept[data-department="computers"]')
+      ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  }));
+  check('walking out and back re-places the model on the desk, photograph-free',
+    Boolean(afterWalk) && Number(afterWalk?.modelCount ?? 0) > 0
+      && afterWalk?.visiblePrints === '0' && afterWalk?.department === 'computers',
+    JSON.stringify(afterWalk));
+  // The camera is still travelling when the model (cached) lands; let the rig
+  // settle so the screenshot is evidence rather than a blur of ceiling.
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  await page.screenshot({ path: path.join(SHOTS, '11-after-department-walk.png') });
 
   /*
    * Cut the network for real — on the page *and* on the service worker's own
@@ -338,6 +402,13 @@ try {
   }, { timeout: 45000, polling: 250 }).then((handle) => handle.jsonValue()).catch(() => null);
   check('offline, the room still places the saved model',
     Number(offlinePlaced?.count ?? 0) > 0, JSON.stringify(offlinePlaced));
+  const offlineDesk = await page.evaluate(() => {
+    const host = document.querySelector('#showroom-root');
+    return host ? { modelCount: host.dataset.modelCount, visiblePrints: host.dataset.visiblePrints } : null;
+  });
+  check('offline, only the 3D stands on the desk',
+    Number(offlineDesk?.modelCount ?? 0) > 0 && offlineDesk?.visiblePrints === '0',
+    JSON.stringify(offlineDesk));
   await new Promise((resolve) => setTimeout(resolve, 1000));
   await page.screenshot({ path: path.join(SHOTS, '10-offline-room.png') });
   await page.setOfflineMode(false);

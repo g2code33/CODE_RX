@@ -149,7 +149,14 @@ export const applyPrintPhoto = (
   else faceWidth = PRINT_HEIGHT * aspect;
 
   parts.face.scale.set(faceWidth, faceHeight, 1);
-  parts.print.visible = true;
+  /*
+   * Visibility is deliberately NOT touched here. Whether the print may stand on
+   * the counter is the stage's decision, because it alone knows whether a 3D
+   * model has taken the print's place: paging the photo viewer re-enters this
+   * function, and unconditionally showing the print put the photograph back on
+   * the desk *behind* an already-placed model. The stage re-evaluates
+   * `print.visible` every time a photograph is applied.
+   */
   const material = parts.face.material as THREE.MeshStandardMaterial;
   // `colorSpace` must be set before the texture is first uploaded, or the
   // photograph renders washed out and there is no visual clue why.

@@ -170,17 +170,27 @@ const zoneSummary = (id: DepartmentId): string => {
 /**
  * How long the room will wait for its catalogue before starting without it.
  *
- * Short on purpose. The room does not need the answer to *start* — it needs it to
- * know what is on the counters, and it can be told later (see `reloadCatalogue`).
- * Waiting on the network before building anything is how the showroom came to sit
- * on "Building the room" for ever: a cold Worker has to bootstrap the catalogue
- * schema on its first request, and on a slow connection that is tens of seconds,
- * long past the point where the page gives up and reports a failed engine.
+ * The clock starts when the request starts, but on a software raster the *body*
+ * is not consumed until the engine's first frames are through: measured on the
+ * SwiftShader build, headers land ~2 s after the request and the read completes
+ * soon after — while the old 3500 ms deadline aborted the read mid-flight, so
+ * the room never learned what had been photographed and showed its empty state
+ * forever. The deadline must clear the build-and-first-frame window, not just
+ * the network.
+ *
+ * Still bounded on purpose: the room does not need the answer to *start* — it
+ * needs it to know what is on the counters, and it can be told later (see
+ * `reloadCatalogue`). Waiting on the network before building anything is how the
+ * showroom came to sit on "Building the room" for ever: a cold Worker has to
+ * bootstrap the catalogue schema on its first request, and on a slow connection
+ * that is tens of seconds, long past the point where the page gives up and
+ * reports a failed engine. Twelve seconds is past every healthy answer (the
+ * Worker's cold start included) and still cancels a dead fetch quickly.
  *
  * `AbortSignal.timeout` rather than a `Promise.race`: it cancels the request, so a
  * dead fetch cannot hold a connection open behind the room that is already built.
  */
-const CATALOGUE_DEADLINE_MS = 3500;
+const CATALOGUE_DEADLINE_MS = 12_000;
 
 /**
  * The published-model listing, as it last arrived.
@@ -520,6 +530,15 @@ const boot = (): ShowroomHost | null => {
         failedModels += 1;
         host.dataset.modelFailureCount = String(failedModels);
         host.dispatchEvent(new CustomEvent('showroom:model-failed', { detail: { publicId, reason } }));
+      },
+      /*
+       * Publish how many photographs are standing on the counters. With a model
+       * placed the answer must be 0 — the model took the print's place — and
+       * this is what lets a test assert "only the 3D is on the desk" instead of
+       * trusting a screenshot's judgement.
+       */
+      onPrintState: (visiblePrints) => {
+        host.dataset.visiblePrints = String(visiblePrints);
       },
       onZoneState: (id, state) => {
         host.dispatchEvent(new CustomEvent('showroom:zone', { detail: { department: id, state } }));
@@ -1625,25 +1644,22 @@ export default boot;
 
 if (host) {
   /*
-   * The room first, its contents second.
+   * The catalogue starts first; the room builds alongside it.
    *
-   * This used to be the other way round, on the reasoning that a room built from
-   * an empty catalogue is a lie. It is not a lie — it is the truth for a moment,
-   * and the room says so ("Reading the catalogue…"). What was a lie was the page
-   * telling a customer "The 3D showroom could not download" when the engine was
-   * fine and the catalogue was merely slow.
+   * `loadGallery` used to run after `boot()`, so the customer's chips waited
+   * behind the whole room build — seconds on a software raster, and long enough
+   * for a fast network to look like a broken one. Starting the fetch first lets
+   * the two proceed in parallel, and both orderings were designed for: the
+   * listing is buffered for `boot` (`publishedModels` applies it when the stage
+   * exists), and this `.then` cannot run before `boot()` returns, because the
+   * fetch cannot resolve until the synchronous build has finished.
    *
-   * So: build the room now, publish its ready signal, and reload the zone records
-   * the moment the catalogue lands. `boot()` sets `data-state` synchronously, which
-   * is what the page is waiting for.
+   * The honest empty state is unchanged: until the catalogue answers, `boot`
+   * still reads `photographableCount() === 0` and says so — a room built from an
+   * empty catalogue is the truth for a moment, not a lie. What was a lie was the
+   * page telling a customer "The 3D showroom could not download" when the engine
+   * was fine and the catalogue was merely slow.
    */
-  const instance = boot();
-  host.__showroom = instance;
-  // The suites reach it off the element they already drive, not off `window`.
-  (window as unknown as { __showroomProbe?: unknown }).__showroomProbe = instance?.probe ?? null;
-  if (!host.dataset.state) host.dataset.state = instance ? 'ready' : 'failed';
-  host.dispatchEvent(new CustomEvent('showroom:engine-ready'));
-
   void loadGallery().then(() => {
     // The element may be gone by the time the network answers: the customer can
     // have left the page. Touching a disposed stage would throw inside a promise
@@ -1654,6 +1670,13 @@ if (host) {
       detail: { products: photographableCount() },
     }));
   });
+
+  const instance = boot();
+  host.__showroom = instance;
+  // The suites reach it off the element they already drive, not off `window`.
+  (window as unknown as { __showroomProbe?: unknown }).__showroomProbe = instance?.probe ?? null;
+  if (!host.dataset.state) host.dataset.state = instance ? 'ready' : 'failed';
+  host.dispatchEvent(new CustomEvent('showroom:engine-ready'));
   // A second boot on the same element would create a second Stage and therefore a
   // second animation loop. The element itself is the guard.
   document.addEventListener('showroom:host-dispose', () => {
