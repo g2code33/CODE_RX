@@ -187,15 +187,30 @@ const main = async () => {
       fs.existsSync(path.join(process.cwd(), 'dist/showroom/preview.js')),
       'dist/showroom/preview.js');
 
+    // The GLTF parser is now a hashed lazy chunk. The worker must retain that
+    // code after its first request, or a saved model would be only half-offline.
+    const parserChunk = fs.readdirSync(path.join(process.cwd(), 'dist/showroom'))
+      .find((name) => /^chunk-[\w-]+\.js$/.test(name));
+    const parserCached = parserChunk ? await page.evaluate(async (name) => {
+      const path = `/showroom/${name}`;
+      const response = await fetch(path);
+      const cache = await caches.open('code-rx-showroom-engine');
+      return { ok: response.ok, cached: Boolean(await cache.match(path)) };
+    }, parserChunk) : { ok: false, cached: false };
+    check('a requested lazy showroom parser chunk is cached for offline model viewing',
+      parserCached.ok && parserCached.cached, `${parserChunk || 'no chunk built'} ${JSON.stringify(parserCached)}`);
+
     // --- save-for-offline message -------------------------------------------
     const saved = await tellWorker({ type: 'model-save', url: publicUrl });
     const cacheContents = await page.evaluate(async () => {
       const cache = await caches.open('code-rx-showroom-models');
-      return (await cache.keys()).map((request) => new URL(request.url).pathname);
+      return (await cache.keys()).map((request) => request.url);
     });
     check('Save for offline stores the model', saved?.ok === true, JSON.stringify(saved));
-    check('the saved model is in the model cache, under the public route',
-      cacheContents.some((key) => key.includes('/products/models/')), JSON.stringify(cacheContents));
+    check('the saved model is cached under its full checksum-versioned public URL',
+      cacheContents.includes(new URL(publicUrl, BASE).href)
+        && cacheContents.every((key) => /^[a-f0-9]{12}$/i.test(new URL(key).searchParams.get('v') || '')),
+      JSON.stringify(cacheContents));
     check('the save reply reports the stored size',
       typeof saved?.bytes === 'number' && saved.bytes > 0, `${saved?.bytes} bytes`);
 
@@ -417,7 +432,7 @@ const main = async () => {
 
     const afterRemove = await evaluateSurvivingReload(async (url) => {
       const cache = await caches.open('code-rx-showroom-models');
-      return Boolean(await cache.match(new URL(url, location.origin).pathname));
+      return Boolean(await cache.match(new URL(url, location.origin).href));
     }, publicUrl);
     check('a removed model is actually gone from the cache', afterRemove === false, String(afterRemove));
 

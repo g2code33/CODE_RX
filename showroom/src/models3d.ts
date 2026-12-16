@@ -38,10 +38,14 @@ import { enableCompression } from './decoders';
 /** What the room needs to know about one product's published model. */
 export interface PublishedModel {
   publicId: string;
+  /** PHANTOM's immutable model record identity and full content checksum. */
+  modelId: string;
+  checksum: string;
   /** Same-origin route, versioned by checksum. Cacheable, and never a CDN URL. */
   url: string;
   byteSize: number;
   triangles: number | null;
+  updatedAt: string | null;
 }
 
 export interface LoadedModel {
@@ -168,7 +172,15 @@ export const loadModel = (
   const cached = modelCache.get(model.url);
   if (cached) return cached;
 
-  const loading = new Promise<LoadedModel | null>((resolve) => {
+  const loading: Promise<LoadedModel | null> = new Promise((resolve) => {
+    const fail = (reason: string) => {
+      options.onError?.(model.publicId, reason.slice(0, 120));
+      // Failed responses must be retryable on the next selection. Keeping a
+      // rejected/null promise here would turn one network wobble into a permanent
+      // failure for the lifetime of the showroom page.
+      if (modelCache.get(model.url) === loading) modelCache.delete(model.url);
+      resolve(null);
+    };
     const loader = new GLTFLoader();
     // Compressed files are the normal case for AI-tool exports; without this the
     // room silently keeps the photograph for exactly the models it was built for.
@@ -179,8 +191,7 @@ export const loadModel = (
         try {
           const scene = gltf.scene || (gltf.scenes && gltf.scenes[0]);
           if (!scene) {
-            options.onError?.(model.publicId, 'the file contains no scene');
-            resolve(null);
+            fail('The published GLB contains no scene.');
             return;
           }
           const { size, triangles } = normalise(scene);
@@ -224,61 +235,19 @@ export const loadModel = (
           // reference lets the loader's copy be collected.
           resolve({ root, size, disposables, triangles });
         } catch (error: any) {
-          options.onError?.(model.publicId, String(error?.message || error).slice(0, 120));
-          resolve(null);
+          fail(String(error?.message || error || 'The published GLB could not be parsed.'));
         }
       },
       undefined,
       (error: any) => {
-        /*
-         * A failed fetch is reported, not thrown.
-         *
-         * This is the path a truncated offline copy takes, and the path a product
-         * whose model was archived between the listing and the fetch takes. In both
-         * cases the photograph behind it stays visible, so the counter is never
-         * empty — the customer sees the product, just not in 3D.
-         */
-        options.onError?.(model.publicId, String(error?.message || error || 'the file could not be fetched').slice(0, 120));
-        resolve(null);
+        /* A network, decode or unpublish failure leaves the photograph in place. */
+        fail(String(error?.message || error || 'The published GLB could not be fetched.'));
       },
     );
   });
 
   modelCache.set(model.url, loading);
   return loading;
-};
-
-/**
- * Start fetching the published models' bytes as soon as the listing lands.
- *
- * The room builds zones lazily, so without this the first walk into a department
- * pays for a multi-megabyte download *while the customer is looking at an empty
- * counter*. Warming the bytes here — right after the listing arrives, before any
- * department is opened — means the later `loader.load` finds the response in the
- * HTTP cache and placement is a parse away rather than a download away.
- *
- * Bytes only, deliberately: the parsed scene is NOT built here (holding every
- * model's geometry for a room that may never show it is how a phone runs out of
- * GPU memory), and nothing is written into the service worker's offline cache
- * (saving for offline is the customer's decision, not a side effect of looking —
- * see the `model-save` contract in public/sw.js).
- *
- * Bounded and polite: a small total budget so a catalogue that grows to forty-five
- * models does not prefetch them all, and `saveData` / 2G connections are left
- * alone — a customer on a metered link should not pay for models they may never
- * open.
- */
-export const warmModelBytes = (models: PublishedModel[]): void => {
-  if (!models.length || typeof fetch !== 'function') return;
-  const connection = (navigator as any)?.connection;
-  if (connection && (connection.saveData === true || /(^|[^0-9])2g/.test(String(connection.effectiveType || '')))) return;
-  const budget = 12 * 1024 * 1024;
-  let promised = 0;
-  for (const model of models) {
-    promised += model.byteSize || 0;
-    if (promised > budget) break;
-    fetch(model.url, { cache: 'force-cache' }).catch(() => undefined);
-  }
 };
 
 /** How many distinct models are currently held. Measured, not estimated. */

@@ -198,7 +198,6 @@ export const buildZone = (
 
     group.userData.catalogueId = placement.publicId;
     group.userData.representational = Boolean(placement.representational);
-    group.userData.model = placement.model;
     group.userData.print = true;
 
     root.add(group);

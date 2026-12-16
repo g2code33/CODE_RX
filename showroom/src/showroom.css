@@ -917,6 +917,22 @@
 }
 
 .inspection-back:hover { color: #16181d; }
+/* --------------------------------------------------- published GLB status */
+
+.inspection-model-status {
+  margin: 10px 0 0;
+  border-left: 2px solid #96a79a;
+  padding: 2px 0 2px 9px;
+  color: #68726b;
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.inspection-model-status.is-loading { border-left-color: #4a8d61; color: #45634c; }
+.inspection-model-status.is-ready { border-left-color: #278248; color: #315b3b; }
+.inspection-model-status.is-failed { border-left-color: #bf5a52; color: #8f3832; }
+.inspection-model-status.is-unavailable { border-left-color: #bf8b35; color: #785b2a; }
+
 /* -------------------------------------------------------- offline model save */
 
 /**

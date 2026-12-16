@@ -504,12 +504,14 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
 
       const data = (rows.results || []).map((row: any) => ({
         publicId: row.publicId,
+        modelId: row.id,
+        checksum: String(row.checksum_sha256),
         // Versioned by checksum: a replaced model gets a new URL, so no cache —
         // browser, service worker or edge — can serve the old geometry after a
         // replacement. That is what makes `url` safe to `immutable` below.
         url: `/api/business/products/models/${row.publicId}.glb?v=${String(row.checksum_sha256).slice(0, 12)}`,
-        byteSize: row.byte_size,
-        triangles: row.triangle_count,
+        byteSize: Number(row.byte_size),
+        triangles: row.triangle_count === null ? null : Number(row.triangle_count),
         updatedAt: row.updated_at,
       }));
       return c.json({ success: true, data, meta: { productsWithModel: data.length } });

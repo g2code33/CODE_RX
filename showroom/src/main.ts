@@ -19,7 +19,7 @@ import { Stage, type StageMetrics } from './stage';
 import { BAR_ORDER, DEPARTMENTS, departmentById, type DepartmentId } from './layout';
 import { ZONES, PLACEMENT_INDEX, placementOf, neighboursOf, visibleZones, setGallery, setProducts, photographableCount, nameOfProduct, photosOf } from './catalogue';
 import { PhotoViewer } from './photos';
-import { warmModelBytes, type PublishedModel } from './models3d';
+import type { PublishedModel } from './models3d';
 import { InspectionSource } from './inspection-data';
 import { InspectionPanel } from './inspection-panel';
 import { SetupBench, type BenchState } from './setup-bench';
@@ -39,6 +39,8 @@ interface ShowroomHost {
    * an engine that never built a room has no room to reload.
    */
   reloadCatalogue?(): void;
+  /** Revalidate the server's versioned model listing without rebuilding the room. */
+  refreshModels?(): Promise<void>;
   /**
    * The selection the showroom has asked the site to hold.
    *
@@ -201,35 +203,66 @@ const CATALOGUE_DEADLINE_MS = 12_000;
  * Either order works because both sides write to this one place.
  */
 let publishedModels: PublishedModel[] = [];
+type ModelAvailability = 'loading' | 'ready' | 'unavailable';
+type ProductModelState = 'loading' | 'ready' | 'failed' | 'no-model' | 'unavailable';
+let modelAvailability: ModelAvailability = 'loading';
+const productModelStates = new Map<string, ProductModelState>();
+const productModelErrors = new Map<string, string>();
 
 /**
  * The room's "here are the models" hook, installed by `boot`.
  *
- * Needed because `loadGallery` is module-level and the stage is not: an earlier
- * version of this file called `stage?.setPublishedModels(...)` from here, which is a
- * `ReferenceError` rather than a no-op, and the error was swallowed by the same
- * `catch` that treats a malformed catalogue as an empty one. The visible symptom was
- * subtle and expensive: the room worked, the photographs worked, the models were
- * silently never placed. A module-level setter is the smallest correct shape — the
- * listing still arrives in either order, and nothing reaches across scopes.
+ * The room starts before the API answers. This indirection lets the model list be
+ * applied in either order without coupling the fetch to the renderer lifecycle.
  */
 let applyPublishedModels: ((models: PublishedModel[]) => void) | null = null;
 /** The published model for one product, in the shape the panel needs. */
-const modelFor = (publicId: string): { url: string; byteSize: number } | null => {
-  const entry = publishedModels.find((model) => model.publicId === publicId);
-  return entry ? { url: entry.url, byteSize: entry.byteSize } : null;
-};
+const modelFor = (publicId: string): PublishedModel | null =>
+  publishedModels.find((model) => model.publicId === publicId) ?? null;
 
 const modelUrlFor = (publicId: string): string | null => modelFor(publicId)?.url ?? null;
 
+const receivePublishedModels = (response: any): boolean => {
+  if (!Array.isArray(response?.data)) {
+    modelAvailability = 'unavailable';
+    return false;
+  }
+  publishedModels = response.data.flatMap((row: any): PublishedModel[] => {
+    if (!row || typeof row.publicId !== 'string' || typeof row.url !== 'string') return [];
+    let url: URL;
+    try { url = new URL(row.url, window.location.origin); }
+    catch { return []; }
+    const checksum = String(row.checksum || '');
+    const version = url.searchParams.get('v') || '';
+    if (url.origin !== window.location.origin
+      || !/^\/api\/business\/products\/models\/[\w.-]+\.glb$/.test(url.pathname)
+      || !/^[a-f0-9]{64}$/i.test(checksum)
+      || version.toLowerCase() !== checksum.slice(0, 12).toLowerCase()) return [];
+    return [{
+      publicId: row.publicId,
+      modelId: String(row.modelId || ''),
+      checksum,
+      url: `${url.pathname}?${url.searchParams.toString()}`,
+      byteSize: Number(row.byteSize) || 0,
+      triangles: row.triangles === null || row.triangles === undefined
+        ? null
+        : Number.isFinite(Number(row.triangles)) ? Number(row.triangles) : null,
+      updatedAt: typeof row.updatedAt === 'string' ? row.updatedAt : null,
+    }];
+  });
+  modelAvailability = response?.meta?.available === false ? 'unavailable' : 'ready';
+  applyPublishedModels?.(publishedModels);
+  return true;
+};
 
-const fetchJson = async (url: string): Promise<any> => {
+const fetchJson = async (url: string, init: RequestInit = {}): Promise<any> => {
   try {
     const response = await fetch(url, {
-      headers: { Accept: 'application/json' },
-      signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal
+      ...init,
+      headers: { Accept: 'application/json', ...(init.headers || {}) },
+      signal: init.signal ?? (typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal
         ? AbortSignal.timeout(CATALOGUE_DEADLINE_MS)
-        : undefined,
+        : undefined),
     });
     return response.ok ? await response.json() : null;
   } catch {
@@ -270,20 +303,9 @@ const loadGallery = async (): Promise<void> => {
     }
     const entries = Array.isArray(galleryResponse?.data) ? galleryResponse.data : [];
     setGallery(entries);
-    /*
-     * Published models are handed to the stage, not kept here.
-     *
-     * `stage` may still be null on a first boot (this runs after the room is built,
-     * by design), so the listing is remembered and applied by `boot` below. A room
-     * that opened on photographs therefore upgrades to models in place, without a
-     * rebuild and without a flicker.
-     */
-    const models = Array.isArray(modelResponse?.data) ? modelResponse.data : [];
-    publishedModels = models;
-    applyPublishedModels?.(models);
-    // Fetch the bytes now so entering a department later is a parse, not a
-    // download. Bounded and connection-aware; see `warmModelBytes`.
-    warmModelBytes(models);
+    // The published model listing is a metadata-only read. GLB bytes are fetched
+    // only when a customer selects a product that actually has a model.
+    receivePublishedModels(modelResponse);
   } catch {
     // A malformed answer is the same as no answer: no photographs, no products.
   }
@@ -329,6 +351,23 @@ const boot = (): ShowroomHost | null => {
   let stage: Stage | null = null;
   let currentDepartment: DepartmentId = 'overview';
   let currentSelection: string | null = null;
+  let refreshModelsInFlight: Promise<void> | null = null;
+  let modelRefreshTimer = 0;
+  let disposed = false;
+  const refreshModels = (): Promise<void> => {
+    if (disposed) return Promise.resolve();
+    if (refreshModelsInFlight) return refreshModelsInFlight;
+    refreshModelsInFlight = (async () => {
+      const response = await fetchJson('/api/business/products/models?for=showroom', { cache: 'no-store' });
+      if (disposed) return;
+      const received = receivePublishedModels(response);
+      if (received && currentSelection) void renderPanel();
+    })().finally(() => { refreshModelsInFlight = null; });
+    return refreshModelsInFlight;
+  };
+  const onModelRefreshVisibility = () => {
+    if (!document.hidden) void refreshModels();
+  };
 
   /* --------------------------------------------------------- category bar */
 
@@ -515,21 +554,34 @@ const boot = (): ShowroomHost | null => {
        * two counters make the difference observable, so "the model is showing" can be
        * checked rather than assumed, and a failure is reported instead of swallowed.
        */
-      onModelReady: () => {
+      onModelState: (publicId, state, reason) => {
+        productModelStates.set(publicId, state);
+        if (reason) productModelErrors.set(publicId, reason);
+        else if (state !== 'failed') productModelErrors.delete(publicId);
+        host.dispatchEvent(new CustomEvent('showroom:model-state', {
+          detail: { publicId, state, reason: reason || null },
+        }));
+        if (currentSelection === publicId) void renderPanel();
+      },
+      onModelReady: (publicId) => {
         host.dataset.modelCount = String(stage?.placedModelCount() ?? 0);
         host.dataset.publishedModelCount = String(stage?.publishedModelCount() ?? 0);
         host.dispatchEvent(new CustomEvent('showroom:model-ready', {
           detail: {
+            publicId,
             placed: stage?.placedModelCount() ?? 0,
             published: stage?.publishedModelCount() ?? 0,
             failures: failedModels,
           },
         }));
+        if (currentSelection === publicId) composeInspection(publicId);
       },
       onModelFailure: (publicId, reason) => {
         failedModels += 1;
+        productModelErrors.set(publicId, reason);
         host.dataset.modelFailureCount = String(failedModels);
         host.dispatchEvent(new CustomEvent('showroom:model-failed', { detail: { publicId, reason } }));
+        if (currentSelection === publicId) void renderPanel();
       },
       /*
        * Publish how many photographs are standing on the counters. With a model
@@ -1151,6 +1203,10 @@ const boot = (): ShowroomHost | null => {
       panel.render({
         data: null, offline: false, loading: true, index: 0, total: 0,
         quantity: 1, addedQuantity: 0, compatibility: [], compatibilityLoading: false,
+        model: modelFor(id),
+        modelStatus: productModelStates.get(id)
+          ?? (modelFor(id) ? 'loading' : modelAvailability === 'ready' ? 'no-model' : 'unavailable'),
+        modelLoadError: productModelErrors.get(id) ?? null,
       });
       await inspectionSource.load();
       if (currentSelection !== id) return;
@@ -1174,6 +1230,9 @@ const boot = (): ShowroomHost | null => {
       compatibility: data?.compatibility ?? [],
       compatibilityLoading: Boolean(data),
       model: modelFor(id),
+      modelStatus: productModelStates.get(id)
+        ?? (modelFor(id) ? 'loading' : modelAvailability === 'ready' ? 'no-model' : 'unavailable'),
+      modelLoadError: productModelErrors.get(id) ?? null,
       modelSaved: savedModels.get(id) ?? 'unknown',
       modelSaving: savingModels.has(id),
       modelError: modelErrors.get(id) ?? null,
@@ -1207,6 +1266,9 @@ const boot = (): ShowroomHost | null => {
         addedQuantity: addedCount(id),
         compatibility: notes,
         model: modelFor(id),
+        modelStatus: productModelStates.get(id)
+          ?? (modelFor(id) ? 'loading' : modelAvailability === 'ready' ? 'no-model' : 'unavailable'),
+        modelLoadError: productModelErrors.get(id) ?? null,
         modelSaved: savedModels.get(id) ?? 'unknown',
         modelSaving: savingModels.has(id),
         modelError: modelErrors.get(id) ?? null,
@@ -1502,10 +1564,15 @@ const boot = (): ShowroomHost | null => {
 
   syncBar('overview');
   buildChips('overview');
+  document.addEventListener('visibilitychange', onModelRefreshVisibility);
+  modelRefreshTimer = window.setInterval(() => {
+    if (!document.hidden) void refreshModels();
+  }, 30_000);
 
   return {
     select: (publicId: string | null) => stage?.selectProduct(publicId),
     goTo: (department: DepartmentId) => stage?.goToDepartment(department),
+    refreshModels,
     /**
      * The catalogue has arrived after the room was built.
      *
@@ -1607,6 +1674,8 @@ const boot = (): ShowroomHost | null => {
       }),
     },
     dispose: () => {
+      if (disposed) return;
+      disposed = true;
       canvas.removeEventListener('pointerdown', onPointerDown);
       canvas.removeEventListener('pointermove', onPointerMove);
       canvas.removeEventListener('pointerup', onPointerUp);
@@ -1617,6 +1686,8 @@ const boot = (): ShowroomHost | null => {
       productList?.removeEventListener('click', onChipClick);
       backButton?.removeEventListener('click', onBack);
       window.removeEventListener('resize', onResize);
+      document.removeEventListener('visibilitychange', onModelRefreshVisibility);
+      window.clearInterval(modelRefreshTimer);
       window.clearTimeout(pairingTimer);
       panel.dispose();
       bench.dispose();

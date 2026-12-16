@@ -19,14 +19,15 @@
 import * as THREE from 'three';
 import { CameraRig, type Pose } from './camera';
 import { buildRoom, type RoomParts } from './room';
-import { createPalette, disposeModels, modelCacheSize, type Palette } from './models';
+import { createPalette, disposeModels, type Palette } from './models';
 import { buildIsland } from './fixtures';
 import {
   DEPARTMENTS, ISLAND, OVERVIEW, departmentById, type DepartmentId, type Department,
 } from './layout';
 import { visibleZones, PLACED_COUNT, zoneOf, photosOf } from './catalogue';
 import { applyPrintPhoto, type PhotoPrintParts } from './prints';
-import { loadModel, releaseAllModels, type PublishedModel } from './models3d';
+import type { PublishedModel } from './models3d';
+type ModelRuntime = typeof import('./models3d');
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
 /**
@@ -89,6 +90,8 @@ export interface StageOptions {
   onPhotoState?: (loaded: number, expected: number) => void;
   /** A published photograph that would not load. Never replaced with a stand-in. */
   onPhotoFailure?: (url: string) => void;
+  /** A published 3D model's selection-scoped loading state. */
+  onModelState?: (publicId: string, state: 'loading' | 'ready' | 'failed' | 'no-model' | 'unavailable', reason?: string) => void;
   /** A published 3D model could not be loaded. The photograph stays on the stand. */
   onModelFailure?: (publicId: string, reason: string) => void;
   /** A model was placed in the room, so the host can say so. */
@@ -164,8 +167,19 @@ export class Stage {
    */
   private publishedModels = new Map<string, PublishedModel>();
 
-  /** Models already placed on a counter, so a rebuild does not re-place them. */
+  /** The GLTF loader module is fetched only when a selected product has a model. */
+  private modelRuntime: ModelRuntime | null = null;
+
+  private modelRuntimePromise: Promise<ModelRuntime> | null = null;
+
+  /** Only the actively inspected model is resident; photos remain for other products. */
   private readonly placedModels = new Map<string, THREE.Group>();
+
+  /** Content identity of each model currently attached to a placement. */
+  private readonly placedModelUrls = new Map<string, string>();
+
+  /** Deduplicates concurrent selections of the same published version. */
+  private readonly modelLoads = new Map<string, string>();
 
   private readonly photoLoader = new THREE.TextureLoader();
 
@@ -417,16 +431,42 @@ export class Stage {
    */
   setPublishedModels(models: PublishedModel[]): void {
     if (this.disposed) return;
-    this.publishedModels = new Map(models.map((model) => [model.publicId, model]));
-    // Models that are no longer published must stop being drawn; a product whose
-    // model was archived goes back to its photograph.
+    const next = new Map(models.map((model) => [model.publicId, model]));
+    const replacedSelection = this.selectedId && this.placedModels.has(this.selectedId)
+      && this.placedModelUrls.get(this.selectedId) !== next.get(this.selectedId)?.url
+      ? this.selectedId
+      : null;
+    this.publishedModels = next;
+
+    // Publication and replacement are live data. A removed model returns to its
+    // photo; a replacement releases the old GLB and loads the new checksum URL.
     [...this.placedModels.keys()].forEach((publicId) => {
-      if (!this.publishedModels.has(publicId)) this.restorePrint(publicId);
+      if (this.placedModelUrls.get(publicId) !== next.get(publicId)?.url) {
+        this.restorePrint(publicId);
+      }
     });
-    this.zones.forEach((zone) => {
-      if (!zone.built) return;
-      zone.prints.forEach((_parts, publicId) => { void this.placeModelFor(publicId); });
-    });
+
+    if (this.selectedId) {
+      if (next.has(this.selectedId)) void this.placeModelFor(this.selectedId);
+      else this.options.onModelState?.(this.selectedId, 'no-model');
+    }
+    if (replacedSelection && next.has(replacedSelection)) {
+      this.options.onModelState?.(replacedSelection, 'loading');
+    }
+  }
+
+  /** Load the GLTF parser code only when model geometry is actually requested. */
+  private getModelRuntime(): Promise<ModelRuntime> {
+    if (!this.modelRuntimePromise) {
+      this.modelRuntimePromise = import('./models3d').then((runtime) => {
+        this.modelRuntime = runtime;
+        return runtime;
+      }).catch((error) => {
+        this.modelRuntimePromise = null;
+        throw error;
+      });
+    }
+    return this.modelRuntimePromise;
   }
 
   /** How many products have a published model, for the host's readout. */
@@ -470,50 +510,118 @@ export class Stage {
    */
   private async placeModelFor(publicId: string): Promise<void> {
     const published = this.publishedModels.get(publicId);
-    if (!published || this.disposed) return;
+    if (this.disposed) return;
+    if (!published) {
+      this.options.onModelState?.(publicId, 'no-model');
+      return;
+    }
+
+    const placedUrl = this.placedModelUrls.get(publicId);
+    if (this.placedModels.has(publicId) && placedUrl === published.url) {
+      this.options.onModelState?.(publicId, 'ready');
+      return;
+    }
+    if (this.placedModels.has(publicId)) this.restorePrint(publicId);
+    if (this.modelLoads.get(publicId) === published.url) return;
+
+    const zoneId = zoneOf(publicId);
+    const zone = zoneId ? this.zones.get(zoneId) : undefined;
+    const group = zone?.placementGroups.get(publicId);
+    if (!group || !group.parent) {
+      this.options.onModelState?.(publicId, 'unavailable', 'A published product photo is needed to place this model in the showroom.');
+      return;
+    }
+
+    this.modelLoads.set(publicId, published.url);
+    this.options.onModelState?.(publicId, 'loading');
+    let runtime: ModelRuntime;
+    try {
+      runtime = await this.getModelRuntime();
+    } catch (error: any) {
+      if (this.modelLoads.get(publicId) === published.url) this.modelLoads.delete(publicId);
+      const reason = String(error?.message || error || 'The 3D model loader could not be downloaded.');
+      this.options.onModelFailure?.(publicId, reason);
+      if (this.selectedId === publicId && this.publishedModels.get(publicId)?.url === published.url) {
+        this.options.onModelState?.(publicId, 'failed');
+      }
+      return;
+    }
+    if (this.disposed || this.selectedId !== publicId
+      || this.publishedModels.get(publicId)?.url !== published.url || !group.parent) {
+      if (this.modelLoads.get(publicId) === published.url) this.modelLoads.delete(publicId);
+      return;
+    }
+
+    let loaded: Awaited<ReturnType<ModelRuntime['loadModel']>>;
+    try {
+      loaded = await runtime.loadModel(published, {
+        onError: (id, reason) => {
+          this.options.onModelFailure?.(id, reason);
+        },
+      });
+    } catch (error: any) {
+      if (this.modelLoads.get(publicId) === published.url) this.modelLoads.delete(publicId);
+      const reason = String(error?.message || error || 'The published GLB could not be loaded.');
+      this.options.onModelFailure?.(publicId, reason);
+      if (this.selectedId === publicId && this.publishedModels.get(publicId)?.url === published.url) {
+        this.options.onModelState?.(publicId, 'failed');
+      }
+      return;
+    }
+    if (this.modelLoads.get(publicId) === published.url) this.modelLoads.delete(publicId);
+    if (!loaded) {
+      if (this.selectedId === publicId && this.publishedModels.get(publicId)?.url === published.url) {
+        this.options.onModelState?.(publicId, 'failed');
+      }
+      return;
+    }
+
+    // A selection, zone or PHANTOM publication can change while the file is in
+    // flight. Never attach a stale version or keep an unneeded parsed scene alive.
+    if (this.disposed || this.selectedId !== publicId
+      || this.publishedModels.get(publicId)?.url !== published.url
+      || !group.parent) {
+      const stillPlaced = [...this.placedModelUrls.values()].includes(published.url);
+      if (!stillPlaced) this.modelRuntime?.releaseModel(published.url);
+      return;
+    }
     if (this.placedModels.has(publicId)) return;
 
-    const group = this.zones.get(zoneOf(publicId) ?? this.department)?.placementGroups.get(publicId);
-    if (!group) return;
-
-    const loaded = await loadModel(published, {
-      onError: (id, reason) => this.options.onModelFailure?.(id, reason),
-    });
-    if (!loaded || this.disposed) return;
-    // The zone may have been released while the model was downloading; placing into
-    // a detached group would hold the GPU memory with nothing on screen.
-    if (!group.parent) return;
-    if (this.placedModels.has(publicId)) return;
-
-    /*
-     * The model stands where the print stood, and the print is hidden rather than
-     * destroyed: the same placement group carries the dimming state and the hit
-     * target the room already relies on, so swapping the *child* keeps selection,
-     * focus and inspection working with no second code path.
-     */
-    const print = this.zones.get(zoneOf(publicId) ?? this.department)?.prints.get(publicId);
+    /* The model replaces this product's photo in the same selectable group. */
+    const print = zone?.prints.get(publicId);
     if (print) print.print.visible = false;
     this.syncPrintReadout();
 
     group.add(loaded.root);
     this.placedModels.set(publicId, loaded.root);
+    this.placedModelUrls.set(publicId, published.url);
     group.userData.model3d = true;
     group.userData.triangles = loaded.triangles;
-    // Focus targets are computed per placement group, so the new child must inherit
-    // the dimming preparation or selecting a 3D product would not dim the others.
     this.focusTargets.set(publicId, prepareForDimming(group));
     this.applySelectionFocus();
     this.refreshHitTargets();
+
+    // The print's box may have been much smaller than the actual GLB. Update the
+    // framing anchor from transformed model bounds and solve the inspection again.
+    if (zone) {
+      zone.anchors.set(publicId, new THREE.Box3().setFromObject(group).getCenter(new THREE.Vector3()));
+    }
+    if (this.selectedId === publicId && zone?.anchors.has(publicId)) {
+      this.rig.travelToInspection(this.inspectionPose(publicId, zone.anchors.get(publicId)!), 180);
+    }
+    this.options.onModelState?.(publicId, 'ready');
     this.options.onModelReady?.(publicId, loaded.triangles);
   }
 
-  /** Put the photograph back and drop the model's GPU resources. */
+  /** Put the product photo back and free its versioned model resources. */
   private restorePrint(publicId: string): void {
     const placed = this.placedModels.get(publicId);
+    const url = this.placedModelUrls.get(publicId);
     if (!placed) return;
     placed.removeFromParent();
-    placed.clear();
     this.placedModels.delete(publicId);
+    this.placedModelUrls.delete(publicId);
+    if (url) this.modelRuntime?.releaseModel(url);
     this.zones.forEach((zone) => {
       const parts = zone.prints.get(publicId);
       if (parts) parts.print.visible = true;
@@ -522,6 +630,7 @@ export class Stage {
     const group = this.zones.get(zoneOf(publicId) ?? this.department)?.placementGroups.get(publicId);
     if (group) {
       delete group.userData.model3d;
+      delete group.userData.triangles;
       this.focusTargets.set(publicId, prepareForDimming(group));
       this.applySelectionFocus();
       this.refreshHitTargets();
@@ -582,14 +691,8 @@ export class Stage {
     });
     this.syncPrintReadout();
 
-    /*
-     * Then upgrade any product that has a published model.
-     *
-     * Not awaited: the room must be usable the moment it is built, and a model is a
-     * 5-20 MB download that would otherwise hold the first frame. The photograph is
-     * what the customer sees until the model is ready — never an empty counter.
-     */
-    zone.prints.forEach((_parts, publicId) => { void this.placeModelFor(publicId); });
+    // Published model files are never fetched while building a zone. The product
+    // photograph remains until the visitor deliberately selects that product.
   }
 
   /**
@@ -688,14 +791,9 @@ export class Stage {
       const publicIds = Array.from(zone.placementGroups.keys());
       publicIds.forEach((publicId) => {
         this.focusTargets.delete(publicId);
-        /*
-         * The zone's root — and with it the model standing in it — is about to
-         * be torn down. Forget the model here too, or the next visit early-
-         * returns on a ghost entry: the counter would rebuild its photograph
-         * with nothing behind it, which is the very "photo instead of the
-         * model" bug this room had on first release.
-         */
-        this.placedModels.delete(publicId);
+        // Unload a selected model before its zone disappears. This releases its
+        // parsed geometry/textures as well as the visible placement.
+        this.restorePrint(publicId);
       });
       releaseZone(zone);
       resident -= 1;
@@ -726,7 +824,10 @@ export class Stage {
 
     this.zones.forEach((zone, id) => {
       const publicIds = Array.from(zone.placementGroups.keys());
-      publicIds.forEach((publicId) => this.focusTargets.delete(publicId));
+      publicIds.forEach((publicId) => {
+        this.focusTargets.delete(publicId);
+        this.restorePrint(publicId);
+      });
       if (zone.built) {
         releaseZone(zone);
         zone.built = false;
@@ -751,13 +852,9 @@ export class Stage {
     }
     this.refreshHitTargets();
     if (this.selectedId) this.applySelectionFocus();
-    // The zones were rebuilt from the new catalogue; placements that were showing a
-    // model have had it detached with them, so the swap is made again.
-    this.placedModels.clear();
-    this.zones.forEach((zone) => {
-      if (!zone.built) return;
-      zone.prints.forEach((_parts, publicId) => { void this.placeModelFor(publicId); });
-    });
+    // A catalog refresh rebuilds the photos but must not eagerly fetch every GLB.
+    // Re-request only the one product the visitor is still inspecting.
+    if (this.selectedId) void this.placeModelFor(this.selectedId);
   }
 
   private refreshHitTargets(): void {
@@ -811,6 +908,7 @@ export class Stage {
     }
     const zoneId = zoneOf(publicId);
     if (!zoneId) return;
+    if (this.selectedId && this.selectedId !== publicId) this.restorePrint(this.selectedId);
 
     // Selecting a product in another department moves the customer to it, then
     // inspects. That is how a neighbour, a chip or a search result behaves when the
@@ -842,6 +940,7 @@ export class Stage {
       this.selectedId = publicId;
       this.applySelectionFocus();
       this.options.onSelect?.({ publicId, department: zoneId });
+      void this.placeModelFor(publicId);
       return;
     }
 
@@ -856,6 +955,7 @@ export class Stage {
 
     this.applySelectionFocus();
     this.options.onSelect?.({ publicId, department: zoneId });
+    void this.placeModelFor(publicId);
   }
 
   /**
@@ -1012,6 +1112,8 @@ export class Stage {
   }
 
   private clearSelection(): void {
+    const previous = this.selectedId;
+    if (previous) this.restorePrint(previous);
     this.selectedId = null;
     this.focusElapsed = 0;
     this.rig.clearInspection();
@@ -1635,7 +1737,7 @@ export class Stage {
       quality: this.qualityLevel,
       memoryBytes: this.measureMemory(),
       residentZones: resident,
-      modelKinds: modelCacheSize(),
+      modelKinds: this.modelRuntime?.modelCacheSize() ?? 0,
     };
   }
 
@@ -1766,9 +1868,13 @@ export class Stage {
     this.photoTextures.clear();
     // Models parse their own textures and materials, so they are freed by their own
     // module rather than by the palette or the zone teardown above.
-    this.placedModels.forEach((root) => { root.removeFromParent(); root.clear(); });
+    this.placedModels.forEach((root) => root.removeFromParent());
     this.placedModels.clear();
-    releaseAllModels();
+    this.placedModelUrls.clear();
+    this.modelLoads.clear();
+    // The GLTF module remains unloaded for sessions that never select a model.
+    // If it was used, release its parsed scenes before the renderer disappears.
+    this.modelRuntime?.releaseAllModels();
     this.zones.clear();
     this.focusTargets.clear();
 
