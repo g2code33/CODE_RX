@@ -13,10 +13,79 @@
  *
  * There is no `viteSingleFile` here: the showroom *is* the deferred chunk.
  */
-import { defineConfig } from 'vite';
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { defineConfig, type Plugin } from 'vite';
 import { fileURLToPath } from 'node:url';
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+
+const sha256 = (bytes: Uint8Array | string): string =>
+  createHash('sha256').update(bytes).digest('hex');
+
+/**
+ * Emit a complete runtime manifest from Rollup's actual output graph.
+ *
+ * The room uses fixed URLs for its entry and stylesheet but content-hashed
+ * filenames for code-split dependencies. The manifest therefore records every
+ * static and dynamic import reachable from the room entry, plus the same-origin
+ * Draco decoders needed to open saved compressed GLB models. The admin preview
+ * entry is intentionally excluded.
+ */
+const showroomManifest = (): Plugin => ({
+  name: 'showroom-runtime-manifest',
+  apply: 'build',
+  writeBundle(options, bundle) {
+    const entry = Object.values(bundle).find((item) =>
+      item.type === 'chunk' && item.isEntry && item.name === 'main');
+    if (!entry || entry.type !== 'chunk') throw new Error('Showroom main entry was not emitted');
+
+    const reachable = new Set<string>();
+    const visit = (fileName: string): void => {
+      if (reachable.has(fileName)) return;
+      reachable.add(fileName);
+      const chunk = bundle[fileName];
+      if (!chunk || chunk.type !== 'chunk') throw new Error(`Missing showroom runtime chunk: ${fileName}`);
+      for (const dependency of [...chunk.imports, ...chunk.dynamicImports]) visit(dependency);
+    };
+    visit(entry.fileName);
+
+    const files = [...reachable].map((fileName) => ({
+      url: `/showroom/${fileName}`,
+      path: join(options.dir || here('../dist/showroom'), fileName),
+    }));
+    const stylesheet = Object.values(bundle).find((item) =>
+      item.type === 'asset' && item.fileName === 'showroom.css');
+    if (!stylesheet || stylesheet.type !== 'asset') throw new Error('Showroom stylesheet was not emitted');
+    files.push({
+      url: '/showroom/showroom.css',
+      path: join(options.dir || here('../dist/showroom'), 'showroom.css'),
+    });
+
+    const draco = ['draco_wasm_wrapper.js', 'draco_decoder.wasm', 'draco_decoder.js'].map((name) => ({
+      url: `/draco/${name}`,
+      path: here(`../public/draco/${name}`),
+    }));
+    const actualFiles = [...files, ...draco].map(({ url, path }) => {
+      // Read the final bytes from disk, after Vite/Rollup have finished applying
+      // output transforms. Hashing bundle.code here was subtly wrong for entry
+      // chunks and CSS: those hooks can still alter their emitted byte streams.
+      const bytes = readFileSync(path);
+      return { url, sha256: sha256(bytes), size: bytes.byteLength };
+    }).sort((a, b) => a.url.localeCompare(b.url));
+    const version = sha256(actualFiles.map(({ url, sha256: digest }) => `${url}:${digest}`).join('\n')).slice(0, 24);
+    const manifest = {
+      schema: 1,
+      version,
+      entry: '/showroom/showroom.js',
+      stylesheet: '/showroom/showroom.css',
+      assets: actualFiles,
+    };
+    writeFileSync(join(options.dir || here('../dist/showroom'), 'showroom-manifest.json'),
+      `${JSON.stringify(manifest, null, 2)}\n`);
+  },
+});
 
 export default defineConfig({
   // Absolute base: the chunk is fetched from `/showroom/` regardless of the
@@ -55,6 +124,7 @@ export default defineConfig({
         return next === code ? null : { code: next, map: null };
       },
     },
+    showroomManifest(),
   ],
   build: {
     outDir: here('../dist/showroom'),

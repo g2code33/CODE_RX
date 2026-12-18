@@ -25,7 +25,7 @@ import {
   DEPARTMENTS, ISLAND, OVERVIEW, departmentById, type DepartmentId, type Department,
 } from './layout';
 import { visibleZones, PLACED_COUNT, zoneOf, photosOf } from './catalogue';
-import { applyPrintPhoto, type PhotoPrintParts } from './prints';
+import { applyPrintPhoto } from './prints';
 import type { PublishedModel } from './models3d';
 type ModelRuntime = typeof import('./models3d');
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';

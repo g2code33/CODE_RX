@@ -1,2 +1,14 @@
 /draco/*
   Cache-Control: public, max-age=31536000, immutable
+
+/showroom/showroom-manifest.json
+  Cache-Control: no-store, no-cache, must-revalidate
+
+/showroom/showroom.js
+  Cache-Control: no-cache, must-revalidate
+
+/showroom/showroom.css
+  Cache-Control: no-cache, must-revalidate
+
+/showroom/chunk-*.js
+  Cache-Control: public, max-age=31536000, immutable

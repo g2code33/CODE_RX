@@ -4,6 +4,8 @@
 **Scope:** Phases 1–11 (earlier rounds) plus Phase 12–13 (this round).
 **Status:** local work only. Nothing pushed, tagged, released or deployed. No pull request opened.
 
+> **Measurement correction — 2026-12-18:** The measurements below describe the build produced for this report, not the current checkout. The current showroom build splits its runtime across the entry and imported chunks; the earlier asset-only measurement counted the entry file but omitted its dependencies. The current build's complete reachable runtime is **209,432 bytes (204.5 KiB gzip)** plus **5,553 bytes (5.4 KiB gzip)** of CSS, or **209.9 KiB total**. `scripts/showroom-performance.mjs` now follows the room entry's imports, verifies those chunks were fetched, and enforces a **220 KiB** budget on the full runtime. This correction supersedes the historical bundle and payload figures below; the other results remain historical to the report date.
+
 ---
 
 ## 1. Summary

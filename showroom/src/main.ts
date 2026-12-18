@@ -1,8 +1,8 @@
 /**
  * Showroom entry point.
  *
- * Keeps the prototype's contract — `boot()`, `dispose()`, refusal by event — and
- * adds the full department experience:
+ * Owns the engine lifecycle — `boot()`, `dispose()`, refusal by event — and
+ * provides the full department experience:
  *
  *   - a bottom-centred floating category bar with all seven departments,
  *   - a persistent selection indicator that survives department changes,
@@ -1752,10 +1752,16 @@ if (host) {
   host.dispatchEvent(new CustomEvent('showroom:engine-ready'));
   // A second boot on the same element would create a second Stage and therefore a
   // second animation loop. The element itself is the guard.
-  document.addEventListener('showroom:host-dispose', () => {
+  const onHostDispose = (event: Event) => {
+    // React dispatches on the exact mount node. The document-level event remains
+    // supported for the standalone browser suites, but a mount-local dispose
+    // must never tear down a different showroom entered in another tab/instance.
+    if (event.target !== host && event.target !== document) return;
     host.__showroom?.dispose();
     delete host.__showroom;
-  });
+    document.removeEventListener('showroom:host-dispose', onHostDispose);
+  };
+  document.addEventListener('showroom:host-dispose', onHostDispose);
 }
 
 /** Re-exported so the test suite can assert the plan against the catalogue. */

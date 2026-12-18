@@ -57,6 +57,16 @@ const server = http.createServer((req, res) => {
 const port = await new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)));
 const BASE = `http://127.0.0.1:${port}`;
 
+/* The direct showroom document is a supported entry point too; keep its title
+ * aligned with the customer-facing experience rather than the retired prototype. */
+{
+  const response = await fetch(`${BASE}/showroom/`);
+  const html = await response.text();
+  check('the standalone showroom page has customer-ready branding',
+    response.ok && /<title>CodeRx Virtual Showroom<\/title>/i.test(html)
+      && !/<title>[^<]*prototype/i.test(html));
+}
+
 const browser = await puppeteer.launch({
   args: [...chromium.args, '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
     '--no-sandbox', '--disable-dev-shm-usage'],
