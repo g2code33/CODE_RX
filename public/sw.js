@@ -9,7 +9,7 @@
 //
 // Bump CACHE on every release: an old worker with a different cache name
 // purges its stale shell on activate.
-const CACHE = 'code-rx-v22';
+const CACHE = 'code-rx-v23';
 const CORE = [
   '/',
   '/index.html',
@@ -18,21 +18,15 @@ const CORE = [
   '/manifest.webmanifest',
 ];
 
-// The 3D showroom engine, kept in a cache of its own and revalidated in the
-// background. It is a separate ~660 kB chunk that the app fetches on the
-// showroom page and nowhere else, so it cannot be left to the ordinary
-// navigate-fetch path, which only ever sees documents.
-//
-// Two things it fixes, both of which were real:
-//   · offline — the room is the one page a customer might open on a shop floor
-//     with no signal, and it used to fall back to the catalogue the moment the
-//     engine could not be fetched;
-//   · a bad connection — a failed or aborted `.js` fetch is not a "the room is
-//     broken" event, and answering it with the catalogue made it look like one.
-//
-// A missing entry is never fatal: the fetch handler below falls back to the
-// network, and the page's own fallback still exists for a first visit offline.
+// The legacy engine cache is retained for migration only. Complete versioned
+// builds live in separate immutable caches; the active pointer is updated only
+// after every manifest asset has been fetched, hashed and stored successfully.
 const ENGINE_CACHE = 'code-rx-showroom-engine';
+const ENGINE_CACHE_PREFIX = 'code-rx-showroom-build-';
+const ENGINE_META_CACHE = 'code-rx-showroom-meta';
+const ENGINE_MANIFEST_URL = '/showroom/showroom-manifest.json';
+const ENGINE_MANIFEST_KEY = '/__code_rx_showroom_manifest__';
+const ENGINE_ACTIVE_KEY = '/__code_rx_showroom_active__';
 
 // ---------------------------------------------------------------------------
 // Saved product models, kept for offline viewing.
@@ -60,27 +54,6 @@ const publishedModelCacheKey = (value) => {
     return null;
   }
 };
-const ENGINE_URL = '/showroom/showroom.js';
-// The Draco decoder files the GLTFLoader uses to read compressed models
-// (showroom/src/decoders.ts), copied from three's own `libs/draco/gltf`. They are
-// engine assets in every sense: needed to draw a saved model, fetched by the
-// loader's worker, and useless without the rest of the showroom — so they ride
-// along in the same cache, which is what lets an offline room still *decode* a
-// model it has saved, not merely download it.
-const DRACO_ASSETS = [
-  '/draco/draco_wasm_wrapper.js',
-  '/draco/draco_decoder.wasm',
-  '/draco/draco_decoder.js',
-];
-const ENGINE_ASSETS = [
-  ENGINE_URL,
-  '/showroom/showroom.css',
-  ...DRACO_ASSETS,
-];
-const ENGINE_PATHS = new Set(ENGINE_ASSETS);
-// Rollup's hashed chunks include the lazily-loaded GLTF parser. Cache them on first
-// use so a model that was opened and saved online can still be decoded offline.
-const SHOWROOM_CHUNK_PATH = /^\/showroom\/chunk-[\w-]+\.js$/;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -98,25 +71,18 @@ self.addEventListener('activate', (event) => {
       .keys()
       .then((keys) => Promise.all(
         keys
-          // The engine cache has its own lifecycle: it is refreshed on install
-          // and on demand, never thrown away because the shell moved on.
-          // ENGINE_CACHE is build output refreshed on install; MODEL_CACHE and
-          // CATALOGUE_CACHE are the customer's own saved data and must never be
-          // discarded by an update.
-          .filter((k) => k !== CACHE && k !== ENGINE_CACHE && k !== MODEL_CACHE && k !== CATALOGUE_CACHE)
+          // Build caches and saved customer data have independent lifecycles.
+          // In particular, never clear `code-rx-showroom-models` on worker update.
+          .filter((k) => k !== CACHE
+            && k !== ENGINE_CACHE
+            && k !== ENGINE_META_CACHE
+            && !k.startsWith(ENGINE_CACHE_PREFIX)
+            && k !== MODEL_CACHE
+            && k !== CATALOGUE_CACHE)
           .map((k) => caches.delete(k)),
       ))
       .then(() => self.clients.claim())
   );
-});
-
-// Warm the engine cache after install. A failure here is silent: the fetch
-// handler still serves from the network, so an offline first visit is the only
-// case that loses out, and that is the case the page already handles.
-self.addEventListener('install', () => {
-  caches.open(ENGINE_CACHE)
-    .then((cache) => cache.addAll(ENGINE_ASSETS))
-    .catch(() => undefined);
 });
 
 // The page asks for a model to be saved for offline viewing, and asks what is
@@ -138,12 +104,227 @@ const replyTo = (event, reply) => {
   const port = event.ports && event.ports[0];
   if (port) {
     try { port.postMessage(reply); } catch { /* the page navigated away */ }
+  } else {
+    try { event.source?.postMessage?.(reply); } catch { /* no client */ }
   }
-  try { event.source?.postMessage?.(reply); } catch { /* no client */ }
+};
+
+const engineRequest = (path) => new Request(new URL(path, self.location.origin).href);
+const engineCacheName = (version) => `${ENGINE_CACHE_PREFIX}${version}`;
+const hex = (bytes) => Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, '0')).join('');
+const digestHex = async (bytes) => hex(await crypto.subtle.digest('SHA-256', bytes));
+const jsonResponse = (value) => new Response(JSON.stringify(value), {
+  headers: { 'Content-Type': 'application/json; charset=utf-8' },
+});
+
+const readActiveVersion = async () => {
+  try {
+    const meta = await caches.open(ENGINE_META_CACHE);
+    const response = await meta.match(engineRequest(ENGINE_ACTIVE_KEY));
+    if (!response) return null;
+    const value = await response.json();
+    return typeof value.version === 'string' ? value.version : null;
+  } catch { return null; }
+};
+
+const readCompleteBuild = async (version) => {
+  if (!version || !/^[a-f0-9]{24}$/i.test(version)) return null;
+  try {
+    const cache = await caches.open(engineCacheName(version));
+    const marker = await cache.match(engineRequest(ENGINE_MANIFEST_KEY));
+    if (!marker) return null;
+    const manifest = await marker.json();
+    if (manifest.version !== version || manifest.complete !== true || !Array.isArray(manifest.assets)) return null;
+    for (const asset of manifest.assets) {
+      if (!await cache.match(engineRequest(asset.url))) return null;
+    }
+    return manifest;
+  } catch { return null; }
+};
+
+const activeBuildStatus = async () => {
+  const version = await readActiveVersion();
+  const manifest = await readCompleteBuild(version);
+  return {
+    type: 'showroom-status-result',
+    ready: Boolean(manifest),
+    version: manifest?.version ?? null,
+    assetCount: manifest?.assets?.length ?? 0,
+  };
+};
+
+const validateManifest = async (manifest) => {
+  if (!manifest || manifest.schema !== 1 || !Array.isArray(manifest.assets)
+    || manifest.assets.length < 5 || manifest.assets.length > 100
+    || !/^[a-f0-9]{24}$/i.test(String(manifest.version || ''))
+    || manifest.entry !== '/showroom/showroom.js'
+    || manifest.stylesheet !== '/showroom/showroom.css') return false;
+  const seen = new Set();
+  const assets = [];
+  for (const candidate of manifest.assets) {
+    if (!candidate || typeof candidate.url !== 'string' || typeof candidate.sha256 !== 'string'
+      || !/^[a-f0-9]{64}$/i.test(candidate.sha256)
+      || !Number.isSafeInteger(candidate.size) || candidate.size < 1 || candidate.size > 30 * 1024 * 1024) return false;
+    let url;
+    try { url = new URL(candidate.url, self.location.origin); } catch { return false; }
+    if (url.origin !== self.location.origin || url.search || url.hash
+      || !(/^\/showroom\/(?:showroom\.js|showroom\.css|chunk-[\w-]+\.js)$/.test(url.pathname)
+        || /^\/draco\/(?:draco_wasm_wrapper\.js|draco_decoder\.wasm|draco_decoder\.js)$/.test(url.pathname))
+      || seen.has(url.pathname)) return false;
+    seen.add(url.pathname);
+    assets.push({ url: url.pathname, sha256: candidate.sha256.toLowerCase(), size: candidate.size });
+  }
+  if (!seen.has('/showroom/showroom.js') || !seen.has('/showroom/showroom.css')
+    || !seen.has('/draco/draco_wasm_wrapper.js') || !seen.has('/draco/draco_decoder.wasm')
+    || !seen.has('/draco/draco_decoder.js')) return false;
+  const identity = assets.slice().sort((a, b) => a.url.localeCompare(b.url))
+    .map((asset) => `${asset.url}:${asset.sha256}`).join('\n');
+  return (await digestHex(new TextEncoder().encode(identity))).slice(0, 24) === manifest.version
+    ? { schema: 1, version: manifest.version, entry: manifest.entry, stylesheet: manifest.stylesheet, assets }
+    : false;
+};
+
+const fetchManifest = async () => {
+  const response = await fetch(ENGINE_MANIFEST_URL, { cache: 'no-store', credentials: 'same-origin' });
+  if (!response || response.status !== 200 || response.type === 'opaque') throw new Error('manifest-network');
+  const text = await response.text();
+  if (text.length > 128 * 1024) throw new Error('manifest-size');
+  let parsed;
+  try { parsed = JSON.parse(text); } catch { throw new Error('manifest-invalid'); }
+  const manifest = await validateManifest(parsed);
+  if (!manifest) throw new Error('manifest-invalid');
+  return manifest;
+};
+
+let showroomUpdateInFlight = null;
+const cleanupOldEngineBuilds = async (activeVersion, previousVersion) => {
+  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true }).catch(() => []);
+  const showroomOpen = clients.some((client) => {
+    try { return new URL(client.url).pathname.includes('/business/showroom'); } catch { return false; }
+  });
+  // A live room may still request one of its hashed dynamic-import chunks.
+  if (showroomOpen) return;
+
+  const names = (await caches.keys()).filter((name) => name.startsWith(ENGINE_CACHE_PREFIX));
+  const records = await Promise.all(names.map(async (name) => {
+    try {
+      const cache = await caches.open(name);
+      const marker = await cache.match(engineRequest(ENGINE_MANIFEST_KEY));
+      const manifest = marker ? await marker.json() : null;
+      return { name, version: manifest?.version, savedAt: Number(manifest?.savedAt) || 0 };
+    } catch { return { name, version: null, savedAt: 0 }; }
+  }));
+  records.sort((a, b) => b.savedAt - a.savedAt);
+  const keep = new Set([engineCacheName(activeVersion)]);
+  if (previousVersion) keep.add(engineCacheName(previousVersion));
+  await Promise.all(records.filter((record) => !keep.has(record.name)).map((record) => caches.delete(record.name)));
+};
+
+const cacheLatestShowroomBuild = async (preferences = {}) => {
+  if (preferences.saveData === true
+    || ['slow-2g', '2g', '3g'].includes(String(preferences.effectiveType || ''))
+    || (Number.isFinite(preferences.downlink) && preferences.downlink > 0 && preferences.downlink < 1)) {
+    return { status: 'skipped-reduced-data', version: await readActiveVersion() };
+  }
+  if (showroomUpdateInFlight) return showroomUpdateInFlight;
+  showroomUpdateInFlight = (async () => {
+    let manifest;
+    try { manifest = await fetchManifest(); }
+    catch (error) {
+      const cached = await activeBuildStatus();
+      return { status: cached.ready ? 'cached-network-unavailable' : 'failed', reason: String(error?.message || 'network'), version: cached.version };
+    }
+
+    const activeVersion = await readActiveVersion();
+    const complete = await readCompleteBuild(manifest.version);
+    if (complete && activeVersion === manifest.version) {
+      return { status: 'already-current', version: manifest.version, assetCount: complete.assets.length };
+    }
+
+    const totalBytes = manifest.assets.reduce((sum, asset) => sum + asset.size, 0);
+    try {
+      const estimate = await self.navigator?.storage?.estimate?.();
+      if (estimate?.quota && estimate?.usage !== undefined
+        && estimate.quota - estimate.usage < totalBytes * 1.1) {
+        return { status: 'failed', reason: 'quota', version: activeVersion };
+      }
+    } catch { /* estimate is advisory; actual Cache.put is authoritative */ }
+
+    const cacheName = engineCacheName(manifest.version);
+    await caches.delete(cacheName).catch(() => false);
+    const cache = await caches.open(cacheName);
+    let failedAsset = null;
+    try {
+      for (const asset of manifest.assets) {
+        failedAsset = asset.url;
+        const response = await fetch(asset.url, { cache: 'no-store', credentials: 'same-origin' });
+        if (!response || response.status !== 200 || response.type === 'opaque'
+          || (response.headers.get('content-type') || '').toLowerCase().includes('text/html')) {
+          throw new Error('asset-response');
+        }
+        const bytes = await response.arrayBuffer();
+        if (bytes.byteLength !== asset.size || await digestHex(bytes) !== asset.sha256) throw new Error('asset-integrity');
+        await cache.put(engineRequest(asset.url), new Response(bytes, { status: 200, headers: response.headers }));
+      }
+      const readyRecord = { ...manifest, complete: true, savedAt: Date.now() };
+      await cache.put(engineRequest(ENGINE_MANIFEST_KEY), jsonResponse(readyRecord));
+      const meta = await caches.open(ENGINE_META_CACHE);
+      // This one pointer write is the commit. Until it succeeds every customer
+      // keeps reading the previous complete version.
+      await meta.put(engineRequest(ENGINE_ACTIVE_KEY), jsonResponse({
+        version: manifest.version,
+        previousVersion: activeVersion,
+        savedAt: Date.now(),
+      }));
+      // Pruning is best-effort and happens after the pointer commit. A cleanup
+      // error must never roll back or delete the newly active complete build.
+      await cleanupOldEngineBuilds(manifest.version, activeVersion).catch(() => undefined);
+      return { status: activeVersion ? 'updated' : 'cached', version: manifest.version, assetCount: manifest.assets.length };
+    } catch (error) {
+      await caches.delete(cacheName).catch(() => false);
+      const name = String(error?.name || '');
+      const reason = name === 'QuotaExceededError' ? 'quota'
+        : String(error?.message || '').includes('integrity') ? 'integrity'
+          : String(error?.message || '').includes('response') ? 'invalid-response' : 'network-or-cache-write';
+      return { status: 'failed', reason, failedAsset, version: activeVersion };
+    }
+  })().finally(() => { showroomUpdateInFlight = null; });
+  return showroomUpdateInFlight;
+};
+
+const responseFromEngineCaches = async (request) => {
+  const active = await readActiveVersion();
+  const names = (await caches.keys()).filter((name) => name.startsWith(ENGINE_CACHE_PREFIX));
+  const ordered = [engineCacheName(active), ...names.filter((name) => name !== engineCacheName(active))];
+  const path = new URL(request.url).pathname;
+  for (const name of ordered) {
+    try {
+      const cache = await caches.open(name);
+      // Staging caches have no complete marker until every digest has passed.
+      // Never let a concurrent module request read from a partial update.
+      const marker = await cache.match(engineRequest(ENGINE_MANIFEST_KEY));
+      if (!marker) continue;
+      const build = await marker.json();
+      if (build.complete !== true || !Array.isArray(build.assets)) continue;
+      const hit = await cache.match(engineRequest(path));
+      if (hit) return hit;
+    } catch { /* skip an incomplete or unreadable build */ }
+  }
+  return null;
 };
 
 self.addEventListener('message', (event) => {
   const data = event.data || {};
+  if (data.type === 'showroom-status') {
+    event.waitUntil(activeBuildStatus().then((status) => replyTo(event, status)));
+    return;
+  }
+  if (data.type === 'showroom-precache') {
+    event.waitUntil(cacheLatestShowroomBuild(data).then((result) => {
+      replyTo(event, { type: 'showroom-precache-result', ...result });
+    }));
+    return;
+  }
   if (data.type === 'model-save' && typeof data.url === 'string') {
     event.waitUntil((async () => {
       const reply = { type: 'model-save-result', url: data.url, ok: false, reason: 'unknown' };
@@ -410,34 +591,23 @@ self.addEventListener('fetch', (event) => {
 
   if (url.pathname.startsWith('/api/')) return;
 
-  // The showroom engine: cache-first, revalidated in the background. This is the
-  // one asset whose failure the visitor experiences as a broken page, so it is
-  // answered from the cache even when the network refuses.
-  if (ENGINE_PATHS.has(url.pathname) || SHOWROOM_CHUNK_PATH.test(url.pathname)) {
-    // Opening the showroom is the moment to have its catalogue in hand, rather
-    // than the moment it is already needed and possibly already offline.
-    if (url.pathname === ENGINE_URL) event.waitUntil(showroomPageOpened().then((open) => (open
-      ? Promise.all(CATALOGUE_URLS.map((path) => fetch(`${path}?${SHOWROOM_MARKER}`, { headers: { Accept: 'application/json' } })
-        .then((response) => (response && response.status === 200
-          ? caches.open(CATALOGUE_CACHE).then((cache) => cache.put(`${path}?${SHOWROOM_MARKER}`, response.clone()))
-          : undefined))
-        .catch(() => undefined)))
-      : undefined)));
-    event.respondWith(
-      caches.open(ENGINE_CACHE).then((cache) =>
-        cache.match(request).then((cached) => {
-          const revalidated = fetch(request)
-            .then((response) => {
-              if (response && response.status === 200) {
-                cache.put(request, response.clone()).catch(() => undefined);
-              }
-              return response;
-            })
-            .catch(() => cached);
-          return cached || revalidated;
-        }),
-      ),
-    );
+  // Versioned showroom runtime assets are served from a complete build cache
+  // first. If none is present, let the normal network request proceed; individual
+  // network hits are never written into a build cache, so a partial build cannot
+  // masquerade as offline-ready.
+  const isShowroomRuntimeAsset = /^\/showroom\/.+\.(?:js|css)$/.test(url.pathname)
+    || /^\/draco\/(?:draco_wasm_wrapper\.js|draco_decoder\.wasm|draco_decoder\.js)$/.test(url.pathname);
+  if (isShowroomRuntimeAsset) {
+    if (url.pathname === '/showroom/showroom.js') {
+      event.waitUntil(showroomPageOpened().then((open) => (open
+        ? Promise.all(CATALOGUE_URLS.map((path) => fetch(`${path}?${SHOWROOM_MARKER}`, { headers: { Accept: 'application/json' } })
+          .then((response) => (response && response.status === 200
+            ? caches.open(CATALOGUE_CACHE).then((cache) => cache.put(`${path}?${SHOWROOM_MARKER}`, response.clone()))
+            : undefined))
+          .catch(() => undefined)))
+        : undefined)));
+    }
+    event.respondWith((async () => (await responseFromEngineCaches(request)) || fetch(request))());
     return;
   }
 

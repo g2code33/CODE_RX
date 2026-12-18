@@ -62,7 +62,7 @@ export interface PhotoPrintParts {
   /** The photograph's surface, for aspect fitting and for paging to another frame. */
   face: THREE.Mesh;
   /** Board and edge, positioned with the print. */
-  mount: THREE.Group[];
+  mount: THREE.Mesh[];
 }
 
 /**

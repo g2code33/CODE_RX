@@ -23,8 +23,74 @@ import { useSelection } from '../../lib/business/useSelection';
 
 /** The chunk the showroom's separate Vite build emits. */
 const SHOWROOM_URL = '/showroom/showroom.js';
+let showroomMountSequence = 0;
 
 type Phase = 'checking' | 'fallback' | 'starting' | 'ready' | 'failed';
+type ShowroomWorker = ServiceWorker | null;
+interface ShowroomWorkerReply {
+  type?: string;
+  ready?: boolean;
+  version?: string | null;
+  status?: string;
+  reason?: string;
+  failedAsset?: string | null;
+  assetCount?: number;
+}
+
+const networkPreferences = () => {
+  const connection = (navigator as Navigator & {
+    connection?: { saveData?: boolean; effectiveType?: string; downlink?: number };
+  }).connection;
+  return {
+    saveData: Boolean(connection?.saveData),
+    effectiveType: connection?.effectiveType ?? 'unknown',
+    downlink: connection?.downlink ?? null,
+  };
+};
+
+const showroomWorker = async (): Promise<ShowroomWorker> => {
+  if (!('serviceWorker' in navigator)) return null;
+  try {
+    if (navigator.serviceWorker.controller) return navigator.serviceWorker.controller;
+    const registration = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3500)),
+    ]);
+    return registration ? registration.active : null;
+  } catch { return null; }
+};
+
+const askShowroomWorker = async (
+  worker: ShowroomWorker,
+  message: Record<string, unknown>,
+  timeoutMs = 5000,
+): Promise<ShowroomWorkerReply | null> => {
+  if (!worker) return null;
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const timer = window.setTimeout(() => {
+      channel.port1.close();
+      resolve(null);
+    }, timeoutMs);
+    channel.port1.onmessage = (event: MessageEvent<ShowroomWorkerReply>) => {
+      window.clearTimeout(timer);
+      channel.port1.close();
+      resolve(event.data ?? null);
+    };
+    try { worker.postMessage(message, [channel.port2]); }
+    catch {
+      window.clearTimeout(timer);
+      channel.port1.close();
+      resolve(null);
+    }
+  });
+};
+
+const isNetworkImportError = (error: unknown): boolean =>
+  /failed to fetch dynamically imported module|importing a module script failed|networkerror|loading chunk|fetch failed/i
+    .test(String((error as Error | null)?.message ?? error ?? ''));
+
+const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
 interface ShowroomApi {
   dispose(): void;
@@ -88,8 +154,12 @@ const REFUSAL_COPY: Record<string, string> = {
   'slow-network': 'This connection is too slow for the 3D showroom, so the catalogue is shown instead.',
   'no-webgl': 'This browser cannot display 3D graphics, so the catalogue is shown instead.',
   'lost-context': 'The 3D view stopped responding and has been closed. Your selection is unchanged.',
-  'engine-failed': 'The 3D showroom could not download, so the catalogue is shown instead.',
-  offline: 'You are offline, so the catalogue is shown instead.',
+  'engine-failed': 'The 3D showroom could not be started. Your catalogue is still available below.',
+  'engine-network': 'The showroom could not be reached after several attempts. Your catalogue is still available below.',
+  'engine-evaluation': 'The showroom files arrived but could not be started. Your catalogue is still available below.',
+  'engine-initialization': 'The 3D room could not finish starting on this device. Your catalogue is still available below.',
+  offline: 'You are offline and this device has no complete saved showroom yet. Your catalogue is still available below.',
+  'cache-unavailable': 'This browser cannot save the showroom for offline use. It will try to open online.',
 };
 
 export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) => {
@@ -106,6 +176,10 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
   const [phase, setPhase] = useState<Phase>('checking');
   const [reason, setReason] = useState<string>('engine-failed');
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const moduleInstanceRef = useRef<string>('');
+  if (!moduleInstanceRef.current) {
+    moduleInstanceRef.current = `${Date.now().toString(36)}-${++showroomMountSequence}`;
+  }
   const apiRef = useRef<ShowroomApi | null>(null);
   /** Guards against a second import resolving after unmount, which would mount
    *  a stage the user has already left — and leak its loop. */
@@ -161,160 +235,225 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
   /** Serialised so the effect below only fires on a real change, not on new identity. */
   const unitsKey = JSON.stringify(units);
 
+  const loadGenerationRef = useRef(0);
+
   useEffect(() => {
+    const generation = ++loadGenerationRef.current;
     aliveRef.current = true;
-    const refusal = quickRefusal();
-    if (refusal) {
-      setReason(refusal);
-      setPhase('fallback');
-      return () => { aliveRef.current = false; };
-    }
-    /**
-     * Is the engine already in hand?
-     *
-     * The service worker keeps `/showroom/showroom.js` in its own cache, so an
-     * offline visitor who has opened the room once still has it. `navigator.onLine`
-     * is not the question — on a shop floor it reports "online" on a hotspot with
-     * no route out, and it reports "offline" for a laptop whose Wi-Fi is off while
-     * the engine sits in the cache. Asking the cache is the only honest check, and
-     * a first visit offline is still handled by the catch below.
-     */
-    const engineCached = async (): Promise<boolean> => {
-      try {
-        if (!('caches' in window)) return false;
-        const cache = await caches.open('code-rx-showroom-engine');
-        return Boolean(await cache.match(SHOWROOM_URL));
-      } catch {
-        return false;
+    let readyTimer = 0;
+    const isCurrent = () => aliveRef.current && generation === loadGenerationRef.current;
+    const setFallback = (nextReason: string, failedAsset?: string | null) => {
+      if (!isCurrent()) return;
+      const host = mountRef.current;
+      if (host) {
+        host.dataset.loadFailure = nextReason;
+        if (failedAsset) host.dataset.failedAsset = failedAsset;
       }
+      setReason(nextReason);
+      setPhase('fallback');
     };
 
     setPhase('starting');
+    const load = async () => {
+      const host = mountRef.current as HostElement | null;
+      if (!host) return;
+      const preferences = networkPreferences();
+      const worker = await showroomWorker();
+      const status = await askShowroomWorker(worker, { type: 'showroom-status' }, 5000);
+      if (!isCurrent()) return;
 
-    // The dynamic import is the whole architecture in one line: the engine is
-    // requested here and nowhere else, so no other page can pull it in.
-    //
-    // It is attempted twice before the room is called broken. A single aborted
-    // chunk request — a tunnel, a proxy, a suspended tab — used to throw the
-    // customer straight onto the catalogue page and read as "the showroom is
-    // down", which is not what had happened.
-    const loadEngine = () => import(/* @vite-ignore */ SHOWROOM_URL as string);
-    const attempt = async () => {
-      try {
-        return await loadEngine();
-      } catch (first) {
-        // A cached copy is served by the worker without touching the network, so
-        // this retry is genuinely a second chance rather than the same request.
-        if (!(await engineCached())) throw first;
-        return loadEngine();
+      const cachedBuildReady = status?.ready === true;
+      const dataRestricted = Boolean(quickRefusal());
+      host.dataset.engineVersion = status?.version ?? 'not-cached';
+      host.dataset.engineSource = cachedBuildReady ? 'cache' : 'network-pending';
+      host.dataset.cacheStatus = cachedBuildReady ? 'complete' : 'not-ready';
+      console.info('[code-rx] Showroom runtime', {
+        version: status?.version ?? null,
+        source: cachedBuildReady ? 'cache' : 'network',
+        complete: cachedBuildReady,
+        assets: status?.assetCount ?? 0,
+      });
+
+      // Check the complete build before Data Saver or offline status. A previously
+      // saved showroom is usable without spending a byte from the current network.
+      if (!cachedBuildReady && dataRestricted) {
+        const refusal = quickRefusal();
+        setFallback(refusal ?? 'cache-unavailable');
+        return;
+      }
+
+      let updateResult: ShowroomWorkerReply | null = null;
+      if (worker && !dataRestricted) {
+        const cacheRequest = askShowroomWorker(worker, {
+          type: 'showroom-precache',
+          ...preferences,
+          reason: 'open',
+        }, 12_000);
+        if (!cachedBuildReady) {
+          // On a first visit give the complete, integrity-checked build a short
+          // head start. If the network is slow, continue to the normal loader
+          // rather than making a partial cache a prerequisite for going online.
+          updateResult = await cacheRequest;
+          if (updateResult?.status === 'cached' || updateResult?.status === 'updated'
+            || updateResult?.status === 'already-current') {
+            host.dataset.engineVersion = updateResult.version ?? 'unknown';
+            host.dataset.engineSource = 'cache';
+            host.dataset.cacheStatus = 'complete';
+          }
+        } else {
+          // Existing saved build is used immediately; any newer manifest is
+          // fetched and committed in the background without interrupting it.
+          void cacheRequest.then((result) => {
+            if (!result || !isCurrent()) return;
+            host.dataset.updateStatus = result.status ?? 'unknown';
+            if (result.version) host.dataset.latestEngineVersion = result.version;
+            if (result.failedAsset) host.dataset.failedAsset = result.failedAsset;
+            console.info('[code-rx] Showroom update', {
+              status: result.status ?? 'unknown',
+              version: result.version ?? null,
+              failedAsset: result.failedAsset ?? null,
+            });
+          });
+        }
+      }
+
+      if (!isCurrent()) return;
+      // The page module has side effects that attach one Stage to the current
+      // host. A stable per-mount query makes browser module caching reusable
+      // within this mount, while re-entry gets a fresh module evaluation; the
+      // service worker normalizes to the manifest path and serves its saved copy.
+      const moduleUrl = `${SHOWROOM_URL}?instance=${encodeURIComponent(moduleInstanceRef.current)}`;
+      const loadEngine = () => import(/* @vite-ignore */ moduleUrl as string);
+      let importError: unknown = null;
+      let loaded = false;
+      for (let attempt = 0; attempt < 3 && !loaded; attempt += 1) {
+        try {
+          await loadEngine();
+          loaded = true;
+        } catch (error) {
+          importError = error;
+          if (!isNetworkImportError(error) || attempt === 2) break;
+          // Bounded exponential retry gives a transient connection a chance to
+          // recover. It does not retry syntax/evaluation or WebGL failures.
+          await wait([300, 900][attempt]);
+          if (!isCurrent()) return;
+        }
+      }
+      if (!loaded) {
+        const networkFailure = isNetworkImportError(importError);
+        const reason = navigator.onLine === false ? 'offline'
+          : networkFailure ? 'engine-network' : 'engine-evaluation';
+        setFallback(reason, updateResult?.failedAsset);
+        return;
+      }
+      if (!isCurrent()) return;
+
+      // Dynamic import resolves only after the entry and its static dependency
+      // graph have evaluated. If that succeeded but the host was not booted, the
+      // failure is initialization—not a download failure.
+      const api = host.__showroom ?? null;
+      if (!api) {
+        setFallback(host.dataset.reason === 'no-webgl' ? 'no-webgl' : 'engine-initialization');
+        return;
+      }
+      apiRef.current = api;
+      api.onAddToSelection?.((detail) => {
+        addRef.current({
+          publicId: detail.publicId,
+          kind: detail.kind,
+          name: detail.name,
+          quantity: detail.quantity,
+        });
+      });
+      api.setSelectionUnits?.(unitsRef.current);
+      api.setSelectionLines?.(linesRef.current);
+      host.addEventListener('showroom:open-selection', onOpenSelection);
+      openPanelRef.current = selection.openPanel;
+      api.onSelectionCommand?.((command: SelectionCommand) => {
+        if (command.type === 'remove') {
+          removeRef.current(command.publicId);
+          return;
+        }
+        if (command.type === 'setQuantity') {
+          if (typeof command.quantity === 'number') setQtyRef.current(command.publicId, command.quantity);
+          return;
+        }
+        addRef.current({
+          publicId: command.publicId,
+          kind: command.kind ?? 'product',
+          name: command.name ?? command.publicId,
+          quantity: command.quantity ?? 1,
+        });
+      });
+
+      const waitForRoom = (): Promise<'ready' | 'refused' | 'failed' | 'timeout'> => new Promise((resolve) => {
+        const currentState = host.dataset.state;
+        if (currentState === 'ready') { resolve('ready'); return; }
+        if (currentState === 'refused') { resolve('refused'); return; }
+        if (currentState === 'failed') { resolve('failed'); return; }
+        let settled = false;
+        const finish = (state: 'ready' | 'refused' | 'failed' | 'timeout') => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(readyTimer);
+          host.removeEventListener('showroom:ready', onReady);
+          host.removeEventListener('showroom:refused', onRefused);
+          host.removeEventListener('showroom:failed', onFailed);
+          resolve(state);
+        };
+        const onReady = () => finish('ready');
+        const onRefused = () => finish('refused');
+        const onFailed = () => finish('failed');
+        host.addEventListener('showroom:ready', onReady, { once: true });
+        host.addEventListener('showroom:refused', onRefused, { once: true });
+        host.addEventListener('showroom:failed', onFailed, { once: true });
+        // This is a renderer-initialization guard, not a network timeout. Real
+        // engine errors settle through the events above; keep the loading state
+        // until the renderer reports readiness or failure.
+        readyTimer = window.setTimeout(() => finish('timeout'), 45_000);
+        if (host.dataset.state === 'ready') finish('ready');
+      });
+
+      const roomState = await waitForRoom();
+      if (!isCurrent()) return;
+      if (roomState === 'ready') {
+        host.dataset.loadFailure = '';
+        setPhase('ready');
+      } else if (roomState === 'refused' || roomState === 'failed') {
+        setFallback(host.dataset.reason ?? (roomState === 'refused' ? 'no-webgl' : 'engine-initialization'));
+      } else {
+        setFallback('engine-initialization');
       }
     };
 
-    attempt()
-      .then(() => {
-        if (!aliveRef.current) return;
-        const host = mountRef.current as HostElement | null;
-        if (!host) return;
-        // The chunk boots itself on import when it finds its host element.
-        //
-        // It builds the room first and reads the catalogue afterwards, so the
-        // signal is about the engine, not the network. That ordering is the fix
-        // for the opposite design: waiting for the catalogue meant a cold Worker
-        // (which bootstraps the catalogue schema on its first request) could keep
-        // the page on "Building the room" until this timeout expired, and the
-        // customer was told the showroom "could not download" when it had in fact
-        // downloaded fine and was only waiting for a database.
-        const booted = host.__showroom
-          ? Promise.resolve()
-          : new Promise<void>((resolve) => {
-              let done = false;
-              const finish = () => { if (!done) { done = true; resolve(); } };
-              host.addEventListener('showroom:engine-ready', finish, { once: true });
-              // Belt and braces: a script that never signals must not hang the
-              // page in 'starting' for ever. Generous, because this is now only a
-              // guard against a chunk that failed to evaluate at all — the slow
-              // path it used to cover is gone.
-              window.setTimeout(finish, 20000);
-            });
-        return booted.then(() => {
-        const api = host.__showroom ?? null;
-        if (!api) {
-          setReason('engine-failed');
-          setPhase('fallback');
-          return;
-        }
-        apiRef.current = api;
-        // The engine asks the page to perform the addition; the page owns the
-        // selection, so there is exactly one cart and one storage key.
-        api.onAddToSelection?.((detail) => {
-          addRef.current({
-            publicId: detail.publicId,
-            kind: detail.kind,
-            name: detail.name,
-            quantity: detail.quantity,
-          });
-        });
-        api.setSelectionUnits?.(unitsRef.current);
-        api.setSelectionLines?.(linesRef.current);
-        // "Review your selection" on the bench opens the division's one panel. The
-        // showroom does not render a selection list of its own, so there is nothing
-        // that could disagree with the panel the rest of the site uses.
-        host.addEventListener('showroom:open-selection', onOpenSelection);
-        openPanelRef.current = selection.openPanel;
-        // Every bench mutation is performed here, through the same functions the
-        // catalogue and the Studio call. The showroom never touches storage and never
-        // keeps its own copy, so a product added in the room and one added on the
-        // catalogue page are the same line by construction.
-        // Two channels, because they mean different things and neither duplicates
-        // the other:
-        //   · `onAddToSelection` — a single product the customer inspected and added,
-        //     which the showroom then reveals in place;
-        //   · `onSelectionCommand` — an explicit add/remove/setQuantity from the setup
-        //     bench, which the page executes verbatim.
-        // Both end in `selection.ts`, so the merge rules apply to either path.
-        api.onSelectionCommand?.((command: SelectionCommand) => {
-          if (command.type === 'remove') {
-            removeRef.current(command.publicId);
-            return;
-          }
-          if (command.type === 'setQuantity') {
-            if (typeof command.quantity === 'number') {
-              setQtyRef.current(command.publicId, command.quantity);
-            }
-            return;
-          }
-          addRef.current({
-            publicId: command.publicId,
-            kind: command.kind ?? 'product',
-            name: command.name ?? command.publicId,
-            quantity: command.quantity ?? 1,
-          });
-        });
-        // The engine may already have refused *during* its own boot — it runs
-        // synchronously on import, so its `showroom:refused` event fires before
-        // this promise resolves. Setting 'ready' unconditionally here overrode
-        // that refusal and left the customer looking at a dead canvas with an
-        // error message floating over it. The engine's own state is the truth.
-        const engineState = host.dataset.state;
-        if (engineState === 'refused' || engineState === 'failed') {
-          setReason(host.dataset.reason ?? 'engine-failed');
-          setPhase('fallback');
-          return;
-        }
-        setPhase('ready');
-        });
-      })
-      .catch(async () => {
-        if (!aliveRef.current) return;
-        // Say which one it was. "The 3D showroom could not download" is true but
-        // unhelpful when the actual cause is that there is no connection.
-        setReason(await engineCached() ? 'engine-failed' : (navigator.onLine === false ? 'offline' : 'engine-failed'));
-        setPhase('fallback');
-      });
+    void load().catch((error: unknown) => {
+      if (!isCurrent()) return;
+      const host = mountRef.current;
+      // Keep stack traces in local developer diagnostics only; never put them in
+      // customer-facing copy or DOM attributes.
+      console.warn('[code-rx] Showroom startup failed', (error as Error)?.name ?? 'unknown');
+      setFallback(host?.dataset.state === 'ready' ? 'engine-initialization'
+        : navigator.onLine === false ? 'offline' : 'engine-evaluation');
+    });
 
     return () => {
       aliveRef.current = false;
-      apiRef.current?.dispose();
+      loadGenerationRef.current += 1;
+      window.clearTimeout(readyTimer);
+      const host = mountRef.current as HostElement | null;
+      if (apiRef.current) {
+        if (host) {
+          // Tell the module instance attached to this exact host to dispose and
+          // release its document listener, without affecting another showroom.
+          host.dispatchEvent(new Event('showroom:host-dispose'));
+          if (host.__showroom === apiRef.current) {
+            apiRef.current.dispose();
+            delete host.__showroom;
+          }
+        } else {
+          apiRef.current.dispose();
+        }
+      }
       apiRef.current = null;
     };
   }, []);
