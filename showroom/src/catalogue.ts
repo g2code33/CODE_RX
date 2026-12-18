@@ -243,7 +243,8 @@ const SLOTS: Array<[number, number]> = [
  *      supposed to be showing real stock.
  *   2. **Fill in the rest of the zone.** Newly photographed products in a known
  *      department receive a free display position, while their published photo
- *      remains the visual fallback until a real PHANTOM GLB is selected and loaded.
+ *      remains the visual fallback until a real PHANTOM GLB has loaded and
+ *      taken the counter.
  *
  * The result is that the room is a function of what has been uploaded. Upload a
  * photograph of a receipt printer and there is a receipt printer in the room on

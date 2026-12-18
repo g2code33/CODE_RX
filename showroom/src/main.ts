@@ -304,7 +304,9 @@ const loadGallery = async (): Promise<void> => {
     const entries = Array.isArray(galleryResponse?.data) ? galleryResponse.data : [];
     setGallery(entries);
     // The published model listing is a metadata-only read. GLB bytes are fetched
-    // only when a customer selects a product that actually has a model.
+    // only for products that stand in a built zone — one department's models at
+    // a time, never the whole catalogue — so the shelf shows the 3D while the
+    // listing itself stays a few hundred bytes.
     receivePublishedModels(modelResponse);
   } catch {
     // A malformed answer is the same as no answer: no photographs, no products.

@@ -63,8 +63,12 @@ const CATALOGUE_PATHS = [
 ];
 // The photographs themselves are real bytes in the Worker's bucket. Without
 // them the panel shows broken frames, and a 404 from a stand-in static server
-// would look like a product defect.
-const isPhotoPath = (pathname) => pathname.startsWith('/api/business/products/photos/');
+// would look like a product defect. The published GLB is the same class of
+// byte: the room fetches it for any modelled product in a resident zone (the
+// shelf shows the 3D, not the picture), so the stand-in must forward it too —
+// a 404 here would be the stand-in's gap, not the product's.
+const isMediaBytePath = (pathname) => pathname.startsWith('/api/business/products/photos/')
+  || pathname.startsWith('/api/business/products/models/');
 let liveReachable = false;
 
 const proxyCatalogue = (req, res) => new Promise((resolve) => {
@@ -84,7 +88,7 @@ const proxyCatalogue = (req, res) => new Promise((resolve) => {
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://localhost');
-  if (CATALOGUE_PATHS.includes(url.pathname) || isPhotoPath(url.pathname)) {
+  if (CATALOGUE_PATHS.includes(url.pathname) || isMediaBytePath(url.pathname)) {
     void proxyCatalogue(req, res);
     return;
   }

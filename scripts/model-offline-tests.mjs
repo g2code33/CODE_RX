@@ -151,7 +151,7 @@ const main = async () => {
     await page.goto(`${BASE}/business/showroom`, { waitUntil: 'domcontentloaded' });
     await new Promise((resolve) => setTimeout(resolve, 3500));
 
-    let state = await page.evaluate(async () => {
+    let state = await evaluateSurvivingReload(async () => {
       const registration = await navigator.serviceWorker.getRegistration('/sw.js');
       return {
         controlled: Boolean(navigator.serviceWorker.controller),
@@ -164,7 +164,7 @@ const main = async () => {
       // every later assertion fails for the wrong reason.
       await page.reload({ waitUntil: 'domcontentloaded' });
       await new Promise((resolve) => setTimeout(resolve, 3000));
-      state = await page.evaluate(async () => {
+      state = await evaluateSurvivingReload(async () => {
         const registration = await navigator.serviceWorker.getRegistration('/sw.js');
         return {
           controlled: Boolean(navigator.serviceWorker.controller),
