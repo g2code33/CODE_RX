@@ -307,8 +307,34 @@ export const businessApi = {
 
   models: () => cached<PublicModelAvailability[]>('models', () => request('/api/business/products/models')),
 
-  /** One shared read set for public product surfaces; parallel and deduplicated. */
-  publicCatalogue: async (): Promise<Result<PublicCatalogue>> => {
+  /**
+   * One shared read set for public product surfaces; parallel and deduplicated.
+   * The progress callback emits the base product list immediately, then patches
+   * in categories, photographs, and models as each index finishes. A slow model
+   * or gallery read must never hold the product list behind it.
+   */
+  publicCatalogue: async (onProgress?: (catalogue: PublicCatalogue) => void): Promise<Result<PublicCatalogue>> => {
+    let baseProducts: PublicProduct[] | null = null;
+    let categoryRows: PublicCategory[] = [];
+    let galleryRows: PublicGalleryEntry[] = [];
+    let modelRows: PublicModelAvailability[] = [];
+    // Until a request settles it is not a failure. Start optimistically and
+    // replace these with actual availability as each endpoint completes.
+    let categoriesAvailable = true;
+    let galleryAvailable = true;
+    let modelsAvailable = true;
+    const emitProgress = () => {
+      if (!baseProducts || !onProgress) return;
+      try {
+        onProgress({
+          products: hydrateProducts(baseProducts, galleryRows, modelRows),
+          categories: categoryRows,
+          categoriesAvailable,
+          media: { galleryAvailable, modelsAvailable },
+        });
+      } catch { /* A view callback must never fail the shared data request. */ }
+    };
+
     const loadAllProducts = async (): Promise<Result<PublicProduct[]>> => {
       const pageSize = 200;
       const all: PublicProduct[] = [];
@@ -322,16 +348,54 @@ export const businessApi = {
         );
         if (!page.ok) return page;
         all.push(...page.data);
+        // A large catalogue can span several pages. Publish every complete page
+        // to the UI while the next page is fetched instead of holding the whole
+        // list until the pagination loop ends.
+        if (page.data.length) {
+          baseProducts = [...all];
+          emitProgress();
+        }
         if (page.data.length < pageSize) return { ok: true, data: all };
       }
       return { ok: false, error: 'The published catalogue is too large to load safely. Please try again later.' };
     };
 
+    const productsPromise = cached<PublicProduct[]>('public:products', loadAllProducts);
+    const categoriesPromise = cached<PublicCategory[]>('public:categories', () => request('/api/business/categories?for=public'));
+    const galleryPromise = cached<PublicGalleryEntry[]>('public:gallery', () => request('/api/business/products/gallery?for=public'));
+    const modelsPromise = cached<PublicModelAvailability[]>('public:models', () => request('/api/business/products/models?for=public'));
+
+    const productsWithProgress = productsPromise.then((result) => {
+      if (result.ok) {
+        baseProducts = result.data;
+        emitProgress();
+      }
+      return result;
+    });
+    const categoriesWithProgress = categoriesPromise.then((result) => {
+      categoryRows = result.ok ? result.data : [];
+      categoriesAvailable = result.ok;
+      emitProgress();
+      return result;
+    });
+    const galleryWithProgress = galleryPromise.then((result) => {
+      galleryRows = result.ok ? result.data : [];
+      galleryAvailable = result.ok;
+      emitProgress();
+      return result;
+    });
+    const modelsWithProgress = modelsPromise.then((result) => {
+      modelRows = result.ok ? result.data : [];
+      modelsAvailable = result.ok && result.meta?.available !== false;
+      emitProgress();
+      return result;
+    });
+
     const [products, categories, gallery, models] = await Promise.all([
-      cached<PublicProduct[]>('public:products', loadAllProducts),
-      cached<PublicCategory[]>('public:categories', () => request('/api/business/categories?for=public')),
-      cached<PublicGalleryEntry[]>('public:gallery', () => request('/api/business/products/gallery?for=public')),
-      cached<PublicModelAvailability[]>('public:models', () => request('/api/business/products/models?for=public')),
+      productsWithProgress,
+      categoriesWithProgress,
+      galleryWithProgress,
+      modelsWithProgress,
     ]);
     if (!products.ok) return products;
     return {

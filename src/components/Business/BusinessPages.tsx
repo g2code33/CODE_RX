@@ -105,7 +105,7 @@ export const BusinessBusinessesPage = () => (
  * no local list of software editions, POS models, packages, or product counts.
  */
 export const BusinessSolutionsPage = () => {
-  const { products, categories: allCategories, loading, error, catalogue } = usePublicCatalogue();
+  const { products, categories: allCategories, loading, enriching, error, catalogue } = usePublicCatalogue();
   const galleryUnavailable = Boolean(catalogue && !catalogue.media.galleryAvailable);
   const productCategoryIds = new Set(products.map((product) => product.categoryId));
   const categories = allCategories.filter((category) => productCategoryIds.has(category.id));
@@ -128,7 +128,7 @@ export const BusinessSolutionsPage = () => {
             title="Explore what is published."
             lead="Categories, product details, photographs, specifications and confirmed prices are read from PHANTOM. New publications appear here automatically."
           />
-          {!loading && !error && <p className="biz-small mt-5">{products.length} published products across {categories.length} active product categories.</p>}
+          {!loading && !error && <p className="biz-small mt-5">{products.length} published products{enriching ? ' · Loading category and media details…' : ` across ${categories.length} active product categories.`}</p>}
         </BizContainer>
       </BizSection>
 
@@ -154,7 +154,9 @@ export const BusinessSolutionsPage = () => {
         <>
           <BizSection tone="white" label="Published categories">
             <BizContainer>
-              <ul className="grid list-none gap-4 p-0 sm:grid-cols-2 lg:grid-cols-3">
+              {enriching && categories.length === 0 ? (
+                <p className="biz-body" role="status">Products are ready. Loading their category details…</p>
+              ) : <ul className="grid list-none gap-4 p-0 sm:grid-cols-2 lg:grid-cols-3">
                 {categories.map((category, index) => {
                   const Icon = categoryIcon(category);
                   return (
@@ -169,7 +171,7 @@ export const BusinessSolutionsPage = () => {
                     </BizReveal>
                   );
                 })}
-              </ul>
+              </ul>}
             </BizContainer>
           </BizSection>
 
