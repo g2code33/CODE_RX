@@ -6,25 +6,24 @@
  * "QUOTATION DRAFT · PRICES & TERMS TO CONFIRM" and contains no filled figure.
  *
  * The three pages whose *feature* does not exist yet — Products, Build Your
- * Setup, My Quotations — render `BusinessPlanned`, which states plainly what is
+ * Setup, My Price Enquiries — render `BusinessPlanned`, which states plainly what is
  * coming. A link that goes nowhere, or a stub that looks like a working product
  * list, would both be worse than an honest sign.
  */
-import { ArrowRight, Boxes, Mail, Phone, ScanLine } from 'lucide-react';
-import type { LucideIcon } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Boxes, Loader2, Mail, Monitor, Network, Phone, Printer, RotateCcw, ScanLine, Wrench } from 'lucide-react';
+import { useMemo } from 'react';
 import {
   BUSINESS_NAME,
-  BUSINESS_OFFERINGS,
-  BUSINESS_PACKAGES,
   BUSINESS_PARENT,
-  BUSINESS_POS_DEVICES,
   BUSINESS_PROCESS,
   BUSINESS_PROMISES,
   BUSINESS_SEGMENTS,
   BUSINESS_SERVICES,
   BUSINESS_SETUP_INTRO,
-  BUSINESS_SOFTWARE_EDITIONS,
 } from '../../data/business';
+import type { PublicCategory } from '../../lib/business/api';
+import { PublicProductPhoto } from './PublicProductPhoto';
+import { usePublicCatalogue } from './usePublicCatalogue';
 import { getLink } from '../../data/editorSchema';
 import { businessPath, businessPage, type BusinessPageId } from '../../lib/business/routes';
 import {
@@ -38,14 +37,17 @@ import {
   BizSectionHeading,
 } from './BizPrimitives';
 
-const OFFERING_ICONS: Record<string, LucideIcon> = {
+const CATEGORY_ICONS: Record<string, typeof Boxes> = {
   software: Boxes,
   pos: ScanLine,
-  computers: Boxes,
-  printers: Boxes,
-  networking: Boxes,
-  support: Boxes,
+  computers: Monitor,
+  printers: Printer,
+  networking: Network,
+  packages: Boxes,
+  services: Wrench,
 };
+
+const categoryIcon = (category: PublicCategory) => CATEGORY_ICONS[category.slug] || Boxes;
 
 /** ---------------------------------------------------------------------------
  * Businesses — the ten segments (booklet page 3).
@@ -97,130 +99,104 @@ export const BusinessBusinessesPage = () => (
   </>
 );
 
-/** ---------------------------------------------------------------------------
- * Solutions — the six categories (page 2), the software editions (page 4), the
- * POS devices (page 5) and the packages (page 9).
- * ------------------------------------------------------------------------- */
-export const BusinessSolutionsPage = () => (
-  <>
-    <BizSection tone="light" wash label="Solutions">
-      <BizContainer>
-        <BizSectionHeading
-          level={1}
-          eyebrow="Solutions"
-          title="What we offer, and what we do with it."
-          lead="One partner for software, hardware and support. Each category is supplied, configured and supported by the same team."
-        />
-      </BizContainer>
-    </BizSection>
+/**
+ * Solutions — category and product content comes from the same public PHANTOM
+ * products as the homepage and product browser. The page intentionally contains
+ * no local list of software editions, POS models, packages, or product counts.
+ */
+export const BusinessSolutionsPage = () => {
+  const { products, categories: allCategories, loading, error, catalogue } = usePublicCatalogue();
+  const galleryUnavailable = Boolean(catalogue && !catalogue.media.galleryAvailable);
+  const productCategoryIds = new Set(products.map((product) => product.categoryId));
+  const categories = allCategories.filter((category) => productCategoryIds.has(category.id));
+  const featuredProducts = useMemo(() => [...products]
+    .sort((a, b) => Number(b.publicId === 'biz-hw-touch-pos-terminal') - Number(a.publicId === 'biz-hw-touch-pos-terminal'))
+    .slice(0, 8), [products]);
 
-    <BizSection tone="white" label="Categories">
-      <BizContainer>
-        <ul className="grid list-none gap-4 p-0 sm:grid-cols-2">
-          {BUSINESS_OFFERINGS.map((offering, index) => {
-            const Icon = OFFERING_ICONS[offering.id] ?? Boxes;
-            return (
-              <BizReveal as="li" key={offering.id} delay={Math.min(index, 6) * 0.05}>
-                <BizCard interactive className="h-full">
-                  <span className="grid h-11 w-11 place-items-center rounded-xl border border-[var(--biz-line)] bg-[var(--biz-band)]">
-                    <Icon className="h-5 w-5 text-[var(--biz-accent)]" aria-hidden="true" />
-                  </span>
-                  <h2 className="biz-h3 mt-4">{offering.title}</h2>
-                  <p className="biz-body mt-2">{offering.summary}</p>
-                  <ul className="mt-3 list-none space-y-1 p-0">
-                    {offering.includes.map((item) => (
-                      <li key={item} className="biz-small flex gap-2">
-                        <span aria-hidden="true" className="text-[var(--biz-accent)]">·</span>
-                        {item}
-                      </li>
-                    ))}
-                  </ul>
-                </BizCard>
-              </BizReveal>
-            );
-          })}
-        </ul>
-        <p className="biz-small mt-6">
-          Product models, prices and availability are confirmed in your quotation. We do not publish
-          a price, a specification or a compatibility claim we have not confirmed.
-        </p>
-      </BizContainer>
-    </BizSection>
+  const productCounts = useMemo(() => products.reduce<Record<string, number>>((counts, product) => {
+    counts[product.categoryId] = (counts[product.categoryId] || 0) + 1;
+    return counts;
+  }, {}), [products]);
 
-    {/* Page 4 — the five software editions, names only. */}
-    <BizSection tone="light" label="Business software editions">
-      <BizContainer>
-        <BizSectionHeading
-          eyebrow="Business software"
-          title="Less paperwork. Better control. Smarter decisions."
-          lead="Five editions are being prepared. They are named here; their prices are confirmed in your quotation."
-        />
-        <ul className="mt-7 grid list-none gap-3 p-0 sm:grid-cols-2 lg:grid-cols-3">
-          {BUSINESS_SOFTWARE_EDITIONS.map((edition) => (
-            <li
-              key={edition.id}
-              className="flex items-center justify-between rounded-xl border border-[var(--biz-line)] bg-[var(--biz-surface)] px-4 py-3"
-            >
-              <span className="text-[0.9rem] font-semibold text-[var(--biz-text)]">{edition.name}</span>
-              <span className="biz-small text-[0.72rem] uppercase tracking-[0.1em]">Request price</span>
-            </li>
-          ))}
-        </ul>
-      </BizContainer>
-    </BizSection>
+  return (
+    <>
+      <BizSection tone="light" wash label="Solutions">
+        <BizContainer>
+          <BizSectionHeading
+            level={1}
+            eyebrow="Solutions · PHANTOM products"
+            title="Explore what is published."
+            lead="Categories, product details, photographs, specifications and confirmed prices are read from PHANTOM. New publications appear here automatically."
+          />
+          {!loading && !error && <p className="biz-small mt-5">{products.length} published products across {categories.length} active product categories.</p>}
+        </BizContainer>
+      </BizSection>
 
-    {/* Page 5 — the six POS device categories. */}
-    <BizSection tone="white" label="POS devices">
-      <BizContainer>
-        <BizSectionHeading
-          eyebrow="POS devices"
-          title="Everything for a fast, reliable checkout counter."
-          lead="The devices a counter needs, from till to receipt."
-        />
-        <ul className="mt-7 grid list-none gap-3 p-0 sm:grid-cols-2 lg:grid-cols-3">
-          {BUSINESS_POS_DEVICES.map((device) => (
-            <li
-              key={device}
-              className="flex items-center justify-between rounded-xl border border-[var(--biz-line)] bg-[var(--biz-band)] px-4 py-3"
-            >
-              <span className="text-[0.9rem] font-semibold text-[var(--biz-text)]">{device}</span>
-              <span className="biz-small text-[0.72rem] uppercase tracking-[0.1em]">Request price</span>
-            </li>
-          ))}
-        </ul>
-      </BizContainer>
-    </BizSection>
+      {error ? (
+        <BizSection tone="white" label="Published products unavailable">
+          <BizContainer>
+            <div className="biz-empty-state" role="status">
+              <h2 className="biz-h3">The published products could not be reached.</h2>
+              <p className="biz-body mt-2">{error}</p>
+              <button type="button" className="biz-btn biz-btn--secondary mt-5" onClick={() => window.location.reload()}><RotateCcw aria-hidden="true" /> Try again</button>
+            </div>
+          </BizContainer>
+        </BizSection>
+      ) : loading ? (
+        <BizSection tone="white" label="Loading published products">
+          <BizContainer><p className="biz-body flex items-center gap-2" role="status"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Loading PHANTOM publications…</p></BizContainer>
+        </BizSection>
+      ) : products.length === 0 ? (
+        <BizSection tone="white" label="No published products">
+          <BizContainer><p className="biz-body" role="status">No products are currently published. This page will fill in as products are published in PHANTOM.</p></BizContainer>
+        </BizSection>
+      ) : (
+        <>
+          <BizSection tone="white" label="Published categories">
+            <BizContainer>
+              <ul className="grid list-none gap-4 p-0 sm:grid-cols-2 lg:grid-cols-3">
+                {categories.map((category, index) => {
+                  const Icon = categoryIcon(category);
+                  return (
+                    <BizReveal as="li" key={category.id} delay={Math.min(index, 6) * 0.04}>
+                      <BizCard interactive className="h-full" id={`solution-${category.id}`}>
+                        <span className="grid h-11 w-11 place-items-center rounded-xl border border-[var(--biz-line)] bg-[var(--biz-band)]"><Icon className="h-5 w-5 text-[var(--biz-accent)]" aria-hidden="true" /></span>
+                        <h2 className="biz-h3 mt-4">{category.name}</h2>
+                        {category.intro && <p className="biz-body mt-2">{category.intro}</p>}
+                        <p className="biz-small mt-3">{productCounts[category.id]} published product{productCounts[category.id] === 1 ? '' : 's'}</p>
+                        <a className="biz-home-product-link mt-3 inline-flex" href={`${businessPath('products')}#cat-${encodeURIComponent(category.id)}`}>Explore category <ArrowRight aria-hidden="true" /></a>
+                      </BizCard>
+                    </BizReveal>
+                  );
+                })}
+              </ul>
+            </BizContainer>
+          </BizSection>
 
-    {/* Page 9 — the three packages, labelled proposed exactly as the booklet
-        labels them. */}
-    <BizSection tone="light" label="Business packages">
-      <BizContainer>
-        <BizSectionHeading
-          eyebrow="Business packages"
-          title="Everything your business needs. In one place."
-          lead="Three packages are being prepared. Their contents are proposed and their terms are still to be confirmed."
-        />
-        <ul className="mt-7 grid list-none gap-4 p-0 sm:grid-cols-3">
-          {BUSINESS_PACKAGES.map((pack) => (
-            <BizCard key={pack.id} className="h-full">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="biz-h3">{pack.name}</h3>
-                <BizChip>Proposed</BizChip>
-              </div>
-              <p className="biz-body mt-3">{pack.contents}</p>
-              <p className="biz-small mt-3">Package price, installation, delivery and warranty: to be confirmed.</p>
-            </BizCard>
-          ))}
-        </ul>
-        <div className="mt-8">
-          <BizPageLink page="contact" variant="primary">
-            Request a quotation
-          </BizPageLink>
-        </div>
-      </BizContainer>
-    </BizSection>
-  </>
-);
+          <BizSection tone="light" label="Published products">
+            <BizContainer>
+              <BizSectionHeading eyebrow="From PHANTOM" title="Products with their verified details." lead="Each item links to its published detail page. Media and specifications appear only when PHANTOM has published them." />
+              <ul className="biz-solutions-products mt-8">
+                {featuredProducts.map((product) => {
+                  const category = categories.find((entry) => entry.id === product.categoryId);
+                  const photo = product.photos?.find((entry) => entry.isPrimary) || product.photos?.[0];
+                  return (
+                    <li key={product.publicId}>
+                      <PublicProductPhoto name={product.name} photo={photo} href={`${businessPath('products')}/${encodeURIComponent(product.publicId)}`} mediaUnavailable={galleryUnavailable} />
+                      <div><p className="biz-eyebrow">{category?.name || 'Published product'}</p><h2 className="biz-h3 mt-1"><a href={`${businessPath('products')}/${encodeURIComponent(product.publicId)}`}>{product.name}</a></h2>{product.summary && <p className="biz-body mt-2">{product.summary}</p>}</div>
+                      <span className={`biz-product-price${product.price ? '' : ' biz-product-price--request'}`}>{product.price?.formatted || 'Price on request'}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+              <div className="mt-7"><BizLinkButton to={businessPath('products')} variant="primary">Browse all {products.length} published products <ArrowRight aria-hidden="true" /></BizLinkButton></div>
+            </BizContainer>
+          </BizSection>
+        </>
+      )}
+    </>
+  );
+};
 
 /** ---------------------------------------------------------------------------
  * Services — the six services and the four-step process (page 10).
@@ -260,8 +236,8 @@ export const BusinessServicesPage = () => (
       <BizContainer>
         <BizSectionHeading
           eyebrow="How it works"
-          title="Tell us, choose, quotation, get equipped."
-          lead="Nothing is ordered by clicking. A selection is an enquiry, and every quotation is prepared and sent in writing."
+          title="Tell us, choose, receive a price offer, get equipped."
+          lead="Nothing is ordered by clicking. A selection is an enquiry, and every price offer is prepared and sent in writing."
         />
         <ol className="mt-8 grid list-none gap-3 p-0 sm:grid-cols-2 lg:grid-cols-4">
           {BUSINESS_PROCESS.map((step, index) => (
@@ -309,7 +285,7 @@ export const BusinessAboutPage = () => (
         </div>
 
         <div className="mt-10 max-w-3xl">
-          <h2 className="biz-h2">Why the quotation comes first</h2>
+          <h2 className="biz-h2">Why the price review comes first</h2>
           <p className="biz-body mt-3">
             A business setup is not a product on a shelf. The right devices depend on the space, the
             software depends on how the business trades, and the network depends on both. Publishing
@@ -331,7 +307,7 @@ export const BusinessAboutPage = () => (
 /** ---------------------------------------------------------------------------
  * Contact — a real route to the Society's published channels.
  *
- * It carries no form yet: the quotation request form is Phase 5 work, and a form
+ * It carries no form yet: the price enquiry form is Phase 5 work, and a form
  * that posts nowhere is exactly the misleading interface this phase forbids. The
  * address and phone number are the same ones the booklet prints (053 734 5524),
  * read from the published site content so they only live in one place.
@@ -346,11 +322,15 @@ export const BusinessContactPage = ({ links }: { links?: Record<string, string> 
     <>
       <BizSection tone="light" wash label="Contact">
         <BizContainer>
+          <BizLinkButton to={businessPath('home')} variant="quiet" inline className="mb-5">
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            Back to Business Home
+          </BizLinkButton>
           <BizSectionHeading
             level={1}
             eyebrow="Contact"
             title="Let's get your business ready for more."
-            lead="Tell us about the business, the space and what you need it to do. We will come back with a proposed setup and a written quotation."
+            lead="Tell us about the business, the space and what you need it to do. We will come back with a proposed setup and a written price offer."
           />
         </BizContainer>
       </BizSection>
@@ -414,7 +394,7 @@ export const BusinessContactPage = ({ links }: { links?: Record<string, string> 
           <div className="mt-8">
             <BizChip>No payment is ever taken on this site</BizChip>
             <p className="biz-small mt-3 max-w-2xl">
-              A request for a quotation is an enquiry, not an order. Nothing is charged here, and no
+              Asking Price is an enquiry, not an order. Nothing is charged here, and no
               card details are ever collected.
             </p>
           </div>
@@ -425,7 +405,7 @@ export const BusinessContactPage = ({ links }: { links?: Record<string, string> 
 };
 
 /** ---------------------------------------------------------------------------
- * Planned pages — Products, Build Your Setup, My Quotations.
+ * Planned pages — Products, Build Your Setup, My Price Enquiries.
  *
  * Their feature does not exist yet. Rather than hiding the navigation entry or
  * faking the screen, the page states what it will do and offers the route that
@@ -434,8 +414,8 @@ export const BusinessContactPage = ({ links }: { links?: Record<string, string> 
  * ------------------------------------------------------------------------- */
 const PLANNED_COPY: Partial<Record<BusinessPageId, { title: string; body: string; willDo: string[] }>> = {
   products: {
-    title: 'The catalogue is being prepared.',
-    body: 'This is where the product catalogue will live: the software editions, POS devices, computers, printers and networking the booklet lists, each with only the specifications and compatibility we have confirmed.',
+    title: 'Products are being prepared.',
+    body: 'This is where the products will live: the software editions, POS devices, computers, printers and networking the booklet lists, each with only the specifications and compatibility we have confirmed.',
     willDo: [
       'Browse confirmed products and variants',
       'See compatibility we have verified, never a guess',
@@ -448,11 +428,11 @@ const PLANNED_COPY: Partial<Record<BusinessPageId, { title: string; body: string
     willDo: [...BUSINESS_SETUP_INTRO.steps],
   },
   quotations: {
-    title: 'Quotation tracking is coming.',
-    body: 'Once you have asked for a quotation, this is where you will follow it: what was quoted, what it is waiting on, and what happens next. Requesting a quotation never needs an account.',
+    title: 'Price enquiry tracking is coming.',
+    body: 'Once you have sent a price enquiry, follow its status and next steps here. Asking Price never needs an account.',
     willDo: [
-      'Follow a quotation from request to answer',
-      'Open a quotation sent to you by link',
+      'Follow a price enquiry from request to answer',
+      'View a price offer sent to you by link',
       'Accept or decline without any online payment',
     ],
   },
@@ -499,9 +479,9 @@ export const BusinessPlannedPage = ({ page }: { page: BusinessPageId }) => {
           <hr className="biz-rule my-8" />
 
           <div className="flex flex-col items-start justify-between gap-5 sm:flex-row sm:items-center">
-            <p className="biz-h3">In the meantime, we can quote your setup directly.</p>
+            <p className="biz-h3">In the meantime, we can price your setup directly.</p>
             <BizLinkButton to={businessPath('contact')} variant="primary" inline={false}>
-              Request a quotation
+              Ask Price
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </BizLinkButton>
           </div>

@@ -8,8 +8,8 @@
  *
  * Two rules it exists to enforce:
  *
- *   1. **The catalogue is not behind the showroom.** This component renders the
- *      normal product list first, from the same API the catalogue uses. The 3D
+ *   1. **The products is not behind the showroom.** This component renders the
+ *      normal product list first, from the same API the products uses. The 3D
  *      room replaces the *view*, not the data, and if it never loads the list is
  *      still on screen and still usable.
  *   2. **Leaving releases everything.** `dispose()` calls into the engine's own
@@ -60,7 +60,7 @@ interface HostElement extends HTMLElement {
 }
 
 export interface BusinessShowroomProps {
-  /** Leaves the showroom entirely, back to the catalogue. */
+  /** Leaves the showroom entirely, back to the products. */
   onExit: () => void;
   /** The products to offer when 3D is unavailable, already loaded by the page. */
   fallback: ReactNode;
@@ -84,12 +84,12 @@ const quickRefusal = (): 'reduced-data' | 'slow-network' | null => {
 };
 
 const REFUSAL_COPY: Record<string, string> = {
-  'reduced-data': 'Data Saver is on, so the 3D showroom is paused and the catalogue is shown instead.',
-  'slow-network': 'This connection is too slow for the 3D showroom, so the catalogue is shown instead.',
-  'no-webgl': 'This browser cannot display 3D graphics, so the catalogue is shown instead.',
+  'reduced-data': 'Data Saver is on, so the 3D showroom is paused and the products is shown instead.',
+  'slow-network': 'This connection is too slow for the 3D showroom, so the products is shown instead.',
+  'no-webgl': 'This browser cannot display 3D graphics, so the products is shown instead.',
   'lost-context': 'The 3D view stopped responding and has been closed. Your selection is unchanged.',
-  'engine-failed': 'The 3D showroom could not download, so the catalogue is shown instead.',
-  offline: 'You are offline, so the catalogue is shown instead.',
+  'engine-failed': 'The 3D showroom could not download, so the products is shown instead.',
+  offline: 'You are offline, so the products is shown instead.',
 };
 
 export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) => {
@@ -196,7 +196,7 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
     //
     // It is attempted twice before the room is called broken. A single aborted
     // chunk request — a tunnel, a proxy, a suspended tab — used to throw the
-    // customer straight onto the catalogue page and read as "the showroom is
+    // customer straight onto the products page and read as "the showroom is
     // down", which is not what had happened.
     const loadEngine = () => import(/* @vite-ignore */ SHOWROOM_URL as string);
     const attempt = async () => {
@@ -217,10 +217,10 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
         if (!host) return;
         // The chunk boots itself on import when it finds its host element.
         //
-        // It builds the room first and reads the catalogue afterwards, so the
+        // It builds the room first and reads the products afterwards, so the
         // signal is about the engine, not the network. That ordering is the fix
-        // for the opposite design: waiting for the catalogue meant a cold Worker
-        // (which bootstraps the catalogue schema on its first request) could keep
+        // for the opposite design: waiting for the products meant a cold Worker
+        // (which bootstraps the products schema on its first request) could keep
         // the page on "Building the room" until this timeout expired, and the
         // customer was told the showroom "could not download" when it had in fact
         // downloaded fine and was only waiting for a database.
@@ -262,9 +262,9 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
         host.addEventListener('showroom:open-selection', onOpenSelection);
         openPanelRef.current = selection.openPanel;
         // Every bench mutation is performed here, through the same functions the
-        // catalogue and the Studio call. The showroom never touches storage and never
+        // products and the Studio call. The showroom never touches storage and never
         // keeps its own copy, so a product added in the room and one added on the
-        // catalogue page are the same line by construction.
+        // products page are the same line by construction.
         // Two channels, because they mean different things and neither duplicates
         // the other:
         //   · `onAddToSelection` — a single product the customer inspected and added,
@@ -360,7 +360,7 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
    * Push every selection change into the showroom.
    *
    * This is what makes "2 in your selection" true inside the panel, including for
-   * lines added on the catalogue page before the showroom was opened. It is a
+   * lines added on the products page before the showroom was opened. It is a
    * push, not a poll: the showroom has no way to read storage and no reason to.
    */
   useEffect(() => {
@@ -393,7 +393,7 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
                 onClick={onExit}
                 className="mt-1 text-xs font-semibold text-blue-700 underline underline-offset-2 hover:text-blue-800"
               >
-                Back to the catalogue
+                Back to products
               </button>
             </div>
           </div>
@@ -429,7 +429,7 @@ export const BusinessShowroom = ({ onExit, fallback }: BusinessShowroomProps) =>
           className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white/90 px-3 py-1.5 text-xs font-semibold text-slate-700 backdrop-blur hover:border-slate-300"
         >
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-          Catalogue
+          Products
         </button>
         {/* One control, nothing else. The room carries its own department bar,
             zone label and selection pill; a sentence up here only fought them for

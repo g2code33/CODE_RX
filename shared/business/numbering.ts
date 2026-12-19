@@ -46,11 +46,11 @@ export const REFERENCE_PREFIX: Record<ReferenceKind, string> = {
 };
 
 /**
- * `REQ-BIZ-2026-0001`
+ * `REQ-BIZ-26-0001`
  *
- * The unit segment is part of the reference, not decoration: the platform is built
- * for several business units, and a reference that does not say which unit issued it
- * becomes a support question the first time a second unit exists.
+ * Keep it easy to read aloud and remember: a three-letter unit code, two-digit
+ * year, and four-digit running number. The reference is a label, never a password;
+ * tracking still requires its separately delivered verification code.
  */
 export const formatReference = (
   kind: ReferenceKind,
@@ -60,14 +60,18 @@ export const formatReference = (
 ): string => {
   const prefix = REFERENCE_PREFIX[kind];
   if (!prefix) throw new Error(`Unknown reference kind: ${kind}`);
-  const unit = String(unitId || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (!unit) throw new Error('A reference needs a unit segment');
+  const rawUnit = String(unitId || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!rawUnit) throw new Error('A reference needs a unit segment');
+  // Familiar compact labels for the units already in use; new units receive a
+  // short deterministic code. Keep legacy references valid in parseReference.
+  const unit = ({ business: 'BIZ', pharmacy: 'PHA' } as Record<string, string>)[rawUnit]
+    || rawUnit.slice(0, 3).toUpperCase();
   if (!Number.isInteger(sequence) || sequence < 1) {
     throw new Error('A reference sequence must be a positive integer');
   }
   // Four digits then grow: the 10,000th request in a year is `10000`, not a crash
   // or a wrapped `0000`. Padding is a minimum, never a truncation.
-  return `${prefix}-${unit.slice(0, 8)}-${year}-${String(sequence).padStart(4, '0')}`;
+  return `${prefix}-${unit}-${String(year).slice(-2)}-${String(sequence).padStart(4, '0')}`;
 };
 
 export interface ParsedReference {
@@ -87,17 +91,19 @@ export interface ParsedReference {
  */
 export const parseReference = (value: unknown): ParsedReference | null => {
   if (typeof value !== 'string') return null;
-  // Prefixes are **not** all three letters: `QT` is two. The class is 2–4 rather
-  // than a fixed width, and the kind is then resolved from the table rather than
-  // assumed from the length — the first version required exactly three and silently
-  // failed to parse every quotation reference in the system.
-  const match = /^([A-Z]{2,4})-([A-Z0-9]{1,8})-(\d{4})-(\d{4,})$/.exec(value.trim().toUpperCase());
+  const normalized = value.trim().toUpperCase();
+  // Accept compact references for new enquiries and the original four-part
+  // format for requests already stored or sent to customers.
+  const compact = /^([A-Z]{2,4})-([A-Z0-9]{1,3})-(\d{2})-(\d{4,})$/.exec(normalized);
+  const legacy = /^([A-Z]{2,4})-([A-Z0-9]{1,8})-(\d{4})-(\d{4,})$/.exec(normalized);
+  const match = compact || legacy;
   if (!match) return null;
-  const [, prefix, unit, year, sequence] = match;
+  const [, prefix, unit, yearText, sequenceText] = match;
   const kind = (Object.keys(REFERENCE_PREFIX) as ReferenceKind[])
     .find((key) => REFERENCE_PREFIX[key] === prefix);
   if (!kind) return null;
-  return { kind, prefix, unit, year: Number(year), sequence: Number(sequence) };
+  const year = yearText.length === 2 ? 2000 + Number(yearText) : Number(yearText);
+  return { kind, prefix, unit, year, sequence: Number(sequenceText) };
 };
 
 /** Loose shape test, for validating a reference a customer typed into tracking. */

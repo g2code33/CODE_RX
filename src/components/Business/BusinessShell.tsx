@@ -16,11 +16,14 @@
  *      division opens the existing login dialog — it never mounts a second one.
  *      This is the regression the phase exists to prevent.
  *
- * There is no client-side catalogue fetch, no store and no data layer here.
- * Everything in this phase is content that ships with the bundle.
+ * The shell does not own products fetching or persistence. PHANTOM-published
+ * site media is passed in from the existing Site Content reader; the rest of
+ * the division remains backed by its existing route and products contracts.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ShoppingBag } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { ArrowUpRight, ShoppingBag, Wrench, X } from 'lucide-react';
+import type { MediaAsset } from '../../data/editorSchema';
 import {
   businessPage,
   businessPath,
@@ -34,6 +37,7 @@ import { BusinessSelectionPanel, MergeConflictPanel } from './BusinessSelectionP
 import { BusinessSetupStudio } from './BusinessSetupStudio';
 import { BizFooter } from './BizFooter';
 import { BusinessHome } from './BusinessHome';
+import { BusinessDiscoverPage } from './BusinessDiscover';
 import { BusinessCatalogue } from './BusinessCatalogue';
 import { BusinessShowroom } from './BusinessShowroom';
 
@@ -74,15 +78,16 @@ const pageTitle = (page: BusinessPageId): string =>
 
 const PAGE_DESCRIPTIONS: Record<BusinessPageId, string> = {
   home: 'Business software, POS devices, computers, printers, networking and support from CodeRx Business Solutions — supplied, installed and supported, quoted in writing.',
+  discover: 'A cinematic visual introduction to the businesses, solutions and services of CodeRx Business Solutions.',
   businesses: 'The kinds of business CodeRx Business Solutions sets up, and how a setup is planned.',
   solutions: 'The six categories CodeRx Business Solutions supplies: software, POS devices, computers, printers, networking, and installation and support.',
-  products: 'Business software, POS devices, computers, printers and networking from CodeRx Business Solutions — with prices confirmed in your quotation.',
-  setup: 'Build a business setup in six steps and ask for a written quotation — no checkout, no payment.',
+  products: 'Business software, POS devices, computers, printers and networking from CodeRx Business Solutions — with prices confirmed in your price offer.',
+  setup: 'Build a business setup in six steps and ask for a written price offer — no checkout, no payment.',
   services: 'Computer setup, software deployment, networking, printer configuration, maintenance and backup from CodeRx Business Solutions.',
-  quotations: 'Follow a quotation requested from CodeRx Business Solutions.',
+  quotations: 'Send a price enquiry and follow it through to a written price offer from CodeRx Business Solutions.',
   about: 'CodeRx Business Solutions is the business technology division of Code Rx Society.',
-  contact: 'Contact CodeRx Business Solutions for a written quotation.',
-  showroom: 'Walk through a 3D showroom of CodeRx Business Solutions products — the same catalogue, in one room.',
+  contact: 'Contact CodeRx Business Solutions for a written price offer.',
+  showroom: 'Walk through a 3D showroom of CodeRx Business Solutions products — the same products, in one room.',
 };
 
 /** Internal links the shell should take over. */
@@ -91,12 +96,18 @@ const isInternalBusinessHref = (href: string): boolean =>
 
 export const BusinessShell = ({
   links,
+  media,
+  copy,
   onOpenPortal,
   portalLabel,
   signedIn = false,
 }: {
   /** The published site links, so contact details stay in one place. */
   links?: Record<string, string>;
+  /** PHANTOM-published Website Builder media, including Discover gallery and ad creative. */
+  media?: Record<string, MediaAsset>;
+  /** PHANTOM-published text for the regulated business ad placements. */
+  copy?: Record<string, string>;
   /** Opens the existing Society login dialog. */
   onOpenPortal?: () => void;
   portalLabel?: string;
@@ -160,6 +171,7 @@ export const BusinessShell = ({
 
   const body = useMemo(() => {
     switch (location.page) {
+      case 'discover': return <BusinessDiscoverPage media={media} copy={copy} />;
       case 'businesses': return <BusinessBusinessesPage />;
       case 'solutions': return <BusinessSolutionsPage />;
       case 'services': return <BusinessServicesPage />;
@@ -173,41 +185,40 @@ export const BusinessShell = ({
       // unknown or unpublished id, which is the same page either way.
       case 'products':
         return location.rest.length > 0
-          ? <BusinessProductDetail publicId={location.rest[0]} />
-          : <BusinessCatalogue />;
-      // The Studio is real as of this phase. `quotations` is still the planned
-      // screen: the request form ships with the next phase, and the panel's
-      // button points at the section that will hold it.
+          ? <BusinessProductDetail publicId={location.rest[0]} media={media} copy={copy} />
+          : <BusinessCatalogue media={media} copy={copy} />;
+      // The request and price-offer journey is live and runs through PHANTOM-managed records.
       // `/business/showroom` — the 3D prototype.
       //
-      // `fallback` is the ordinary catalogue, rendered by the same component the
-      // catalogue page uses. That is what makes "the catalogue is never behind
+      // `fallback` is the ordinary products, rendered by the same component the
+      // products page uses. That is what makes "the products is never behind
       // the showroom" true rather than aspirational: if the device refuses, the
       // chunk fails, or the customer leaves, the list is already there.
       case 'showroom': return (
         <BusinessShowroom
           fallback={<BusinessCatalogue />}
-          // Leaving goes back to the catalogue at its own address, so the
+          // Leaving goes back to the products at its own address, so the
           // customer's Back button and a shared link both keep working. The
           // shell's click interception turns this into a history push.
           onExit={() => pushBusinessAddress(businessPath('products'))}
         />
       );
-      case 'setup': return <BusinessSetupStudio />;
-      // Phase 12: the real journey. Every "Request a quotation" in the division has
+      case 'setup': return <BusinessSetupStudio media={media} />;
+      // Phase 12: the real journey. Every "Ask Price" in the division has
       // pointed here since Phase 5, at a page that said tracking was coming; the
       // routes behind it were live and tested the whole time.
-      case 'quotations': return <BusinessQuotationsPage />;
+      case 'quotations': return <BusinessQuotationsPage media={media} copy={copy} />;
       case 'home':
-      default: return <BusinessHome />;
+      default: return <BusinessHome media={media} copy={copy} />;
     }
-  }, [location.page, location.rest, links]);
+  }, [location.page, location.rest, links, media, copy]);
 
   return (
     <SelectionProvider signedIn={signedIn}>
       <ShellBody
         location={location}
         links={links}
+        media={media}
         onOpenPortal={onOpenPortal}
         portalLabel={portalLabel}
         signedIn={signedIn}
@@ -227,6 +238,7 @@ export const BusinessShell = ({
 const ShellBody = ({
   location,
   links,
+  media,
   onOpenPortal,
   portalLabel,
   signedIn,
@@ -234,12 +246,56 @@ const ShellBody = ({
 }: {
   location: ReturnType<typeof resolveBusinessLocation>;
   links?: Record<string, string>;
+  media?: Record<string, MediaAsset>;
   onOpenPortal?: () => void;
   portalLabel?: string;
   signedIn: boolean;
   body: ReactNode;
 }) => {
   const selection = useSelection();
+  const reduceMotion = useReducedMotion() === true;
+  const [setupOpen, setSetupOpen] = useState(false);
+  const setupCloseRef = useRef<HTMLButtonElement | null>(null);
+  const setupPanelRef = useRef<HTMLElement | null>(null);
+  const setupTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!setupOpen) return undefined;
+    const previous = document.activeElement as HTMLElement | null;
+    document.body.classList.add('biz-setup-overlay-open');
+    setupCloseRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setSetupOpen(false);
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const focusables = setupPanelRef.current?.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input, textarea, select, [tabindex]:not([tabindex="-1"])',
+      );
+      if (!focusables?.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.body.classList.remove('biz-setup-overlay-open');
+      if (previous && document.contains(previous)) previous.focus();
+    };
+  }, [setupOpen]);
+
+  useEffect(() => {
+    if (selection.panelOpen) setSetupOpen(false);
+  }, [selection.panelOpen]);
 
   return (
     <div className="biz brand-app">
@@ -257,7 +313,18 @@ const ShellBody = ({
             </div>
           </div>
         )}
-        {body}
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={`${location.page}:${location.rest.join('/')}`}
+            className="biz-route-transition"
+            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 12, filter: 'blur(4px)' }}
+            animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -8, filter: 'blur(3px)' }}
+            transition={reduceMotion ? { duration: 0 } : { duration: 0.38, ease: [0.22, 1, 0.36, 1] }}
+          >
+            {body}
+          </motion.div>
+        </AnimatePresence>
         <MergeConflictPanel />
       </main>
       {/* The room is the whole page: a footer underneath it would only be
@@ -268,9 +335,38 @@ const ShellBody = ({
           customer never meets two lists that disagree. */}
       <BusinessSelectionPanel signedIn={signedIn} />
 
-      {/* The floating trigger. Present on every page except the Studio, which
-          already shows the selection in its own summary column. */}
-      {location.page !== 'setup' && !selection.panelOpen && (
+      {setupOpen && (
+        <div
+          className="biz-setup-overlay"
+          onMouseDown={(event) => { if (event.target === event.currentTarget) setSetupOpen(false); }}
+        >
+          <section ref={setupPanelRef} id="biz-setup-overlay" className="biz-setup-overlay-panel" role="dialog" aria-modal="true" aria-labelledby="biz-setup-overlay-title">
+            <header className="biz-setup-overlay-head">
+              <div><p className="biz-setup-overlay-kicker">CodeRx Business Solutions</p><h2 id="biz-setup-overlay-title">Build your setup</h2></div>
+              <button ref={setupCloseRef} type="button" className="biz-setup-overlay-close" aria-label="Close setup" onClick={() => setSetupOpen(false)}><X aria-hidden="true" /></button>
+            </header>
+            <div className="biz-setup-overlay-content"><BusinessSetupStudio media={media} /></div>
+          </section>
+        </div>
+      )}
+
+      <button
+        ref={setupTriggerRef}
+        className={`biz-setup-fab${setupOpen ? ' is-open' : ''}`}
+        type="button"
+        aria-expanded={setupOpen}
+        aria-controls="biz-setup-overlay"
+        onClick={() => {
+          if (!setupOpen) selection.closePanel();
+          setSetupOpen((open) => !open);
+        }}
+      >
+        <Wrench aria-hidden="true" />
+        <span>Build Your Setup</span>
+        {setupOpen ? <X aria-hidden="true" /> : <ArrowUpRight aria-hidden="true" />}
+      </button>
+
+      {location.page !== 'setup' && !selection.panelOpen && !setupOpen && (
         <button
           type="button"
           className="biz-sel-trigger"

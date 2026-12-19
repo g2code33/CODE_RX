@@ -1,0 +1,746 @@
+{
+  "source": "local app preview with the PHANTOM-backed API and illustrative fallback art",
+  "viewports": [
+    {
+      "width": 360,
+      "height": 800,
+      "documentWidth": 360,
+      "horizontalOverflow": false,
+      "sceneCount": 3,
+      "galleryImageCount": 3,
+      "discoverBackground": "rgb(255, 255, 255)",
+      "title": "Three ways to discover.",
+      "imageStatus": [
+        {
+          "src": "/discover-businesses.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        },
+        {
+          "src": "/discover-solutions.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        },
+        {
+          "src": "/discover-solutions.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        }
+      ],
+      "primaryNav": [
+        {
+          "label": "Home",
+          "href": "/business"
+        },
+        {
+          "label": "Discover",
+          "href": "/business/discover"
+        },
+        {
+          "label": "Products",
+          "href": "/business/products"
+        },
+        {
+          "label": "My Price Enquiries",
+          "href": "/business/quotations"
+        },
+        {
+          "label": "3D Showroom",
+          "href": "/business/showroom"
+        }
+      ],
+      "floatingSetupVisible": true,
+      "floatingSetupLabel": "Build Your Setup",
+      "destinations": [
+        {
+          "label": "01\nBusinesses",
+          "href": "#discover-businesses"
+        },
+        {
+          "label": "02\nSolutions",
+          "href": "#discover-solutions"
+        },
+        {
+          "label": "03\nServices",
+          "href": "#discover-services"
+        }
+      ],
+      "businessNames": [
+        "Retail shops",
+        "Pharmacies",
+        "Restaurants",
+        "Schools",
+        "Offices",
+        "Hotels",
+        "Supermarkets",
+        "Clinics",
+        "Startups",
+        "Companies"
+      ],
+      "solutionCount": 8,
+      "solutionCategoryCount": 7,
+      "solutionCategoriesHaveNoExplanations": true,
+      "serviceCount": 6,
+      "noExplanatoryBusinessCopy": true,
+      "noExploreButtons": true,
+      "floatingSetupAvoidsFooterContent": true,
+      "fullPageScreenshot": "discover-360x800-full.png",
+      "selectedSceneScreenshots": [
+        "scene-businesses-360x800.png",
+        "scene-solutions-360x800.png",
+        "scene-services-360x800.png"
+      ],
+      "pageErrors": []
+    },
+    {
+      "width": 390,
+      "height": 844,
+      "documentWidth": 390,
+      "horizontalOverflow": false,
+      "sceneCount": 3,
+      "galleryImageCount": 3,
+      "discoverBackground": "rgb(255, 255, 255)",
+      "title": "Three ways to discover.",
+      "imageStatus": [
+        {
+          "src": "/discover-businesses.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        },
+        {
+          "src": "/discover-solutions.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        },
+        {
+          "src": "/discover-solutions.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        }
+      ],
+      "primaryNav": [
+        {
+          "label": "Home",
+          "href": "/business"
+        },
+        {
+          "label": "Discover",
+          "href": "/business/discover"
+        },
+        {
+          "label": "Products",
+          "href": "/business/products"
+        },
+        {
+          "label": "My Price Enquiries",
+          "href": "/business/quotations"
+        },
+        {
+          "label": "3D Showroom",
+          "href": "/business/showroom"
+        }
+      ],
+      "floatingSetupVisible": true,
+      "floatingSetupLabel": "Build Your Setup",
+      "destinations": [
+        {
+          "label": "01\nBusinesses",
+          "href": "#discover-businesses"
+        },
+        {
+          "label": "02\nSolutions",
+          "href": "#discover-solutions"
+        },
+        {
+          "label": "03\nServices",
+          "href": "#discover-services"
+        }
+      ],
+      "businessNames": [
+        "Retail shops",
+        "Pharmacies",
+        "Restaurants",
+        "Schools",
+        "Offices",
+        "Hotels",
+        "Supermarkets",
+        "Clinics",
+        "Startups",
+        "Companies"
+      ],
+      "solutionCount": 8,
+      "solutionCategoryCount": 7,
+      "solutionCategoriesHaveNoExplanations": true,
+      "serviceCount": 6,
+      "noExplanatoryBusinessCopy": true,
+      "noExploreButtons": true,
+      "floatingSetupAvoidsFooterContent": true,
+      "fullPageScreenshot": "discover-390x844-full.png",
+      "selectedSceneScreenshots": [
+        "scene-businesses-390x844.png",
+        "scene-solutions-390x844.png",
+        "scene-services-390x844.png"
+      ],
+      "pageErrors": []
+    },
+    {
+      "width": 430,
+      "height": 932,
+      "documentWidth": 430,
+      "horizontalOverflow": false,
+      "sceneCount": 3,
+      "galleryImageCount": 3,
+      "discoverBackground": "rgb(255, 255, 255)",
+      "title": "Three ways to discover.",
+      "imageStatus": [
+        {
+          "src": "/discover-businesses.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        },
+        {
+          "src": "/discover-solutions.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        },
+        {
+          "src": "/discover-solutions.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        }
+      ],
+      "primaryNav": [
+        {
+          "label": "Home",
+          "href": "/business"
+        },
+        {
+          "label": "Discover",
+          "href": "/business/discover"
+        },
+        {
+          "label": "Products",
+          "href": "/business/products"
+        },
+        {
+          "label": "My Price Enquiries",
+          "href": "/business/quotations"
+        },
+        {
+          "label": "3D Showroom",
+          "href": "/business/showroom"
+        }
+      ],
+      "floatingSetupVisible": true,
+      "floatingSetupLabel": "Build Your Setup",
+      "destinations": [
+        {
+          "label": "01\nBusinesses",
+          "href": "#discover-businesses"
+        },
+        {
+          "label": "02\nSolutions",
+          "href": "#discover-solutions"
+        },
+        {
+          "label": "03\nServices",
+          "href": "#discover-services"
+        }
+      ],
+      "businessNames": [
+        "Retail shops",
+        "Pharmacies",
+        "Restaurants",
+        "Schools",
+        "Offices",
+        "Hotels",
+        "Supermarkets",
+        "Clinics",
+        "Startups",
+        "Companies"
+      ],
+      "solutionCount": 8,
+      "solutionCategoryCount": 7,
+      "solutionCategoriesHaveNoExplanations": true,
+      "serviceCount": 6,
+      "noExplanatoryBusinessCopy": true,
+      "noExploreButtons": true,
+      "floatingSetupAvoidsFooterContent": true,
+      "fullPageScreenshot": "discover-430x932-full.png",
+      "selectedSceneScreenshots": [
+        "scene-businesses-430x932.png",
+        "scene-solutions-430x932.png",
+        "scene-services-430x932.png"
+      ],
+      "pageErrors": []
+    },
+    {
+      "width": 768,
+      "height": 1024,
+      "documentWidth": 768,
+      "horizontalOverflow": false,
+      "sceneCount": 3,
+      "galleryImageCount": 3,
+      "discoverBackground": "rgb(255, 255, 255)",
+      "title": "Three ways to discover.",
+      "imageStatus": [
+        {
+          "src": "/discover-businesses.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        },
+        {
+          "src": "/discover-solutions.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        },
+        {
+          "src": "/discover-solutions.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        }
+      ],
+      "primaryNav": [
+        {
+          "label": "Home",
+          "href": "/business"
+        },
+        {
+          "label": "Discover",
+          "href": "/business/discover"
+        },
+        {
+          "label": "Products",
+          "href": "/business/products"
+        },
+        {
+          "label": "My Price Enquiries",
+          "href": "/business/quotations"
+        },
+        {
+          "label": "3D Showroom",
+          "href": "/business/showroom"
+        }
+      ],
+      "floatingSetupVisible": true,
+      "floatingSetupLabel": "Build Your Setup",
+      "destinations": [
+        {
+          "label": "01\nBusinesses",
+          "href": "#discover-businesses"
+        },
+        {
+          "label": "02\nSolutions",
+          "href": "#discover-solutions"
+        },
+        {
+          "label": "03\nServices",
+          "href": "#discover-services"
+        }
+      ],
+      "businessNames": [
+        "Retail shops",
+        "Pharmacies",
+        "Restaurants",
+        "Schools",
+        "Offices",
+        "Hotels",
+        "Supermarkets",
+        "Clinics",
+        "Startups",
+        "Companies"
+      ],
+      "solutionCount": 8,
+      "solutionCategoryCount": 7,
+      "solutionCategoriesHaveNoExplanations": true,
+      "serviceCount": 6,
+      "noExplanatoryBusinessCopy": true,
+      "noExploreButtons": true,
+      "floatingSetupAvoidsFooterContent": true,
+      "fullPageScreenshot": "discover-768x1024-full.png",
+      "selectedSceneScreenshots": [
+        "scene-businesses-768x1024.png",
+        "scene-solutions-768x1024.png",
+        "scene-services-768x1024.png"
+      ],
+      "pageErrors": []
+    },
+    {
+      "width": 1024,
+      "height": 768,
+      "documentWidth": 1024,
+      "horizontalOverflow": false,
+      "sceneCount": 3,
+      "galleryImageCount": 3,
+      "discoverBackground": "rgb(255, 255, 255)",
+      "title": "Three ways to discover.",
+      "imageStatus": [
+        {
+          "src": "/discover-businesses.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        },
+        {
+          "src": "/discover-solutions.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        },
+        {
+          "src": "/discover-solutions.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        }
+      ],
+      "primaryNav": [
+        {
+          "label": "Home",
+          "href": "/business"
+        },
+        {
+          "label": "Discover",
+          "href": "/business/discover"
+        },
+        {
+          "label": "Products",
+          "href": "/business/products"
+        },
+        {
+          "label": "My Price Enquiries",
+          "href": "/business/quotations"
+        },
+        {
+          "label": "3D Showroom",
+          "href": "/business/showroom"
+        }
+      ],
+      "floatingSetupVisible": true,
+      "floatingSetupLabel": "Build Your Setup",
+      "destinations": [
+        {
+          "label": "01\nBusinesses",
+          "href": "#discover-businesses"
+        },
+        {
+          "label": "02\nSolutions",
+          "href": "#discover-solutions"
+        },
+        {
+          "label": "03\nServices",
+          "href": "#discover-services"
+        }
+      ],
+      "businessNames": [
+        "Retail shops",
+        "Pharmacies",
+        "Restaurants",
+        "Schools",
+        "Offices",
+        "Hotels",
+        "Supermarkets",
+        "Clinics",
+        "Startups",
+        "Companies"
+      ],
+      "solutionCount": 8,
+      "solutionCategoryCount": 7,
+      "solutionCategoriesHaveNoExplanations": true,
+      "serviceCount": 6,
+      "noExplanatoryBusinessCopy": true,
+      "noExploreButtons": true,
+      "floatingSetupAvoidsFooterContent": true,
+      "fullPageScreenshot": "discover-1024x768-full.png",
+      "selectedSceneScreenshots": [
+        "scene-businesses-1024x768.png",
+        "scene-solutions-1024x768.png",
+        "scene-services-1024x768.png"
+      ],
+      "pageErrors": []
+    },
+    {
+      "width": 1440,
+      "height": 1000,
+      "documentWidth": 1440,
+      "horizontalOverflow": false,
+      "sceneCount": 3,
+      "galleryImageCount": 3,
+      "discoverBackground": "rgb(255, 255, 255)",
+      "title": "Three ways to discover.",
+      "imageStatus": [
+        {
+          "src": "/discover-businesses.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        },
+        {
+          "src": "/discover-solutions.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        },
+        {
+          "src": "/discover-solutions.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        }
+      ],
+      "primaryNav": [
+        {
+          "label": "Home",
+          "href": "/business"
+        },
+        {
+          "label": "Discover",
+          "href": "/business/discover"
+        },
+        {
+          "label": "Products",
+          "href": "/business/products"
+        },
+        {
+          "label": "My Price Enquiries",
+          "href": "/business/quotations"
+        },
+        {
+          "label": "3D Showroom",
+          "href": "/business/showroom"
+        }
+      ],
+      "floatingSetupVisible": true,
+      "floatingSetupLabel": "Build Your Setup",
+      "destinations": [
+        {
+          "label": "01\nBusinesses",
+          "href": "#discover-businesses"
+        },
+        {
+          "label": "02\nSolutions",
+          "href": "#discover-solutions"
+        },
+        {
+          "label": "03\nServices",
+          "href": "#discover-services"
+        }
+      ],
+      "businessNames": [
+        "Retail shops",
+        "Pharmacies",
+        "Restaurants",
+        "Schools",
+        "Offices",
+        "Hotels",
+        "Supermarkets",
+        "Clinics",
+        "Startups",
+        "Companies"
+      ],
+      "solutionCount": 8,
+      "solutionCategoryCount": 7,
+      "solutionCategoriesHaveNoExplanations": true,
+      "serviceCount": 6,
+      "noExplanatoryBusinessCopy": true,
+      "noExploreButtons": true,
+      "floatingSetupAvoidsFooterContent": true,
+      "fullPageScreenshot": "discover-1440x1000-full.png",
+      "selectedSceneScreenshots": [
+        "scene-businesses-1440x1000.png",
+        "scene-solutions-1440x1000.png",
+        "scene-services-1440x1000.png"
+      ],
+      "pageErrors": []
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "documentWidth": 1920,
+      "horizontalOverflow": false,
+      "sceneCount": 3,
+      "galleryImageCount": 3,
+      "discoverBackground": "rgb(255, 255, 255)",
+      "title": "Three ways to discover.",
+      "imageStatus": [
+        {
+          "src": "/discover-businesses.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        },
+        {
+          "src": "/discover-solutions.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        },
+        {
+          "src": "/discover-solutions.jpg",
+          "loaded": true,
+          "naturalWidth": 1264
+        }
+      ],
+      "primaryNav": [
+        {
+          "label": "Home",
+          "href": "/business"
+        },
+        {
+          "label": "Discover",
+          "href": "/business/discover"
+        },
+        {
+          "label": "Products",
+          "href": "/business/products"
+        },
+        {
+          "label": "My Price Enquiries",
+          "href": "/business/quotations"
+        },
+        {
+          "label": "3D Showroom",
+          "href": "/business/showroom"
+        }
+      ],
+      "floatingSetupVisible": true,
+      "floatingSetupLabel": "Build Your Setup",
+      "destinations": [
+        {
+          "label": "01\nBusinesses",
+          "href": "#discover-businesses"
+        },
+        {
+          "label": "02\nSolutions",
+          "href": "#discover-solutions"
+        },
+        {
+          "label": "03\nServices",
+          "href": "#discover-services"
+        }
+      ],
+      "businessNames": [
+        "Retail shops",
+        "Pharmacies",
+        "Restaurants",
+        "Schools",
+        "Offices",
+        "Hotels",
+        "Supermarkets",
+        "Clinics",
+        "Startups",
+        "Companies"
+      ],
+      "solutionCount": 8,
+      "solutionCategoryCount": 7,
+      "solutionCategoriesHaveNoExplanations": true,
+      "serviceCount": 6,
+      "noExplanatoryBusinessCopy": true,
+      "noExploreButtons": true,
+      "floatingSetupAvoidsFooterContent": true,
+      "fullPageScreenshot": "discover-1920x1080-full.png",
+      "selectedSceneScreenshots": [
+        "scene-businesses-1920x1080.png",
+        "scene-solutions-1920x1080.png",
+        "scene-services-1920x1080.png"
+      ],
+      "pageErrors": []
+    }
+  ],
+  "destinations": [
+    {
+      "label": "01\nBusinesses",
+      "href": "#discover-businesses"
+    },
+    {
+      "label": "02\nSolutions",
+      "href": "#discover-solutions"
+    },
+    {
+      "label": "03\nServices",
+      "href": "#discover-services"
+    }
+  ],
+  "contactSupport": true,
+  "floatingSetupRoutes": [
+    "/business",
+    "/business/discover",
+    "/business/products",
+    "/business/products/biz-pos-terminal",
+    "/business/setup",
+    "/business/quotations",
+    "/business/contact",
+    "/business/businesses",
+    "/business/solutions",
+    "/business/services",
+    "/business/about"
+  ],
+  "reducedMotion": {
+    "preferenceHonored": true,
+    "headingVisible": true,
+    "destinationLinksVisible": true,
+    "setupActionVisible": true,
+    "scenes": 3
+  },
+  "errors": [],
+  "headerPinnedOnBusinessPage": true,
+  "headerPinnedOnSocietyPage": true,
+  "mobilePrimaryNavigation": [
+    "Home",
+    "Discover",
+    "Products",
+    "My Price Enquiries",
+    "3D Showroom"
+  ],
+  "setupActionStepsAsideForMobileMenu": true,
+  "productToQuotationJourney": true,
+  "phantomMediaOverride": true,
+  "accessibility": {
+    "setupActionKeyboardReachable": true,
+    "visibleFocusRing": true,
+    "allImagesHaveAlt": true,
+    "allControlsNamed": true
+  },
+  "customBusinessType": {
+    "fieldVisible": true,
+    "imageSlotVisible": true
+  },
+  "setupCategoryDisclosure": {
+    "initiallyHidden": true,
+    "arrowInitiallyDown": true,
+    "opensOnTap": true,
+    "closesOnTap": true
+  },
+  "setupOverlay": {
+    "stayedOnCurrentPage": true,
+    "modalShown": true,
+    "noBusinessTypeExplanations": true,
+    "closedByRetoggle": true,
+    "closedByEscape": true
+  },
+  "destinationVisits": [
+    {
+      "href": "#discover-businesses",
+      "opened": true
+    },
+    {
+      "href": "#discover-solutions",
+      "opened": true
+    },
+    {
+      "href": "#discover-services",
+      "opened": true
+    }
+  ],
+  "businessSlideshow": {
+    "businessCount": 10,
+    "imageEditorKey": "businessDiscover.businesses.slide.retail",
+    "companiesSelected": "Companies",
+    "stillOnDiscover": true,
+    "advancesAutomatically": true,
+    "crossfadesWithoutBlank": true
+  },
+  "solutionsOldFormat": {
+    "categories": 7,
+    "productsExpanded": 45,
+    "visibleNames": 45,
+    "visiblePrices": 45,
+    "expanded": "true",
+    "photoOnlyGrid": true,
+    "productLinks": true,
+    "firstProductHref": "/business/products/biz-hw-basic-desktop"
+  },
+  "buildYourSetupAnimation": true
+}

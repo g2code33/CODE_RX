@@ -3,6 +3,7 @@ import { ChangeEvent, useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
+  Compass,
   Eye,
   FilePlus2,
   Home,
@@ -290,6 +291,8 @@ export const VisualEditor = ({
           media={siteContent.media}
         />
         <BuilderToolbar
+          activeTab={activeTab}
+          onNavigate={onNavigate}
           interactionMode={interactionMode}
           setInteractionMode={setInteractionMode}
           device={device}
@@ -336,6 +339,8 @@ export const VisualEditor = ({
 };
 
 const BuilderToolbar = ({
+  activeTab,
+  onNavigate,
   interactionMode,
   setInteractionMode,
   device,
@@ -351,6 +356,8 @@ const BuilderToolbar = ({
   pending,
   onOpenLibrary,
 }: {
+  activeTab: string;
+  onNavigate: (id: string) => void;
   interactionMode: EditorInteractionMode;
   setInteractionMode: (mode: EditorInteractionMode) => void;
   device: DevicePreview;
@@ -374,7 +381,7 @@ const BuilderToolbar = ({
         <div className="visual-editor-segment"><button type="button" onClick={() => setInteractionMode('edit')} className={interactionMode === 'edit' ? 'is-active' : ''}><PenLine className="h-3.5 w-3.5" />Edit</button><button type="button" onClick={() => setInteractionMode('preview')} className={interactionMode === 'preview' ? 'is-active' : ''}><Eye className="h-3.5 w-3.5" />Preview</button></div>
         <div className="hidden visual-editor-segment md:flex"><button type="button" aria-label="Desktop preview" onClick={() => setDevice('desktop')} className={device === 'desktop' ? 'is-active' : ''}><Monitor className="h-3.5 w-3.5" /></button><button type="button" aria-label="Tablet preview" onClick={() => setDevice('tablet')} className={device === 'tablet' ? 'is-active' : ''}><Tablet className="h-3.5 w-3.5" /></button><button type="button" aria-label="Mobile preview" onClick={() => setDevice('mobile')} className={device === 'mobile' ? 'is-active' : ''}><Smartphone className="h-3.5 w-3.5" /></button></div>
       </div>
-      <div className="flex items-center gap-2"><button type="button" onClick={onOpenLibrary} className="visual-editor-toolbar-button visual-editor-toolbar-button--quiet"><FilePlus2 className="h-4 w-4" /><span className="hidden sm:inline">Content</span></button><div className="relative"><button type="button" onClick={() => setShowAddMenu(!showAddMenu)} className="visual-editor-toolbar-button"><Plus className="h-4 w-4" />Add <ChevronDown className="h-3.5 w-3.5" /></button>{showAddMenu && <div className="visual-editor-add-menu">{COLLECTION_OPTIONS.map(([value, label]) => <button key={value} type="button" onClick={() => onQuickAdd(value)}><Plus className="h-3.5 w-3.5" />{label}</button>)}</div>}</div><button type="button" onClick={() => setIsInspectorOpen(!isInspectorOpen)} className={`visual-editor-toolbar-button visual-editor-toolbar-button--quiet ${isInspectorOpen ? 'is-active' : ''}`}><PanelRightOpen className="h-4 w-4" /><span className="hidden sm:inline">Inspector</span></button><button type="button" disabled={publishing} onClick={onPublishAll} className="visual-editor-publish-button"><Save className="h-4 w-4" />{publishing ? 'Saving…' : pending ? 'Retry publish' : 'Publish all'}</button></div>
+      <div className="flex items-center gap-2"><button type="button" onClick={() => onNavigate(activeTab === 'business-discover' ? 'home' : 'business-discover')} aria-pressed={activeTab === 'business-discover'} aria-label={activeTab === 'business-discover' ? 'Return to the Society page builder' : 'Open Discover image editor'} title="Upload and publish Discover images" className={`visual-editor-toolbar-button ${activeTab === 'business-discover' ? '' : 'visual-editor-toolbar-button--quiet'}`}><Compass className="h-4 w-4" /><span className="hidden sm:inline">{activeTab === 'business-discover' ? 'Back to pages' : 'Discover images'}</span></button><button type="button" onClick={onOpenLibrary} className="visual-editor-toolbar-button visual-editor-toolbar-button--quiet"><FilePlus2 className="h-4 w-4" /><span className="hidden sm:inline">Content</span></button><div className="relative"><button type="button" onClick={() => setShowAddMenu(!showAddMenu)} className="visual-editor-toolbar-button"><Plus className="h-4 w-4" />Add <ChevronDown className="h-3.5 w-3.5" /></button>{showAddMenu && <div className="visual-editor-add-menu">{COLLECTION_OPTIONS.map(([value, label]) => <button key={value} type="button" onClick={() => onQuickAdd(value)}><Plus className="h-3.5 w-3.5" />{label}</button>)}</div>}</div><button type="button" onClick={() => setIsInspectorOpen(!isInspectorOpen)} className={`visual-editor-toolbar-button visual-editor-toolbar-button--quiet ${isInspectorOpen ? 'is-active' : ''}`}><PanelRightOpen className="h-4 w-4" /><span className="hidden sm:inline">Inspector</span></button><button type="button" disabled={publishing} onClick={onPublishAll} className="visual-editor-publish-button"><Save className="h-4 w-4" />{publishing ? 'Saving…' : pending ? 'Retry publish' : 'Publish all'}</button></div>
     </div>
   </div>
 );

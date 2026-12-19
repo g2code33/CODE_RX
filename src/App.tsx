@@ -965,6 +965,8 @@ function App() {
       <>
         <BusinessShell
           links={siteContent.links}
+          media={siteContent.media}
+          copy={siteContent.copy}
           // The same two handlers the Society navbar uses for its Member Portal
           // control: an administrator still reaches the console, and anyone else
           // gets the portal — or the login dialog when they are not signed in.

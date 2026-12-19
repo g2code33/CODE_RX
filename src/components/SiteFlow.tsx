@@ -17,6 +17,7 @@ import { SectionLink } from './SectionLink';
 import { SectionEmpty } from './SectionEmpty';
 import { PharmacyBackground } from './PharmacyBackground';
 import { EditableImage, EditableRegion, EditableText } from './VisualEditorContext';
+import { BusinessDiscoverPage } from './Business/BusinessDiscover';
 
 interface SiteFlowProps {
   siteContent: SiteContent;
@@ -64,6 +65,8 @@ export const SiteFlow = ({
                 note="Society announcements, events and research notes are published here."
               />
             )}</div></section></EditableRegion></>;
+      case 'business-discover':
+        return <BusinessDiscoverPage media={content.media} />;
       case 'about':
         return <><About content={content.about} copy={copy} media={content.media} /><WhatWeDo tracks={content.about.tracks} copy={copy} />{/* The six founding seats read live from their own records; the editable
             team grid below it still carries anyone else the Society wants to

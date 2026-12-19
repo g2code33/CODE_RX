@@ -399,8 +399,8 @@ for (const word of ['cart', 'Checkout', 'checkout', 'basket', 'Buy now', 'Pay no
     'the brief forbids checkout vocabulary in the selection experience');
 }
 
-check('the panel offers exactly one forward action, and it is a quotation request',
-  (panelCopy.match(/Start a quotation request/g) || []).length === 1);
+check('the panel offers exactly one forward action, and it is a price enquiry',
+  (panelCopy.match(/Start Price Enquiry/g) || []).length === 1);
 check('the panel states plainly that nothing is ordered',
   /Nothing is ordered/i.test(panelCopy));
 check('the panel states plainly that there is no payment step',
@@ -431,7 +431,7 @@ check('the Studio can be walked backwards', /goBack/.test(studioCopy) && /const 
 check('the Studio lets a customer jump back to an earlier step',
   /canGoTo/.test(studioSource) && /setStep\(entry\.id\)/.test(studioSource));
 check('the Studio names the exact missing answers rather than "fill all fields"',
-  /still needed: \$\{missing\.join/.test(studioSource));
+  /Still needed: \{missing\.join/.test(studioSource));
 check('the Studio shows the recommendation disclaimer',
   /RECOMMENDATION_DISCLAIMER/.test(studioSource));
 check('the Studio labels packages as proposed, not recommended',
@@ -448,7 +448,7 @@ check('the shell mounts one selection panel', (shellSource.match(/<BusinessSelec
 check('the selection trigger is available from the shell, so every page reaches it',
   /biz-sel-trigger/.test(shellSource));
 check('the Studio route renders the Studio, not a placeholder',
-  /case 'setup': return <BusinessSetupStudio \/>;/.test(shellSource));
+  /case 'setup': return <BusinessSetupStudio media=\{media\} \/>;/.test(shellSource));
 
 // The product page's "Add to selection" is no longer disabled.
 const detailSource = readFileSync(path.join(process.cwd(), 'src/components/Business/BusinessProductDetail.tsx'), 'utf8');

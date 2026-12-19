@@ -4,18 +4,6 @@ import "./index.css";
 import App from "./App";
 
 /**
- * The boot splash ships inside index.html: a still frame of the CODE Rx mark
- * with the words "Opening the SOCIETY". It is what a visitor sees for the
- * instant before React paints, so it has no business staying on screen.
- */
-const removeSplash = () => {
-  const splash = document.getElementById("boot-splash");
-  if (!splash) return;
-  splash.setAttribute("data-leaving", "1");
-  window.setTimeout(() => splash.remove(), 400);
-};
-
-/**
  * The last line of defence against a blank page.
  *
  * A blank screen is indistinguishable from "the site is broken", and it used to
@@ -26,7 +14,6 @@ const removeSplash = () => {
 const showBootFailure = (reason: string) => {
   const root = document.getElementById("root");
   if (!root || root.childElementCount > 0) return; // React got there first
-  removeSplash();
   const escaped = reason.replace(/[<>&]/g, (character) =>
     ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" } as Record<string, string>)[character] || character);
   root.innerHTML = `
@@ -58,8 +45,6 @@ try {
       <App />
     </StrictMode>
   );
-  // React has the tree now; the splash has done its job.
-  window.setTimeout(removeSplash, 900);
 } catch (error) {
   showBootFailure(String((error as Error)?.message || error));
 }

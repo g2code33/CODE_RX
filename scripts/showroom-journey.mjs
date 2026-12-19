@@ -316,7 +316,7 @@ const receipt = await page.evaluate(() => ({
   text: document.querySelector('.biz-quote-receipt')?.innerText ?? '',
 }));
 check('the customer receives a quotation request reference',
-  /^REQ-BUSINESS-\d{4}-\d{4}$/.test(receipt.reference), receipt.reference);
+  /^REQ-BIZ-\d{2}-\d{4,}$/.test(receipt.reference), receipt.reference);
 check('the receipt is an enquiry, not an order',
   /nothing has been charged|no order has been created|not a purchase/i.test(receipt.text),
   receipt.text.slice(0, 120));

@@ -8,11 +8,15 @@ export const PublicProductPhoto = ({
   photo,
   href,
   loading = 'lazy',
+  mediaUnavailable = false,
+  showNote = true,
 }: {
   name: string;
   photo?: PublicPhoto;
   href?: string;
   loading?: 'eager' | 'lazy';
+  mediaUnavailable?: boolean;
+  showNote?: boolean;
 }) => {
   const [failed, setFailed] = useState(false);
   useEffect(() => setFailed(false), [photo?.url]);
@@ -31,10 +35,10 @@ export const PublicProductPhoto = ({
     <>
       <span className="biz-product-plate-grid" aria-hidden="true" />
       <Boxes className="biz-product-plate-glyph" aria-hidden="true" />
-      <span className="biz-product-plate-note">
+      {showNote && <span className="biz-product-plate-note">
         <ImageOff className="h-3 w-3" aria-hidden="true" />
-        {failed ? 'Photograph unavailable' : 'No published photograph'}
-      </span>
+        {failed ? 'Photograph unavailable' : mediaUnavailable ? 'Published media unavailable' : 'No published photograph'}
+      </span>}
     </>
   );
 
@@ -50,7 +54,7 @@ export const PublicProductPhoto = ({
     <div
       className={`biz-product-plate${photo && !failed ? ' biz-product-plate--photo' : ''}`}
       role="img"
-      aria-label={photo && !failed ? `Photograph of ${name}` : `No published photograph for ${name}`}
+      aria-label={photo && !failed ? `Photograph of ${name}` : mediaUnavailable ? `Published photograph information unavailable for ${name}` : `No published photograph for ${name}`}
     >
       {content}
     </div>

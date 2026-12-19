@@ -86,13 +86,18 @@ const boot = async (address, { reducedMotion = false } = {}) => {
   const localFetch = (input, init) => {
     const requestUrl = new URL(typeof input === 'string' ? input : input.url, pageUrl);
     const snapshotRoutes = new Map([
-      ['/api/business/categories?for=public', inventory['categories.json']],
-      ['/api/business/products?for=public', inventory['products.json']],
-      ['/api/business/products/gallery?for=public', inventory['products-gallery.json']],
-      ['/api/business/products/models?for=public', inventory['products-models.json']],
+      ['/api/business/categories', inventory['categories.json']],
+      ['/api/business/products', inventory['products.json']],
+      ['/api/business/products/gallery', inventory['products-gallery.json']],
+      ['/api/business/products/models', inventory['products-models.json']],
     ]);
-    const snapshot = snapshotRoutes.get(`${requestUrl.pathname}${requestUrl.search}`);
-    if (snapshot) return Promise.resolve(new Response(JSON.stringify(snapshot), {
+    let snapshot = snapshotRoutes.get(requestUrl.pathname);
+    if (snapshot && requestUrl.searchParams.get('for') === 'public' && requestUrl.pathname === '/api/business/products') {
+      const limit = Math.min(Number(requestUrl.searchParams.get('limit') || 200), 200);
+      const offset = Number(requestUrl.searchParams.get('offset') || 0);
+      snapshot = { ...snapshot, data: snapshot.data.slice(offset, offset + limit), meta: { ...snapshot.meta, count: snapshot.data.length } };
+    }
+    if (snapshot && requestUrl.searchParams.get('for') === 'public') return Promise.resolve(new Response(JSON.stringify(snapshot), {
       status: 200, headers: { 'Content-Type': 'application/json' },
     }));
     const headers = new Headers(typeof init === 'object' && init ? init.headers : undefined);
@@ -155,25 +160,27 @@ const boot = async (address, { reducedMotion = false } = {}) => {
 
   check('the page paints without a jsdom error', page.jsdomErrors.length === 0, page.jsdomErrors[0] || '');
   check('the six scenes settle from the supplied live API snapshot', settled);
-  check('the snapshot reports 44 published products across 7 categories, with no public prices',
-    inventory['catalogue-status.json'].success
-    && inventory['catalogue-status.json'].data.products === 44
-    && inventory['catalogue-status.json'].data.categories === 7
+  const snapshotTouch = inventory['products.json'].data.find((product) => product.publicId === 'biz-hw-touch-pos-terminal');
+  check('the supplied PHANTOM snapshot records published products and no confirmed public prices',
+    inventory['products.json'].data.length > 0
+    && inventory['products.json'].data.every((product) => product.status === 'published')
     && inventory['catalogue-status.json'].data.pricedProducts === 0
-    && inventory['products.json'].data.length === 44
-    && inventory['products.json'].data.every((product) => product.status === 'published' && !product.price));
-  check('the inventory records two published POS-terminal photos and one matching published model',
+    && inventory['products.json'].data.every((product) => !product.price));
+  check('the supplied PHANTOM snapshot has the Touch POS Terminal and its verified touchscreen specification',
+    snapshotTouch?.name === 'Touch POS Terminal (computer)' && snapshotTouch.specs?.touchscreen === '1');
+  check('the supplied snapshot lists two Touch POS photos and one model for the same product',
     inventory['products-gallery.json'].meta.productsWithPhotos === 1
     && inventory['products-gallery.json'].meta.photos === 2
-    && inventory['products-gallery.json'].data[0].publicId === inventory['products-models.json'].data[0].publicId
+    && inventory['products-gallery.json'].data[0].publicId === snapshotTouch?.publicId
+    && inventory['products-models.json'].data[0].publicId === snapshotTouch?.publicId
     && inventory['products-models.json'].meta.productsWithModel === 1);
 
   const h1 = doc.querySelector('.biz h1');
   check('the opening has one real <h1>', Boolean(h1), h1?.textContent || 'no h1');
   check('the opening is product-led', /technology/i.test(h1?.textContent || ''), h1?.textContent || '');
   check('the CodeRx slogan remains in the brand line', /start smart and simple/i.test(doc.querySelector('.crx-story-kicker')?.textContent || ''));
-  check('the opening offers a quotation-first action',
-    Array.from(doc.querySelectorAll('.biz a')).some((a) => /request a quotation/i.test(a.textContent || '')
+  check('the opening offers an Ask Price action',
+    Array.from(doc.querySelectorAll('.biz a')).some((a) => /ask price/i.test(a.textContent || '')
       && /\/business\/quotations#request$/.test(a.getAttribute('href') || '')));
   check('the opening links into the hardware scene',
     doc.querySelector('.crx-story-button[href="#featured-products"]') !== null);
@@ -185,22 +192,30 @@ const boot = async (address, { reducedMotion = false } = {}) => {
 
   const heroPhoto = doc.querySelector('.crx-story-opening-image img');
   if (heroPhoto) {
-    check('the opening image uses the published PHANTOM media endpoint',
-      new URL(heroPhoto.getAttribute('src') || '', BASE).pathname.startsWith('/api/business/products/photos/'));
+    check('the opening requests the Touch POS Terminal published PHANTOM photo',
+      heroPhoto.getAttribute('src') === inventory['products-gallery.json'].data[0]?.photos[0]?.url);
     check('the opening image has meaningful alternative text', (heroPhoto.getAttribute('alt') || '').trim().length > 2);
     check('the opening image reserves intrinsic dimensions',
       Boolean(heroPhoto.getAttribute('width') && heroPhoto.getAttribute('height')));
   } else {
     check('the opening uses an explicit text-led media state', Boolean(doc.querySelector('.crx-story-opening-image .crx-story-image-empty')));
   }
-
-  check('the hardware scene links to real published product details',
-    Array.from(doc.querySelectorAll('.crx-story-hardware-caption a[href*="/business/products/"]'))
-      .every((a) => /\/business\/products\/[a-z0-9-]+$/i.test(a.getAttribute('href') || '')));
-  check('the software scene is text-led when no software media is published',
+  check('the Touch POS Terminal is the first featured hardware product',
+    doc.querySelector('#featured-products .crx-story-hardware-caption h3')?.textContent?.trim() === snapshotTouch?.name);
+  check('the public gallery selection controls reflect its published photographs',
+    doc.querySelectorAll('#featured-products .crx-story-gallery-choices button').length === (snapshotTouch?.publicId === inventory['products-gallery.json'].data[0]?.publicId ? 2 : 0));
+  check('the featured product details and quotation links use the existing routes',
+    doc.querySelector(`#featured-products a[href="/business/products/${snapshotTouch?.publicId}"]`) !== null
+    && doc.querySelector('#featured-products a[href="/business/quotations#request"]') !== null);
+  check('newly published products can fill editorial secondary slots from catalogue data',
+    doc.querySelectorAll('#featured-products .crx-story-more-products a').length > 0);
+  check('the published model count and showroom deep link reflect the PHANTOM model listing',
+    doc.querySelector('#ecosystem .crx-story-indexline')?.textContent?.includes('1 published 3D model')
+    && doc.querySelector('.crx-story-showroom a[href="/business/showroom?product=biz-hw-touch-pos-terminal"]') !== null);
+  check('the software scene is text-led when the supplied snapshot has no software product photographs',
     inventory['products-gallery.json'].data.every((entry) =>
       !inventory['products.json'].data.find((product) => product.publicId === entry.publicId)?.categoryId.includes('software'))
-      && /no software images or interface screenshots/i.test(doc.querySelector('#software')?.textContent || ''));
+      && /no product photograph is currently published for these software products/i.test(doc.querySelector('#software')?.textContent || ''));
   check('software products use existing product detail routes',
     Array.from(doc.querySelectorAll('.crx-story-edition')).every((a) =>
       /\/business\/products\/[a-z0-9-]+$/i.test(a.getAttribute('href') || '')));
@@ -211,12 +226,16 @@ const boot = async (address, { reducedMotion = false } = {}) => {
     && !doc.querySelector('.crx-story canvas, .crx-story model-viewer')
     && !Array.from(doc.querySelectorAll('script')).some((script) => /showroom|three/i.test(script.src || '')));
   check('the showroom scene preserves its existing lazy route',
-    doc.querySelector('.crx-story-showroom a[href="/business/showroom"]') !== null);
+    doc.querySelector('.crx-story-showroom a[href^="/business/showroom"]') !== null);
   check('the quotation close uses the existing request route',
     Array.from(doc.querySelectorAll('#closing a[href="/business/quotations#request"]')).length > 0);
-  check('the existing navigation destinations remain present',
-    ['products', 'services', 'quotations', 'showroom'].every((route) =>
-      Array.from(doc.querySelectorAll('.biz-nav a')).some((a) => (a.getAttribute('href') || '').includes(`/business/${route}`))));
+  const primaryNav = Array.from(doc.querySelectorAll('.biz-nav nav[aria-label="Business Solutions"] a'));
+  check('the final primary navigation has exactly five entries in the approved order',
+    primaryNav.map((link) => (link.textContent || '').trim()).join('|')
+      === 'Home|Discover|Products|My Price Enquiries|3D Showroom');
+  check('Build Your Setup is a persistent floating action, not a main-navigation entry',
+    Boolean(doc.querySelector('.biz-setup-fab[type="button"][aria-controls="biz-setup-overlay"]'))
+    && !primaryNav.some((link) => /build your setup/i.test(link.textContent || '')));
 
   // --- Commercial and privacy boundaries ---
   check('the enquiry-not-purchase distinction is explicit', /selection is an enquiry, not an order/i.test(text));
@@ -255,9 +274,9 @@ const boot = async (address, { reducedMotion = false } = {}) => {
   check('[reduced] published product links remain operable',
     Array.from(doc.querySelectorAll('.crx-story-edition, .crx-story-hardware-caption a')).every((link) => !link.hasAttribute('aria-disabled')));
   check('[reduced] showroom and quotation routes remain available',
-    Boolean(doc.querySelector('.crx-story-showroom a[href="/business/showroom"]'))
+    Boolean(doc.querySelector('.crx-story-showroom a[href^="/business/showroom"]'))
     && Boolean(doc.querySelector('#closing a[href="/business/quotations#request"]'))
-    && /request a quotation/i.test(text));
+    && /ask price/i.test(text));
   check('[reduced] the enquiry-only business model remains clear', /selection is an enquiry, not an order/i.test(text));
 }
 

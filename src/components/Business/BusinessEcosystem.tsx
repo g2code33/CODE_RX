@@ -1,4 +1,4 @@
-/** A quiet map of how published products, services and a written quotation connect. */
+/** A quiet map of how published products, services and a written price offer connect. */
 import { ArrowRight, Check, Headset, Package, ReceiptText } from 'lucide-react';
 import type { PublicCategory, PublicProduct } from '../../lib/business/api';
 import { businessPath } from '../../lib/business/routes';
@@ -33,7 +33,7 @@ export const BusinessEcosystem = ({
             <p className="biz-eyebrow">One connected service</p>
             <h2 className="biz-h2 mt-3">Products are the start. Support brings the setup together.</h2>
           </div>
-          <p className="biz-body">Choose from the live catalogue, talk through the installation, then receive a written quotation.</p>
+          <p className="biz-body">Choose from the live products, talk through the installation, then receive a written price offer.</p>
         </div>
 
         <div className="biz-home-flow" aria-label="How a CodeRx business setup comes together">
@@ -42,7 +42,7 @@ export const BusinessEcosystem = ({
               <span className="biz-home-flow-icon"><Package aria-hidden="true" /></span>
               <span className="biz-home-flow-number">01 / PRODUCTS</span>
             </div>
-            <h3>Published catalogue</h3>
+            <h3>Published products</h3>
             <p className="biz-home-flow-subtitle">Current products from PHANTOM.</p>
             {productCategories.length ? (
               <ul className="biz-home-flow-list">
@@ -53,7 +53,7 @@ export const BusinessEcosystem = ({
                 {loading
                   ? 'Loading published categories…'
                   : error
-                    ? 'The published catalogue could not be reached.'
+                    ? 'The published products could not be reached.'
                     : 'No products are published yet.'}
               </p>
             )}
@@ -80,7 +80,7 @@ export const BusinessEcosystem = ({
               <span className="biz-home-flow-icon"><ReceiptText aria-hidden="true" /></span>
               <span className="biz-home-flow-number">03 / NEXT STEP</span>
             </div>
-            <h3>A written quotation</h3>
+            <h3>A written price offer</h3>
             <p className="biz-home-flow-subtitle">Details and confirmed prices reviewed before you decide.</p>
             <p className="biz-home-flow-honesty"><Check aria-hidden="true" /> An enquiry, not an order.</p>
             <BizLinkButton to={`${businessPath('quotations')}#request`} variant="secondary" inline className="mt-3">

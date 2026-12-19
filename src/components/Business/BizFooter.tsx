@@ -21,7 +21,7 @@ import { businessPage, businessPath, societyPath, type BusinessPageId } from '..
  * listed twice on one screen and no label is re-typed here. `routes.ts` stays
  * the only place a page name is written down.
  */
-const FOOTER_NAV = ['products', 'businesses', 'about', 'contact'].map((id) =>
+const FOOTER_NAV = ['discover', 'products', 'about', 'contact'].map((id) =>
   businessPage(id as BusinessPageId),
 );
 
@@ -76,7 +76,7 @@ export const BizFooter = ({ links }: { links?: Record<string, string> }) => {
         <hr className="biz-rule my-7" />
 
         <p className="biz-small">
-          {BUSINESS_NAME} prepares every quotation individually. Nothing on this
+          {BUSINESS_NAME} prepares every price offer individually. Nothing on this
           site is an order, and no prices are published until they are confirmed.
         </p>
       </div>

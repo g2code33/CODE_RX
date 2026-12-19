@@ -1,4 +1,4 @@
-/** A compact cinematic window into the live PHANTOM catalogue. */
+/** A compact cinematic window into the live PHANTOM products. */
 import { useEffect, useState } from 'react';
 import { ArrowDownRight, ArrowRight, Box, RotateCcw } from 'lucide-react';
 import type { PublicCategory, PublicProduct } from '../../lib/business/api';
@@ -41,7 +41,7 @@ export const BusinessHeroStage = ({
         <div className="biz-home-stage-light" aria-hidden="true" />
         <div className="biz-home-stage-meta">
           <span className="biz-home-stage-index">CODERX / BUSINESS</span>
-          <span className="biz-home-stage-live"><i aria-hidden="true" /> Live catalogue</span>
+          <span className="biz-home-stage-live"><i aria-hidden="true" /> Live products</span>
         </div>
 
         {loading ? (
@@ -85,8 +85,8 @@ export const BusinessHeroStage = ({
           </div>
         ) : error ? (
           <div className="biz-home-stage-empty" role="status">
-            <span className="biz-home-stage-kicker">Catalogue unavailable</span>
-            <span className="biz-home-stage-wait">We could not reach the published catalogue.</span>
+            <span className="biz-home-stage-kicker">Products unavailable</span>
+            <span className="biz-home-stage-wait">We could not reach the published products.</span>
             <button type="button" onClick={onRetry}>
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" /> Try again
             </button>

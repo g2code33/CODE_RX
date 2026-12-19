@@ -40,7 +40,7 @@ export const BUSINESS_GUIDE_LABEL = 'Price & package guide';
  * contradict. Page 1 and every page footer: "QUOTATION DRAFT · PRICES & TERMS
  * TO CONFIRM". Page 11: "Selection is an enquiry, not an order."
  */
-export const BUSINESS_DRAFT_NOTICE = 'Quotation draft — prices and terms to be confirmed';
+export const BUSINESS_DRAFT_NOTICE = 'Price offer in preparation — prices and terms to be confirmed';
 export const BUSINESS_ENQUIRY_NOTICE = 'Selection is an enquiry, not an order';
 
 /**
@@ -277,7 +277,7 @@ export interface BusinessProcessStep {
 export const BUSINESS_PROCESS: BusinessProcessStep[] = [
   { id: 'tell-us', title: 'Tell us', summary: 'Tell us the business, the space and what you need it to do.' },
   { id: 'choose', title: 'Choose', summary: 'Choose the software, devices and services that fit. Nothing is ordered by choosing.' },
-  { id: 'quotation', title: 'Quotation', summary: 'You receive a written quotation. It is a quotation, not an order.' },
+  { id: 'quotation', title: 'Price Offer', summary: 'You receive a written price offer. It is an offer, not an order.' },
   { id: 'get-equipped', title: 'Get equipped', summary: 'We supply, install and hand over the working system.' },
 ];
 
@@ -335,7 +335,7 @@ export const BUSINESS_SELECTION_GROUPS: SelectionGroup[] = [
  */
 export const BUSINESS_PROMISES: string[] = [
   BUSINESS_ENQUIRY_NOTICE + '.',
-  'Every quotation is prepared by a person and sent to you in writing.',
+  'Every price offer is prepared by a person and sent to you in writing.',
   'No price is published until it has been confirmed.',
 ];
 
@@ -347,12 +347,12 @@ export const BUSINESS_PROMISES: string[] = [
 export const BUSINESS_SETUP_INTRO = {
   eyebrow: 'The Setup Studio',
   title: 'Build your setup, one decision at a time.',
-  body: 'The Setup Studio will let you describe your business, choose from the software, devices and services the booklet lists, and see what works together before you ask us for a quotation. It is being built now — nothing here is a price, and nothing is ordered.',
+  body: 'The Setup Studio will let you describe your business, choose from the software, devices and services the booklet lists, and see what works together before you ask us for a price offer. It is being built now — nothing here is a price, and nothing is ordered.',
   steps: [
     'Describe the business and the space.',
     'Choose software, devices and services.',
     'We confirm what is compatible.',
-    'Request a written quotation.',
+    'Ask for a written price offer.',
   ],
   status: 'In development',
 } as const;
@@ -372,7 +372,7 @@ export const BUSINESS_CLOSING = {
   /** Page 12's own closing line, given to the section as its headline. */
   title: "Let's get your business ready for more.",
   body: `${BUSINESS_NAME} is the business technology division of ${BUSINESS_PARENT}. The same people who build the Society's software and systems supply, install and support the businesses it serves.`,
-  ctaPrimary: 'Request a quotation',
+  ctaPrimary: 'Ask Price',
   ctaSecondary: 'Build your setup',
   ctaTertiary: 'See what we supply',
   /** Booklet page 12 actions, in the booklet's order. */
