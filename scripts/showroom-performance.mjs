@@ -37,6 +37,27 @@ const transferOf = (path) => {
   return gzipSync(raw, { level: 9 }).length;
 };
 
+/**
+ * The room entry imports shared Three.js/runtime chunks. Measuring only the entry
+ * file understates the bytes a first-time visitor actually downloads, so follow
+ * the emitted static and dynamic imports and count every reachable JavaScript
+ * file exactly once. The preview entry is deliberately not a dependency of the
+ * room and therefore is not included.
+ */
+const runtimeFilesFrom = (entry, seen = new Set()) => {
+  if (seen.has(entry)) return seen;
+  seen.add(entry);
+  const source = readFileSync(`dist/showroom/${entry}`, 'utf8');
+  const imports = /(?:\bfrom\s*|\bimport\s*\()\s*["']([^"']+\.js)["']/g;
+  for (const match of source.matchAll(imports)) {
+    const dependency = new URL(match[1], `file:///dist/showroom/${entry}`);
+    const pathname = decodeURIComponent(dependency.pathname);
+    const relative = pathname.slice('/dist/showroom/'.length);
+    if (relative && !relative.startsWith('../')) runtimeFilesFrom(relative, seen);
+  }
+  return seen;
+};
+
 const measure = (name, value) => {
   results.push({ name, ok: true });
   console.log(`MEASURED  ${name}: ${value}`);
@@ -110,26 +131,30 @@ const browser = await puppeteer.launch({
    * The service-worker takeover reloads the document once, so each URL can appear
    * twice in the timeline; the largest entry per URL is the transfer.
    */
-  const engine = transferOf('dist/showroom/showroom.js');
+  const runtimeFiles = [...runtimeFilesFrom('showroom.js')];
+  const engine = runtimeFiles.reduce((total, file) => total + transferOf(`dist/showroom/${file}`), 0);
   const engineCss = transferOf('dist/showroom/showroom.css');
-  const kb = (bytes) => `${(bytes / 1024).toFixed(1)} kB`;
+  const kib = (bytes) => `${(bytes / 1024).toFixed(1)} KiB`;
 
-  measure('showroom engine', `${kb(engine)} on the wire`);
-  measure('showroom stylesheet', `${kb(engineCss)} on the wire`);
-  measure('total showroom payload added to the site', kb(engine + engineCss));
+  measure('showroom runtime JavaScript (entry + imported chunks)', `${kib(engine)} on the wire`);
+  measure('showroom stylesheet', `${kib(engineCss)} on the wire`);
+  measure('total showroom payload added to the site', kib(engine + engineCss));
   measure('requests to render the showroom', String(new Set(requested).size));
 
-  // The browser must agree that it fetched exactly these files, or the figures above
-  // describe something other than what the page loaded.
-  check('the page fetched the engine file the measurement covers',
+  // The browser must agree that it fetched every file included in the calculation,
+  // or the figures above describe something other than what the page loaded.
+  check('the page fetched the room entry',
     requested.some((path) => path.endsWith('/showroom/showroom.js')));
+  check('the page fetched every JavaScript dependency included in the measurement',
+    runtimeFiles.every((file) => requested.some((path) => path.endsWith(`/showroom/${file}`))),
+    runtimeFiles.filter((file) => !requested.some((path) => path.endsWith(`/showroom/${file}`))).join(', '));
   check('the page fetched the stylesheet the measurement covers',
     requested.some((path) => path.endsWith('/showroom/showroom.css')));
 
-  // The budget agreed for the engine is 180 kB on the wire; it is a promise, so it is
-  // a check and not a note.
-  check('the showroom engine stays inside its 180 kB budget',
-    engine > 0 && engine / 1024 < 180, kb(engine));
+  // Count the complete room runtime, not just the small entry module. Three.js and
+  // its renderer are shared chunks; the 220 kB budget includes all of them.
+  check('the full showroom runtime stays inside its 220 KiB budget',
+    engine > 0 && engine / 1024 < 220, kib(engine));
 
   /*
    * No model files, and the only images are the published photographs.

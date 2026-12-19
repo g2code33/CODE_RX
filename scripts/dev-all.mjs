@@ -14,13 +14,22 @@
  * convenience that starts both, waits for the API to answer, and then starts
  * Vite — so the first request the browser makes already has somewhere to go.
  *
+ * Set `DEV_WEB_PORT` and `DEV_API_PORT` to choose the ports; e.g.
+ * `DEV_WEB_PORT=8788 DEV_API_PORT=8789 npm run dev:all` serves the app on 8788.
+ *
  * Deliberately plain: no new dependency, and it works on any machine with node.
  */
 import { spawn } from 'node:child_process';
 
 const API_PORT = process.env.DEV_API_PORT || '8788';
+const WEB_PORT = process.env.DEV_WEB_PORT || '5173';
 const API_URL = process.env.VITE_DEV_API_URL || `http://127.0.0.1:${API_PORT}`;
 const HEALTH = `${API_URL}/api/health`;
+
+if (API_PORT === WEB_PORT) {
+  console.error(`[dev] DEV_API_PORT and DEV_WEB_PORT must differ (both are ${API_PORT}).`);
+  process.exit(1);
+}
 const WAIT_MS = 60_000;
 
 const children = [];
@@ -117,7 +126,7 @@ const main = async () => {
     console.log('skipped (the first request will pay for it)');
   }
 
-  start('vite', 'npx', ['--no-install', 'vite', '--host', '0.0.0.0'], {
+  start('vite', 'npx', ['--no-install', 'vite', '--host', '0.0.0.0', '--port', WEB_PORT, '--strictPort'], {
     VITE_DEV_API_URL: API_URL,
   });
 };

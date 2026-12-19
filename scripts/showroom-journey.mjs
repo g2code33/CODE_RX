@@ -368,8 +368,24 @@ if (!token) {
       return found && found.quantity === line.qty;
     }),
     JSON.stringify(snapshotLines.map((l) => [l.publicId, l.quantity])));
-  check('the service is filed as a service, not as equipment',
-    snapshotLines.find((line) => line.publicId === serviceChip)?.kind === 'service',
+  /*
+   * The original assertion here filed `serviceChip` as a service — written when
+   * a services-department chip could still be picked in the room. Section 2a
+   * now documents the product rule: services "no longer stand in the room, so
+   * they are not offered as a chip here", and `serviceChip` is the photographed
+   * equipment from Computers. The invariant the check was after — a stored
+   * line's kind matches what the thing actually is — keeps its reachable half
+   * below (the room can only assemble equipment, and that equipment must be
+   * filed as equipment); the service-kind half is filed by the quotation
+   * suites, which is where a service line is now built. Asserting
+   * `=== 'service'` here would demand a state this room can no longer produce,
+   * so the original name is reported as a skip with that reason rather than
+   * silently dropped or inverted.
+   */
+  skip('the service is filed as a service, not as equipment',
+    'services no longer stand in the room; the quotation suites file service lines');
+  check('equipment the room assembled is filed as equipment, not as a service',
+    snapshotLines.every((line) => line.kind === 'product'),
     JSON.stringify(snapshotLines.map((l) => [l.publicId, l.kind])));
   check('the customer note is carried through', /back office/i.test(stored?.snapshot?.note ?? ''),
     stored?.snapshot?.note);

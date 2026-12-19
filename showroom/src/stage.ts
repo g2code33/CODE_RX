@@ -25,7 +25,7 @@ import {
   DEPARTMENTS, ISLAND, OVERVIEW, departmentById, type DepartmentId, type Department,
 } from './layout';
 import { visibleZones, PLACED_COUNT, zoneOf, photosOf } from './catalogue';
-import { applyPrintPhoto, type PhotoPrintParts } from './prints';
+import { applyPrintPhoto } from './prints';
 import type { PublishedModel } from './models3d';
 type ModelRuntime = typeof import('./models3d');
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
@@ -167,18 +167,18 @@ export class Stage {
    */
   private publishedModels = new Map<string, PublishedModel>();
 
-  /** The GLTF loader module is fetched only when a selected product has a model. */
+  /** The GLTF loader module is fetched only when a built zone has a model to place. */
   private modelRuntime: ModelRuntime | null = null;
 
   private modelRuntimePromise: Promise<ModelRuntime> | null = null;
 
-  /** Only the actively inspected model is resident; photos remain for other products. */
+  /** Every model standing on a resident zone's counter, by product. */
   private readonly placedModels = new Map<string, THREE.Group>();
 
   /** Content identity of each model currently attached to a placement. */
   private readonly placedModelUrls = new Map<string, string>();
 
-  /** Deduplicates concurrent selections of the same published version. */
+  /** Deduplicates concurrent placements of the same published version. */
   private readonly modelLoads = new Map<string, string>();
 
   private readonly photoLoader = new THREE.TextureLoader();
@@ -438,10 +438,29 @@ export class Stage {
     this.attachZonePhotos(zone);
 
     this.scene.add(built.root);
+    // The shelf shows the 3D, not the picture: every published model this zone
+    // holds is placed as soon as the zone is in the scene. The photograph stays
+    // visible until its own GLB has parsed, so this is never a blank stand.
+    this.placeZoneModels(zone);
     this.refreshHitTargets();
     // Any selection that lives in this zone must regain its presence.
     if (this.selectedId) this.applySelectionFocus();
     this.options.onZoneState?.(id, 'ready');
+  }
+
+  /**
+   * Put every published model of a resident zone on its counter.
+   *
+   * Zone-scoped on purpose: a department the customer has not walked into still
+   * fetches nothing, which is what keeps progressive loading honest, while a
+   * zone that *is* on screen shows its products as the 3D they were published
+   * as — no selection required to see them.
+   */
+  private placeZoneModels(zone: ZoneRecord): void {
+    if (this.disposed || !zone.built || !this.publishedModels.size) return;
+    zone.placementGroups.forEach((_, publicId) => {
+      if (this.publishedModels.has(publicId)) void this.placeModelFor(publicId);
+    });
   }
 
   /**
@@ -472,6 +491,19 @@ export class Stage {
       if (next.has(this.selectedId)) void this.placeModelFor(this.selectedId);
       else this.options.onModelState?.(this.selectedId, 'no-model');
     }
+    /*
+     * Every resident zone is upgraded, not just the selection. The customer did
+     * not click anything yet — the shelf itself has to show the published 3D, so
+     * a modelled product stands as its model the moment the room knows it exists.
+     * Zones that are not resident place nothing: the listing stays metadata-only
+     * until someone walks in.
+     */
+    this.zones.forEach((zone) => {
+      if (!zone.built) return;
+      zone.placementGroups.forEach((_, publicId) => {
+        if (next.has(publicId)) void this.placeModelFor(publicId);
+      });
+    });
     if (replacedSelection && next.has(replacedSelection)) {
       this.options.onModelState?.(replacedSelection, 'loading');
     }
@@ -529,6 +561,11 @@ export class Stage {
    * finished loading *and* parsed successfully. The customer therefore never sees a
    * blank stand, and a model that fails leaves the photograph already in place
    * rather than a hole where a product used to be.
+   *
+   * Placement is not tied to selection: the room calls this for every published
+   * product that stands in a built zone (see `placeZoneModels`), so the shelf
+   * shows the 3D on its own. Selection only decides whether the camera solves an
+   * inspection pose once the model lands.
    */
   private async placeModelFor(publicId: string): Promise<void> {
     const published = this.publishedModels.get(publicId);
@@ -563,13 +600,20 @@ export class Stage {
       if (this.modelLoads.get(publicId) === published.url) this.modelLoads.delete(publicId);
       const reason = String(error?.message || error || 'The 3D model loader could not be downloaded.');
       this.options.onModelFailure?.(publicId, reason);
-      if (this.selectedId === publicId && this.publishedModels.get(publicId)?.url === published.url) {
+      if (this.publishedModels.get(publicId)?.url === published.url) {
         this.options.onModelState?.(publicId, 'failed');
       }
       return;
     }
-    if (this.disposed || this.selectedId !== publicId
-      || this.publishedModels.get(publicId)?.url !== published.url || !group.parent) {
+    /*
+     * The selection gate that used to sit here is gone: a shelf model is not an
+     * inspection privilege. What must still hold across the await is that the
+     * publication is unchanged and this product still stands in a built zone —
+     * `livePlacement` re-resolves that, because the group captured above can be
+     * detached underneath the load by a zone release or a catalogue rebuild.
+     */
+    if (this.disposed || !this.livePlacement(publicId)
+      || this.publishedModels.get(publicId)?.url !== published.url) {
       if (this.modelLoads.get(publicId) === published.url) this.modelLoads.delete(publicId);
       return;
     }
@@ -585,24 +629,25 @@ export class Stage {
       if (this.modelLoads.get(publicId) === published.url) this.modelLoads.delete(publicId);
       const reason = String(error?.message || error || 'The published GLB could not be loaded.');
       this.options.onModelFailure?.(publicId, reason);
-      if (this.selectedId === publicId && this.publishedModels.get(publicId)?.url === published.url) {
+      if (this.publishedModels.get(publicId)?.url === published.url) {
         this.options.onModelState?.(publicId, 'failed');
       }
       return;
     }
     if (this.modelLoads.get(publicId) === published.url) this.modelLoads.delete(publicId);
     if (!loaded) {
-      if (this.selectedId === publicId && this.publishedModels.get(publicId)?.url === published.url) {
+      if (this.publishedModels.get(publicId)?.url === published.url) {
         this.options.onModelState?.(publicId, 'failed');
       }
       return;
     }
 
-    // A selection, zone or PHANTOM publication can change while the file is in
-    // flight. Never attach a stale version or keep an unneeded parsed scene alive.
-    if (this.disposed || this.selectedId !== publicId
-      || this.publishedModels.get(publicId)?.url !== published.url
-      || !group.parent) {
+    // A zone release, catalogue rebuild or PHANTOM publication can change while
+    // the file is in flight. Never attach a stale version into a dead tree or
+    // keep an unneeded parsed scene alive.
+    const live = this.livePlacement(publicId);
+    if (this.disposed || !live
+      || this.publishedModels.get(publicId)?.url !== published.url) {
       const stillPlaced = [...this.placedModelUrls.values()].includes(published.url);
       if (!stillPlaced) this.modelRuntime?.releaseModel(published.url);
       return;
@@ -610,29 +655,56 @@ export class Stage {
     if (this.placedModels.has(publicId)) return;
 
     /* The model replaces this product's photo in the same selectable group. */
-    const print = zone?.prints.get(publicId);
+    const { zone: liveZone, group: liveGroup } = live;
+    const print = liveZone.prints.get(publicId);
     if (print) print.print.visible = false;
     this.syncPrintReadout();
 
-    group.add(loaded.root);
+    liveGroup.add(loaded.root);
     this.placedModels.set(publicId, loaded.root);
     this.placedModelUrls.set(publicId, published.url);
-    group.userData.model3d = true;
-    group.userData.triangles = loaded.triangles;
-    this.focusTargets.set(publicId, prepareForDimming(group));
+    liveGroup.userData.model3d = true;
+    liveGroup.userData.triangles = loaded.triangles;
+    this.focusTargets.set(publicId, prepareForDimming(liveGroup));
     this.applySelectionFocus();
     this.refreshHitTargets();
 
     // The print's box may have been much smaller than the actual GLB. Update the
     // framing anchor from transformed model bounds and solve the inspection again.
-    if (zone) {
-      zone.anchors.set(publicId, new THREE.Box3().setFromObject(group).getCenter(new THREE.Vector3()));
-    }
-    if (this.selectedId === publicId && zone?.anchors.has(publicId)) {
-      this.rig.travelToInspection(this.inspectionPose(publicId, zone.anchors.get(publicId)!), 180);
+    // The zone can be attached but not yet rendered when a model places this
+    // eagerly — its world matrix is still identity, and a box captured from that
+    // chain would be zone-local, parking the inspection camera in the wrong part
+    // of the room. Force the chain current first so the anchor is world-space,
+    // the same frame of reference `buildZone` writes its print anchors in.
+    liveZone.root?.updateWorldMatrix(true, true);
+    liveZone.anchors.set(publicId, new THREE.Box3().setFromObject(liveGroup).getCenter(new THREE.Vector3()));
+    if (this.selectedId === publicId && liveZone.anchors.has(publicId)) {
+      this.rig.travelToInspection(this.inspectionPose(publicId, liveZone.anchors.get(publicId)!), 180);
     }
     this.options.onModelState?.(publicId, 'ready');
     this.options.onModelReady?.(publicId, loaded.triangles);
+  }
+
+  /**
+   * The placement group this product stands in *right now*, or null.
+   *
+   * Re-resolved after every await on purpose. The group captured before a load
+   * can be gone by the time the GLB parses — a zone release clears
+   * `placementGroups`, a catalogue rebuild swaps the whole tree — and a stale
+   * group's own parent chain still looks intact inside the detached tree. Only
+   * the current zone record's group, with its root in the scene, may receive a
+   * model.
+   */
+  private livePlacement(publicId: string): { zone: ZoneRecord; group: THREE.Group } | null {
+    const zoneId = zoneOf(publicId);
+    const zone = zoneId ? this.zones.get(zoneId) : undefined;
+    if (!zone?.built || !zone.root) return null;
+    const group = zone.placementGroups.get(publicId);
+    // `group.parent` is the zone root and the root's parent is the scene: both
+    // links must hold, which is false in the window between a rebuild assigning
+    // the root and adding it, and for any tree a release already detached.
+    if (!group || !group.parent || !group.parent.parent) return null;
+    return { zone, group };
   }
 
   /** Put the product photo back and free its versioned model resources. */
@@ -713,8 +785,10 @@ export class Stage {
     });
     this.syncPrintReadout();
 
-    // Published model files are never fetched while building a zone. The product
-    // photograph remains until the visitor deliberately selects that product.
+    // The photograph is the placeholder, never the substitute: `placeZoneModels`
+    // runs right after the zone enters the scene and hides each print only once
+    // its GLB has actually parsed, so a modelled product ends up as its 3D on
+    // the counter — and a product without a published model keeps its picture.
   }
 
   /**
@@ -786,6 +860,9 @@ export class Stage {
       });
       this.attachZonePhotos(zone);
       this.scene.add(built.root);
+      // The entrance ring is a shelf too: published models of the overview's
+      // zones stand as their 3D without anyone selecting anything.
+      this.placeZoneModels(zone);
       this.options.onZoneState?.(id, 'ready');
     }
     this.refreshHitTargets();
@@ -813,8 +890,9 @@ export class Stage {
       const publicIds = Array.from(zone.placementGroups.keys());
       publicIds.forEach((publicId) => {
         this.focusTargets.delete(publicId);
-        // Unload a selected model before its zone disappears. This releases its
-        // parsed geometry/textures as well as the visible placement.
+        // Unload this zone's models before it disappears. This releases their
+        // parsed geometry/textures as well as the visible placement; the zone
+        // places them again if a customer walks back in.
         this.restorePrint(publicId);
       });
       releaseZone(zone);
@@ -874,9 +952,10 @@ export class Stage {
     }
     this.refreshHitTargets();
     if (this.selectedId) this.applySelectionFocus();
-    // A catalog refresh rebuilds the photos but must not eagerly fetch every GLB.
-    // Re-request only the one product the visitor is still inspecting.
-    if (this.selectedId) void this.placeModelFor(this.selectedId);
+    // No explicit re-request of the selection is needed: the rebuilds above go
+    // through `ensureZone`/`populateOverview`, and those place every published
+    // model of a resident zone. A department nobody has walked into still
+    // fetches nothing — the shelf shows the 3D only once its zone exists.
   }
 
   private refreshHitTargets(): void {
@@ -930,7 +1009,11 @@ export class Stage {
     }
     const zoneId = zoneOf(publicId);
     if (!zoneId) return;
-    if (this.selectedId && this.selectedId !== publicId) this.restorePrint(this.selectedId);
+    /*
+     * The previous selection's model is deliberately left standing. A model on a
+     * counter is shelf stock, not an inspection prop: walking from one product
+     * to the next must not swap the neighbour's 3D back to its photograph.
+     */
 
     // Selecting a product in another department moves the customer to it, then
     // inspects. That is how a neighbour, a chip or a search result behaves when the
@@ -1010,6 +1093,12 @@ export class Stage {
     // Size comes from the built geometry, not from the catalogue: a display
     // enlargement must not make the camera believe the product is 2 m wide.
     const group = zoneId ? this.zones.get(zoneId)?.placementGroups.get(publicId) : undefined;
+    // A zone built in this same tick has not rendered once yet: its world matrix
+    // is still identity, and a box captured from that chain would be zone-local —
+    // wrong size basis and a camera aimed at the wrong part of the room. Force
+    // the chain current before measuring (eager model placement can select a
+    // product the moment its zone appears).
+    group?.updateWorldMatrix(true, true);
     const box = group ? new THREE.Box3().setFromObject(group) : null;
     const size = box ? box.getSize(new THREE.Vector3()) : new THREE.Vector3(0.3, 0.3, 0.3);
     const extent = Math.max(size.x, size.y, size.z);
@@ -1134,8 +1223,9 @@ export class Stage {
   }
 
   private clearSelection(): void {
-    const previous = this.selectedId;
-    if (previous) this.restorePrint(previous);
+    // Leaving an inspection does not demote the model back to its photograph:
+    // the 3D stays on the counter where the shelf put it. `restorePrint` now
+    // only runs when the publication itself changes or a zone is released.
     this.selectedId = null;
     this.focusElapsed = 0;
     this.rig.clearInspection();
@@ -1920,7 +2010,11 @@ export class Stage {
     this.environment = null;
     // Shared model geometry and materials, once, after every zone has released.
     disposeModels();
-    Object.values(this.palette).forEach((material) => material.dispose());
+    // `env` is a texture slot, not a material: it stays null when the session
+    // ends before the deferred environment build runs (load + 4s, see
+    // ensureEnvironment). Exiting the showroom through the Catalogue button is a
+    // legitimate early exit, so the teardown must not throw on that slot.
+    Object.values(this.palette).forEach((material) => material?.dispose());
 
     this.scene.clear();
     this.hitTargets = [];

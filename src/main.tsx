@@ -49,10 +49,9 @@ try {
   showBootFailure(String((error as Error)?.message || error));
 }
 
-// Anything a previous build left behind, dropped once. This is what makes
-// "reload and it is still broken" stop being true: an old cached shell or an
-// old worker is removed on the next visit, so a shipped fix actually lands.
-const FRESH_BUILD = "2026-11-17-portal-door";
+// Bundle identity for diagnostics only. Service-worker and engine-cache
+// lifecycles own their data; a website release must never clear customer caches.
+const FRESH_BUILD = "2026-12-18-showroom-cache-v1";
 
 // The bundle is its own witness: the API asks the page that loaded it which
 // build it is, stores the answer, and reports it. That turns "is production
@@ -80,47 +79,60 @@ const reportBuild = () => {
 window.__codeRxReportBuild = reportBuild;
 reportBuild();
 window.addEventListener("load", reportBuild);
-try {
-  if (localStorage.getItem("codeRx_build") !== FRESH_BUILD) {
-    localStorage.setItem("codeRx_build", FRESH_BUILD);
-    const url = new URL(window.location.href);
-    if (url.searchParams.get("fresh") !== "1") {
-      Promise.all([
-        "serviceWorker" in navigator
-          ? navigator.serviceWorker.getRegistrations().then((registrations) =>
-              Promise.all(registrations.map((registration) => registration.unregister())))
-          : Promise.resolve(),
-        "caches" in window
-          ? caches.keys().then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
-          : Promise.resolve(),
-      ]).catch(() => undefined);
-    }
-  }
-} catch {
-  /* private mode: nothing to clean */
-}
-
-// PWA: register the service worker in production builds only.
-//
-// `updateViaCache: 'none'` makes the browser re-check /sw.js itself on every
-// load instead of trusting an HTTP-cached copy — an old worker is exactly what
-// keeps a shipped fix invisible. When a new worker takes over (`controllerchange`)
-// the page reloads ONCE, so the visitor lands on the build that was just
-// deployed rather than the one they happened to be holding.
+// PWA registration and showroom warming are deliberately deferred until after
+// the page has loaded. The room stays out of the initial JS bundle and the cache
+// work starts only in an idle window, never in the navigation's critical path.
 if (import.meta.env.PROD && "serviceWorker" in navigator) {
-  let reloadedForNewWorker = false;
-  navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (reloadedForNewWorker) return;
-    reloadedForNewWorker = true;
-    window.location.reload();
-  });
+  const connection = (navigator as Navigator & {
+    connection?: { saveData?: boolean; effectiveType?: string; downlink?: number };
+  }).connection;
+  const reducedData = Boolean(connection?.saveData)
+    || connection?.effectiveType === "slow-2g"
+    || connection?.effectiveType === "2g"
+    || connection?.effectiveType === "3g"
+    || (typeof connection?.downlink === "number" && connection.downlink < 1);
+
+  const warmShowroomWhenIdle = (registration: ServiceWorkerRegistration) => {
+    if (reducedData) return;
+    const run = () => {
+      const worker = navigator.serviceWorker.controller ?? registration.active;
+      if (!worker) return;
+      // Persist permission is best-effort; a refusal never blocks the site or
+      // the showroom. Cache writes still degrade gracefully when storage is full.
+      void navigator.storage?.persist?.().catch(() => false);
+      const channel = new MessageChannel();
+      channel.port1.onmessage = (event: MessageEvent) => {
+        const result = event.data as { status?: string; version?: string; failedAsset?: string };
+        console.info("[code-rx] Showroom cache", {
+          status: result?.status ?? "unknown",
+          version: result?.version ?? null,
+          failedAsset: result?.failedAsset ?? null,
+        });
+        channel.port1.close();
+      };
+      worker.postMessage({
+        type: "showroom-precache",
+        saveData: Boolean(connection?.saveData),
+        effectiveType: connection?.effectiveType ?? "unknown",
+        downlink: connection?.downlink ?? null,
+        reason: "idle",
+      }, [channel.port2]);
+    };
+    const idle = (window as Window & {
+      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
+    }).requestIdleCallback;
+    if (idle) idle(run, { timeout: 15_000 });
+    else window.setTimeout(run, 4000);
+  };
+
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).then((registration) => {
-      // A worker installed while this tab was already open must activate now.
       registration.update().catch(() => undefined);
       if (registration.waiting) registration.waiting.postMessage({ type: "skip-waiting" });
+      warmShowroomWhenIdle(registration);
     }).catch((err) => {
-      console.warn("[code-rx] Service worker registration failed:", err);
+      // Registration is optional; the site remains usable without offline support.
+      console.warn("[code-rx] Service worker registration failed:", err?.name ?? "unknown");
     });
-  });
+  }, { once: true });
 }

@@ -1916,6 +1916,21 @@ const main = async () => {
   // --- a release invalidates the cached shell ------------------------------
   check('the service worker cache name is versioned and current',
     /const CACHE = 'code-rx-v\d+'/.test(readSrc('public/sw.js')));
+  const swSource = readSrc('public/sw.js');
+  const appEntrySource = readSrc('src/main.tsx');
+  check('the showroom runtime cache is versioned independently from saved models',
+    /ENGINE_CACHE_PREFIX = 'code-rx-showroom-build-'/.test(swSource)
+      && /MODEL_CACHE = 'code-rx-showroom-models'/.test(swSource)
+      && /k !== MODEL_CACHE/.test(swSource));
+  check('showroom builds are committed only after verified manifest assets are cached',
+    /validateManifest/.test(swSource) && /digestHex/.test(swSource)
+      && /await meta/.test(swSource) && /ENGINE_ACTIVE_KEY/.test(swSource));
+  check('site releases do not unregister workers or clear customer caches',
+    !/getRegistrations\(\)\.then/.test(appEntrySource)
+      && !/caches\.delete\(key\)/.test(appEntrySource));
+  check('the showroom preloader waits for idle time and honours data-saving preference',
+    /requestIdleCallback/.test(appEntrySource) && /saveData/.test(appEntrySource)
+      && /showroom-precache/.test(appEntrySource) && /storage\?\.persist/.test(appEntrySource));
   // Cache-first on the shell is what hid a whole deploy behind an old copy.
   check('the app shell is served network-first, never from the cache first',
     /const isShell = request\.mode === 'navigate'/.test(readSrc('public/sw.js'))

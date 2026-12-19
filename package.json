@@ -10,6 +10,7 @@
     "build": "vite build && npm run build:showroom",
     "build:site": "vite build",
     "build:showroom": "vite build --config showroom/vite.config.ts",
+    "test:showroom-cache": "npm run build && node scripts/showroom-cache-tests.mjs",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
     "test:client-portal": "node --experimental-sqlite scripts/client-portal-tests.mjs",

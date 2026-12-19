@@ -151,7 +151,7 @@ const main = async () => {
     await page.goto(`${BASE}/business/showroom`, { waitUntil: 'domcontentloaded' });
     await new Promise((resolve) => setTimeout(resolve, 3500));
 
-    let state = await page.evaluate(async () => {
+    let state = await evaluateSurvivingReload(async () => {
       const registration = await navigator.serviceWorker.getRegistration('/sw.js');
       return {
         controlled: Boolean(navigator.serviceWorker.controller),
@@ -164,7 +164,7 @@ const main = async () => {
       // every later assertion fails for the wrong reason.
       await page.reload({ waitUntil: 'domcontentloaded' });
       await new Promise((resolve) => setTimeout(resolve, 3000));
-      state = await page.evaluate(async () => {
+      state = await evaluateSurvivingReload(async () => {
         const registration = await navigator.serviceWorker.getRegistration('/sw.js');
         return {
           controlled: Boolean(navigator.serviceWorker.controller),
@@ -175,14 +175,22 @@ const main = async () => {
     check('the service worker is installed and controlling the page',
       state.active && state.controlled, JSON.stringify(state));
 
-    // --- the viewer runtime is cached by the normal engine fetch -------------
-    const engineCached = await page.evaluate(async () => {
+    // --- the complete, versioned viewer runtime is atomically cached ----------
+    const precache = await tellWorker({ type: 'showroom-precache', saveData: false, effectiveType: '4g' });
+    const showroomStatus = await tellWorker({ type: 'showroom-status' });
+    const engineCached = await page.evaluate(async (version) => {
       const names = await caches.keys();
-      const engine = await caches.open('code-rx-showroom-engine');
-      return { names, hasShowroom: Boolean(await engine.match('/showroom/showroom.js')) };
-    });
-    check('the showroom runtime is cached once the room has been opened',
-      Boolean(engineCached.hasShowroom), JSON.stringify(engineCached.names));
+      const engine = await caches.open(`code-rx-showroom-build-${version}`);
+      return {
+        names,
+        hasShowroom: Boolean(await engine.match('/showroom/showroom.js')),
+        hasManifest: Boolean(await engine.match('/__code_rx_showroom_manifest__')),
+      };
+    }, showroomStatus?.version);
+    check('the service worker commits a complete versioned showroom build',
+      ['cached', 'already-current', 'updated'].includes(precache?.status ?? '')
+        && showroomStatus?.ready === true && Boolean(engineCached.hasShowroom) && engineCached.hasManifest,
+      JSON.stringify({ precache, showroomStatus, caches: engineCached.names }));
     check('the preview runtime is built as its own chunk',
       fs.existsSync(path.join(process.cwd(), 'dist/showroom/preview.js')),
       'dist/showroom/preview.js');
@@ -194,7 +202,12 @@ const main = async () => {
     const parserCached = parserChunk ? await page.evaluate(async (name) => {
       const path = `/showroom/${name}`;
       const response = await fetch(path);
-      const cache = await caches.open('code-rx-showroom-engine');
+      const status = await new Promise((resolve) => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = (event) => resolve(event.data);
+        navigator.serviceWorker.controller.postMessage({ type: 'showroom-status' }, [channel.port2]);
+      });
+      const cache = await caches.open(`code-rx-showroom-build-${status.version}`);
       return { ok: response.ok, cached: Boolean(await cache.match(path)) };
     }, parserChunk) : { ok: false, cached: false };
     check('a requested lazy showroom parser chunk is cached for offline model viewing',

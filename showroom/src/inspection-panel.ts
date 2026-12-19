@@ -315,7 +315,11 @@ export class InspectionPanel {
     this.root.dataset.state = state.loading ? 'loading' : state.data ? 'ready' : 'unavailable';
 
     const { data } = state;
-    this.counter.textContent = state.total > 1 ? `${state.index + 1}/${state.total}` : '';
+    // The position is stated even when it is the only one: "where am I in the
+    // department" must be answerable with "1/1" for a department of one
+    // photographed product. Hiding the counter there left the question
+    // unanswered (the reference suite holds this).
+    this.counter.textContent = state.total > 0 ? `${state.index + 1}/${state.total}` : '';
     this.prevButton.disabled = state.total < 2;
     this.nextButton.disabled = state.total < 2;
     this.body.replaceChildren();
