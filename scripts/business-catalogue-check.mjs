@@ -147,6 +147,14 @@ const boot = async (address) => {
   check('not one product carries a price field', list.data.every((p) => !('price' in p)));
   check('…nor a raw price column', list.data.every((p) => !('price_minor' in p) && !('priceMinor' in p)));
   check('the meta counts priced products as zero', list.meta?.priced === 0);
+  const firstPage = await (await fetch(`${BASE}/api/business/products?for=public&limit=5&offset=0`)).json();
+  const secondPage = await (await fetch(`${BASE}/api/business/products?for=public&limit=5&offset=5`)).json();
+  check('the public product endpoint honors bounded page size', firstPage.data?.length === 5);
+  check('offset pagination returns subsequent published products without duplication',
+    secondPage.data?.length === 5
+    && firstPage.data.every((product) => !secondPage.data.some((next) => next.publicId === product.publicId)));
+  check('each page remains restricted to published products',
+    [...firstPage.data, ...secondPage.data].every((product) => product.status === 'published'));
   check('every product has a specification object, empty', list.data.every((p) => p.specs && Object.keys(p.specs).length === 0));
   check('every product states where it came from', list.data.every((p) => typeof p.sourceReference === 'string' && p.sourceReference.length > 0));
 
@@ -186,13 +194,14 @@ const boot = async (address) => {
   const page = await boot('/business/products');
   const doc = page.window.document;
 
-  const loaded = await page.waitFor(() => doc.querySelectorAll('.biz-catalogue-bar').length > 0 || /could not be loaded/i.test(page.body()));
-  check('the catalogue page renders', loaded, page.jsdomErrors[0] || 'no catalogue bar');
+  const loaded = await page.waitFor(() => doc.querySelectorAll('.biz-products-bar').length > 0 || /could not be loaded/i.test(page.body()));
+  check('the Products page renders', loaded, page.jsdomErrors[0] || 'no products bar');
   check('it did not render as an error state', !/could not be loaded/i.test(page.body()));
 
-  // Every category is offered as a card.
+  // Product categories are filters only; the old "What we supply" card wall is removed.
   const catCards = doc.querySelectorAll('[id^="cat-"]');
-  check('all seven categories appear as cards', catCards.length === 7, `${catCards.length}`);
+  check('category landing cards are removed from the Products page', catCards.length === 0, `${catCards.length}`);
+  check('the retired "What we supply" section is absent', !/what we supply/i.test(page.body()));
 
   // The product grid.
   const cards = doc.querySelectorAll('#browse li');
@@ -202,12 +211,12 @@ const boot = async (address) => {
   const text = page.body();
   check('no GHS amount is rendered anywhere on the catalogue', !/GHS\s?[\d,]+\.\d{2}/.test(text));
   check('the cards say "Price on request"', /price on request/i.test(text));
-  check('specs are marked pending', /specs pending/i.test(text));
+  check('product cards keep to the requested concise fields', !/specs pending|3d preview|no 3d model/i.test(text));
 
   // --- filters that must not exist -------------------------------------
   check('no price filter is offered', !/filter[^.]*by price/i.test(text));
-  check('the page states why price/spec filters are absent',
-    /no price or specification filters are offered/i.test(text));
+  check('the page explains that filters appear when PHANTOM publishes confirmed values',
+    /price and specification filters appear when phantom publishes confirmed values/i.test(text));
 
   // --- "Add to selection" is offered on cards, as Phase 5 requires --------
   //
@@ -278,7 +287,7 @@ const boot = async (address) => {
   check('the product explains what it is', /centre of a POS setup|till itself/i.test(text));
   check('price is shown as "on request", never a number',
     /price on request/i.test(text) && !/GHS\s?[\d,]+/.test(text));
-  check('the gallery states that no photograph exists', /image pending|no approved product photography/i.test(text));
+  check('the gallery states when no photograph is published', /no published photograph/i.test(text));
   check('specifications are explicitly not confirmed', /no specifications are confirmed/i.test(text));
   check('the specs panel says what it will not guess at',
     /processor, memory, storage, connectivity/i.test(text));
@@ -307,7 +316,7 @@ const boot = async (address) => {
 
   check('related products are offered', /from the same category/i.test(text));
   check('services are related to the product', /services that go with it/i.test(text));
-  check('there is a route back to the catalogue', /catalogue/i.test(text));
+  check('there is a route back to Products', /Products/i.test(text));
 
   skip('drag-to-rotate sequence', 'no image sequence asset exists; the static gallery is the shipped state');
 }
@@ -320,9 +329,9 @@ const boot = async (address) => {
   const handled = await page.waitFor(() => /not available|could not be loaded/i.test(page.body()));
   check('an unknown product renders a stated page, not a crash', handled);
   check('the unknown-product page is not a blank screen', page.body().length > 200);
-  check('it offers the way back', /back to the catalogue/i.test(page.body()));
-  check('it does not claim the whole catalogue is broken',
-    !/the catalogue is being prepared/i.test(page.body()));
+  check('it offers the way back', /back to products/i.test(page.body()));
+  check('it does not claim the whole product range is broken',
+    !/products are being prepared/i.test(page.body()));
   check('no unhandled error escaped into the page', page.jsdomErrors.length === 0, page.jsdomErrors[0] || '');
 }
 

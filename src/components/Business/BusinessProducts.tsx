@@ -1,4 +1,4 @@
-/** Editorial product stories drawn only from the currently published PHANTOM catalogue. */
+/** Editorial product stories drawn only from the currently published PHANTOM products. */
 import { ArrowRight, Boxes, Loader2, RotateCcw } from 'lucide-react';
 import type { PublicCategory, PublicProduct } from '../../lib/business/api';
 import { businessPath } from '../../lib/business/routes';
@@ -32,7 +32,7 @@ export const BusinessProducts = ({
       <BizContainer>
         <div className="biz-home-products-heading">
           <div>
-            <p className="biz-eyebrow">From the live catalogue</p>
+            <p className="biz-eyebrow">From the live products</p>
             <h2 className="biz-h2 mt-3">Products worth a closer look.</h2>
           </div>
           <BizLinkButton to={businessPath('products')} variant="quiet" inline>
@@ -42,26 +42,26 @@ export const BusinessProducts = ({
 
         {loading ? (
           <p className="biz-body mt-8 flex items-center gap-2" role="status">
-            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Loading the published catalogue…
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Loading the published products…
           </p>
         ) : error ? (
-          <div className="biz-home-catalogue-state mt-8" role="status">
-            <h3 className="biz-h3">The catalogue could not be reached.</h3>
+          <div className="biz-home-products-state mt-8" role="status">
+            <h3 className="biz-h3">The products could not be reached.</h3>
             <p className="biz-body mt-2">Reconnect and try again. We will not substitute sample products.</p>
             <button type="button" className="biz-btn biz-btn--secondary mt-5" onClick={onRetry}>
               <RotateCcw className="h-4 w-4" aria-hidden="true" /> Try again
             </button>
           </div>
         ) : products.length === 0 ? (
-          <div className="biz-home-catalogue-state mt-8" role="status">
+          <div className="biz-home-products-state mt-8" role="status">
             <Boxes className="h-6 w-6 text-[var(--biz-accent)]" aria-hidden="true" />
             <h3 className="biz-h3 mt-3">No products are published yet.</h3>
             <p className="biz-body mt-2">This showcase updates when products go live in PHANTOM.</p>
           </div>
         ) : stories.length === 0 ? (
-          <div className="biz-home-catalogue-state mt-8" role="status">
+          <div className="biz-home-products-state mt-8" role="status">
             <h3 className="biz-h3">More products are coming to this view.</h3>
-            <p className="biz-body mt-2">Explore the published product above or open the full catalogue.</p>
+            <p className="biz-body mt-2">Explore the published product above or open the full products.</p>
           </div>
         ) : (
           <ul className="biz-home-product-grid mt-8">
@@ -103,7 +103,7 @@ export const BusinessProducts = ({
                         </a>
                       </div>
                       <a className="biz-home-product-quote" href={`${businessPath('quotations')}#request`}>
-                        Request a quotation
+                        Ask Price
                       </a>
                     </div>
                   </article>

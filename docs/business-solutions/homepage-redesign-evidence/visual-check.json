@@ -1,5 +1,5 @@
 {
-  "base": "http://127.0.0.1:8884",
+  "base": "http://127.0.0.1:8892",
   "mediaBytesAvailable": false,
   "viewports": [
     {
@@ -20,36 +20,36 @@
         {
           "id": "ecosystem",
           "top": 57,
-          "height": 835
+          "height": 871
         },
         {
           "id": "featured-products",
-          "top": 892,
-          "height": 1160
+          "top": 928,
+          "height": 1542
         },
         {
           "id": "software",
-          "top": 2053,
+          "top": 2470,
           "height": 949
         },
         {
           "id": "business-environments",
-          "top": 3002,
-          "height": 974
+          "top": 3419,
+          "height": 999
         },
         {
           "id": "showroom-preview",
-          "top": 3976,
-          "height": 768
+          "top": 4418,
+          "height": 745
         },
         {
           "id": "closing",
-          "top": 4744,
+          "top": 5163,
           "height": 595
         }
       ],
-      "failedMediaStates": 3,
-      "imageElements": 0,
+      "failedMediaStates": 2,
+      "imageElements": 1,
       "width": 360,
       "height": 800,
       "screenshot": "homepage-360x800-full.png"
@@ -72,36 +72,36 @@
         {
           "id": "ecosystem",
           "top": 57,
-          "height": 867
+          "height": 885
         },
         {
           "id": "featured-products",
-          "top": 924,
-          "height": 1140
+          "top": 942,
+          "height": 1545
         },
         {
           "id": "software",
-          "top": 2064,
+          "top": 2487,
           "height": 887
         },
         {
           "id": "business-environments",
-          "top": 2951,
-          "height": 933
+          "top": 3374,
+          "height": 958
         },
         {
           "id": "showroom-preview",
-          "top": 3884,
+          "top": 4333,
           "height": 774
         },
         {
           "id": "closing",
-          "top": 4658,
+          "top": 5106,
           "height": 559
         }
       ],
-      "failedMediaStates": 3,
-      "imageElements": 0,
+      "failedMediaStates": 2,
+      "imageElements": 1,
       "width": 390,
       "height": 844,
       "screenshot": "homepage-390x844-full.png"
@@ -124,36 +124,36 @@
         {
           "id": "ecosystem",
           "top": 57,
-          "height": 911
+          "height": 929
         },
         {
           "id": "featured-products",
-          "top": 968,
-          "height": 1141
+          "top": 986,
+          "height": 1547
         },
         {
           "id": "software",
-          "top": 2109,
+          "top": 2533,
           "height": 887
         },
         {
           "id": "business-environments",
-          "top": 2997,
-          "height": 946
+          "top": 3420,
+          "height": 971
         },
         {
           "id": "showroom-preview",
-          "top": 3943,
+          "top": 4391,
           "height": 808
         },
         {
           "id": "closing",
-          "top": 4751,
+          "top": 5200,
           "height": 593
         }
       ],
-      "failedMediaStates": 3,
-      "imageElements": 0,
+      "failedMediaStates": 2,
+      "imageElements": 1,
       "width": 430,
       "height": 932,
       "screenshot": "homepage-430x932-full.png"
@@ -181,26 +181,26 @@
         {
           "id": "featured-products",
           "top": 817,
-          "height": 834
+          "height": 1101
         },
         {
           "id": "software",
-          "top": 1651,
+          "top": 1918,
           "height": 684
         },
         {
           "id": "business-environments",
-          "top": 2335,
-          "height": 745
+          "top": 2601,
+          "height": 767
         },
         {
           "id": "showroom-preview",
-          "top": 3080,
-          "height": 536
+          "top": 3368,
+          "height": 511
         },
         {
           "id": "closing",
-          "top": 3616,
+          "top": 3879,
           "height": 436
         }
       ],
@@ -233,26 +233,26 @@
         {
           "id": "featured-products",
           "top": 769,
-          "height": 1015
+          "height": 1233
         },
         {
           "id": "software",
-          "top": 1784,
+          "top": 2002,
           "height": 660
         },
         {
           "id": "business-environments",
-          "top": 2443,
+          "top": 2662,
           "height": 868
         },
         {
           "id": "showroom-preview",
-          "top": 3311,
-          "height": 668
+          "top": 3529,
+          "height": 642
         },
         {
           "id": "closing",
-          "top": 3979,
+          "top": 4171,
           "height": 439
         }
       ],
@@ -280,36 +280,36 @@
         {
           "id": "ecosystem",
           "top": 57,
-          "height": 761
+          "height": 779
         },
         {
           "id": "featured-products",
-          "top": 818,
-          "height": 1229
+          "top": 836,
+          "height": 1448
         },
         {
           "id": "software",
-          "top": 2047,
+          "top": 2284,
           "height": 737
         },
         {
           "id": "business-environments",
-          "top": 2784,
-          "height": 1046
+          "top": 3021,
+          "height": 1081
         },
         {
           "id": "showroom-preview",
-          "top": 3829,
+          "top": 4101,
           "height": 812
         },
         {
           "id": "closing",
-          "top": 4642,
+          "top": 4914,
           "height": 559
         }
       ],
-      "failedMediaStates": 3,
-      "imageElements": 0,
+      "failedMediaStates": 2,
+      "imageElements": 1,
       "width": 1440,
       "height": 1000,
       "screenshot": "homepage-1440x1000-full.png"
@@ -337,31 +337,31 @@
         {
           "id": "featured-products",
           "top": 846,
-          "height": 1276
+          "height": 1495
         },
         {
           "id": "software",
-          "top": 2122,
+          "top": 2340,
           "height": 778
         },
         {
           "id": "business-environments",
-          "top": 2900,
-          "height": 1095
+          "top": 3119,
+          "height": 1130
         },
         {
           "id": "showroom-preview",
-          "top": 3995,
+          "top": 4249,
           "height": 864
         },
         {
           "id": "closing",
-          "top": 4859,
+          "top": 5113,
           "height": 708
         }
       ],
-      "failedMediaStates": 3,
-      "imageElements": 0,
+      "failedMediaStates": 2,
+      "imageElements": 1,
       "width": 1920,
       "height": 1080,
       "screenshot": "homepage-1920x1080-full.png"

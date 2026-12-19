@@ -142,7 +142,7 @@ check('a guest submits without creating an account', submission.json?.success ==
   submission.json?.error || '');
 const requestId = submission.json?.data?.publicId;
 const requestRef = submission.json?.data?.reference;
-check('the submission returns a reference', /^REQ-BUSINESS-\d{4}-\d{4}$/.test(requestRef || ''),
+check('the submission returns a reference', /^REQ-BIZ-\d{2}-\d{4,}$/.test(requestRef || ''),
   requestRef);
 check('the reference is shown with the status', submission.json?.data?.status === 'submitted',
   submission.json?.data?.status);

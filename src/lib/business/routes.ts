@@ -32,6 +32,7 @@ export const SOCIETY_PATH = '/';
 
 export type BusinessPageId =
   | 'home'
+  | 'discover'
   | 'businesses'
   | 'solutions'
   | 'products'
@@ -65,12 +66,13 @@ export interface BusinessPageDefinition {
  */
 export const BUSINESS_PAGES: BusinessPageDefinition[] = [
   { id: 'home', segment: '', label: 'Home', placeholder: false },
+  { id: 'discover', segment: 'discover', label: 'Discover', placeholder: false },
   { id: 'businesses', segment: 'businesses', label: 'Businesses', placeholder: false },
   { id: 'solutions', segment: 'solutions', label: 'Solutions', placeholder: false },
   { id: 'products', segment: 'products', label: 'Products', placeholder: false },
   { id: 'setup', segment: 'setup', label: 'Build Your Setup', placeholder: false },
   { id: 'services', segment: 'services', label: 'Services', placeholder: false },
-  { id: 'quotations', segment: 'quotations', label: 'My Quotations', placeholder: false },
+  { id: 'quotations', segment: 'quotations', label: 'My Price Enquiries', placeholder: false },
   { id: 'about', segment: 'about', label: 'About', placeholder: false },
   { id: 'contact', segment: 'contact', label: 'Contact', placeholder: false },
   // Listed last because it is a *feature of the catalogue*, not a seventh

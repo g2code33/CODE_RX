@@ -252,16 +252,20 @@ check('a nested taxMinor is refused', !passesGuard({ tax: { label: 'VAT', taxMin
 
 const { formatReference, parseReference, normalizeReferenceInput, allocateReference } = numbering;
 
-eq('a request reference is readable', formatReference('request', 'business', 2026, 1), 'REQ-BUSINESS-2026-0001');
-eq('a quotation reference is distinct', formatReference('quote', 'business', 2026, 1), 'QT-BUSINESS-2026-0001');
-eq('the unit segment is present', formatReference('request', 'pharmacy', 2026, 7), 'REQ-PHARMACY-2026-0007');
-eq('padding is a minimum, not a truncation', formatReference('request', 'business', 2026, 10000), 'REQ-BUSINESS-2026-10000');
+eq('a request reference is short and memorable', formatReference('request', 'business', 2026, 1), 'REQ-BIZ-26-0001');
+eq('a quotation reference is distinct', formatReference('quote', 'business', 2026, 1), 'QT-BIZ-26-0001');
+eq('the unit segment is compact', formatReference('request', 'pharmacy', 2026, 7), 'REQ-PHA-26-0007');
+eq('padding is a minimum, not a truncation', formatReference('request', 'business', 2026, 10000), 'REQ-BIZ-26-10000');
 throws('a sequence of zero is refused', () => formatReference('request', 'business', 2026, 0), /positive integer/);
 throws('a missing unit is refused', () => formatReference('request', '', 2026, 1), /unit segment/);
 
 const parsed = parseReference('QT-BUSINESS-2026-0042');
-eq('a reference parses back into its parts',
+eq('a legacy reference still parses back into its parts',
   [parsed?.kind, parsed?.unit, parsed?.year, parsed?.sequence], ['quote', 'BUSINESS', 2026, 42]);
+const compactParsed = parseReference('REQ-BIZ-26-0007');
+eq('a compact reference is easy to retype and still parses',
+  [compactParsed?.kind, compactParsed?.unit, compactParsed?.year, compactParsed?.sequence], ['request', 'BIZ', 2026, 7]);
+eq('a spaced compact reference normalises', normalizeReferenceInput(' req biz 26 0007 '), 'REQ-BIZ-26-0007');
 check('a reference of unknown kind does not parse', parseReference('XXX-BUSINESS-2026-0001') === null);
 // `parseReference` uppercases before matching, so a reference retyped in lowercase
 // still resolves. That is the lenient behaviour we want for a customer, and
@@ -309,10 +313,10 @@ const d1 = {
   },
 };
 
-check('the first allocation in a year is 0001',
-  (await allocateReference(d1, 'request', 'business', 2026)) === 'REQ-BUSINESS-2026-0001');
+check('the first allocation in a year is a compact REQ code',
+  (await allocateReference(d1, 'request', 'business', 2026)) === 'REQ-BIZ-26-0001');
 check('the second increments',
-  (await allocateReference(d1, 'request', 'business', 2026)) === 'REQ-BUSINESS-2026-0002');
+  (await allocateReference(d1, 'request', 'business', 2026)) === 'REQ-BIZ-26-0002');
 
 // The real test the roadmap demands: N parallel submits, N distinct references.
 // "A real parallel test, not a reasoning claim."
@@ -323,20 +327,20 @@ const parallel = await Promise.all(
 eq(`${CONCURRENT} concurrent allocations produce ${CONCURRENT} distinct references`,
   new Set(parallel).size, CONCURRENT);
 check('none of the concurrent references is a duplicate of an earlier one',
-  !parallel.includes('REQ-BUSINESS-2026-0001') && !parallel.includes('REQ-BUSINESS-2026-0002'));
+  !parallel.includes('REQ-BIZ-26-0001') && !parallel.includes('REQ-BIZ-26-0002'));
 check('the concurrent run is contiguous with no gaps',
   parallel.map((reference) => parseReference(reference).sequence).sort((a, b) => a - b)[0] === 3,
   'the first of the concurrent batch should be 3');
 
 // Kinds and years are independent sequences.
 check('a different kind has its own sequence',
-  (await allocateReference(d1, 'quote', 'business', 2026)) === 'QT-BUSINESS-2026-0001');
+  (await allocateReference(d1, 'quote', 'business', 2026)) === 'QT-BIZ-26-0001');
 check('a different year has its own sequence',
-  (await allocateReference(d1, 'request', 'business', 2027)) === 'REQ-BUSINESS-2027-0001');
+  (await allocateReference(d1, 'request', 'business', 2027)) === 'REQ-BIZ-27-0001');
 check('a different unit has its own sequence',
-  (await allocateReference(d1, 'request', 'pharmacy', 2026)) === 'REQ-PHARMACY-2026-0001');
+  (await allocateReference(d1, 'request', 'pharmacy', 2026)) === 'REQ-PHA-26-0001');
 check('the original sequence is unaffected by the others',
-  (await allocateReference(d1, 'request', 'business', 2026)) === `REQ-BUSINESS-2026-${String(CONCURRENT + 3).padStart(4, '0')}`);
+  (await allocateReference(d1, 'request', 'business', 2026)) === `REQ-BIZ-26-${String(CONCURRENT + 3).padStart(4, '0')}`);
 
 // ===========================================================================
 // 3. STATUS WORKFLOW — eight statuses, finite legal transitions

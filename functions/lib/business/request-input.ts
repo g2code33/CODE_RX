@@ -139,7 +139,7 @@ export type ValidationResult = { ok: true; value: ValidatedRequest } | Validatio
 const REQUIRED_MESSAGES: Record<string, string> = {
   businessName: 'Tell us the business name.',
   contactPerson: 'Tell us who we should speak to.',
-  whatsapp: 'A WhatsApp number is how we send your quotation.',
+  whatsapp: 'A WhatsApp number is how we send your price offer.',
   telephone: 'A call number is needed in case WhatsApp fails.',
   lines: 'Add at least one product or service before sending the request.',
 };

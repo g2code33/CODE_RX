@@ -19,10 +19,10 @@ const BASE = (process.env.CODE_RX_PREVIEW || 'http://127.0.0.1:8884').replace(/\
 const OUTPUT = path.resolve('docs/business-solutions/homepage-redesign-evidence');
 const INVENTORY = path.resolve('coderx-live-inventor');
 const snapshots = new Map([
-  ['/api/business/categories?for=public', 'categories.json'],
-  ['/api/business/products?for=public', 'products.json'],
-  ['/api/business/products/gallery?for=public', 'products-gallery.json'],
-  ['/api/business/products/models?for=public', 'products-models.json'],
+  ['/api/business/categories', 'categories.json'],
+  ['/api/business/products', 'products.json'],
+  ['/api/business/products/gallery', 'products-gallery.json'],
+  ['/api/business/products/models', 'products-models.json'],
 ]);
 const viewportSet = [
   [360, 800], [390, 844], [430, 932], [768, 1024], [1024, 768], [1440, 1000], [1920, 1080],
@@ -44,13 +44,19 @@ const setupPage = async (viewport, reducedMotion = false) => {
   if (reducedMotion) await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
   page.on('request', async (request) => {
     const url = new URL(request.url());
-    const route = `${url.pathname}${url.search}`;
-    if (snapshots.has(route)) {
+    const route = url.pathname;
+    if (snapshots.has(route) && url.searchParams.get('for') === 'public') {
       const filename = snapshots.get(route);
+      const snapshot = JSON.parse(fs.readFileSync(path.join(INVENTORY, filename), 'utf8'));
+      if (route === '/api/business/products') {
+        const limit = Math.min(Number(url.searchParams.get('limit') || 200), 200);
+        const offset = Number(url.searchParams.get('offset') || 0);
+        snapshot.data = snapshot.data.slice(offset, offset + limit);
+      }
       return request.respond({
         status: 200,
         contentType: 'application/json',
-        body: fs.readFileSync(path.join(INVENTORY, filename), 'utf8'),
+        body: JSON.stringify(snapshot),
       });
     }
     if (/^\/api\/business\/products\/photos\//.test(url.pathname)) {

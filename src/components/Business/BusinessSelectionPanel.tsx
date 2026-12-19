@@ -2,8 +2,8 @@
  * CodeRx Business Solutions — the Quick Selection panel.
  *
  * A side panel rather than a page, because selecting is something you do *while*
- * browsing: a customer who has to leave the catalogue to look at their list loses
- * the thread. The panel is reachable from every catalogue and product page, and
+ * browsing: a customer who has to leave the products to look at their list loses
+ * the thread. The panel is reachable from every products and product page, and
  * from the Studio.
  *
  * Language, taken literally from the brief:
@@ -13,7 +13,7 @@
  *     is ask for a quotation
  *
  * Prices:
- *   · a confirmed public price is shown from the catalogue data the server sent
+ *   · a confirmed public price is shown from the products data the server sent
  *   · an item without one is listed as "Price on request" and is **excluded** from
  *     the confirmed subtotal, which is labelled as a subtotal of confirmed prices
  *     only — never as a total, because it is not one.
@@ -186,13 +186,13 @@ export const BusinessSelectionPanel = ({ signedIn }: { signedIn: boolean }) => {
                   <Info className="h-5 w-5 text-[var(--biz-accent)]" aria-hidden="true" />
                   <p className="biz-h3 mt-3">Nothing selected yet</p>
                   <p className="biz-body mt-2">
-                    Add products and services from the catalogue, or build a whole setup in the
+                    Add products and services from Products, or build a whole setup in the
                     Setup Studio. Nothing is ordered by selecting it — you receive a written
-                    quotation first.
+                    price offer first.
                   </p>
                   <div className="mt-5 flex flex-col gap-2">
                     <BizLinkButton to={businessPath('products')} variant="primary" onClick={selection.closePanel}>
-                      Browse the catalogue
+                      Browse products
                       <ArrowRight className="h-4 w-4" aria-hidden="true" />
                     </BizLinkButton>
                     <BizLinkButton to={businessPath('setup')} variant="secondary">
@@ -289,14 +289,14 @@ export const BusinessSelectionPanel = ({ signedIn }: { signedIn: boolean }) => {
                     {pricing.confirmedCount === 0 ? (
                       <p className="biz-sel-excluded">
                         No item in this selection has a confirmed public price yet, so the subtotal
-                        is GHS 0.00. Every price will be confirmed in writing in your quotation.
-                        This is not a total, and it is not a quotation.
+                        is GHS 0.00. Every price will be confirmed in writing before your price offer is sent.
+                        This is an estimate of confirmed prices only. This is not a total or a final price offer.
                       </p>
                     ) : pricing.unpricedCount > 0 ? (
                       <p className="biz-sel-excluded">
                         {plural(pricing.unpricedCount, 'item is', 'items are')} excluded from this
                         subtotal because {pricing.unpricedCount === 1 ? 'its price needs' : 'their prices need'} a
-                        quotation. This is not a total, and it is not a quotation.
+                        price offer. This is an estimate of confirmed prices only. This is not a total or a final price offer.
                       </p>
                     ) : null}
                   </div>
@@ -312,7 +312,7 @@ export const BusinessSelectionPanel = ({ signedIn }: { signedIn: boolean }) => {
                   variant="primary"
                   onClick={selection.closePanel}
                 >
-                  Start a quotation request
+                  Start Price Enquiry
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </BizLinkButton>
                 <p className="biz-sel-disclaimer">
@@ -440,10 +440,10 @@ export const MergeConflictPanel = () => {
 };
 
 /**
- * "Add to selection", for a catalogue card or a product page.
+ * "Add to selection", for a products card or a product page.
  *
  * Deliberately does **not** open the panel: a customer browsing a grid who adds
- * three items should not have a sheet thrown over the catalogue after each one.
+ * three items should not have a sheet thrown over the products after each one.
  * The button confirms in place, and the floating trigger updates its count.
  *
  * Adding the same product again raises the quantity rather than making a second

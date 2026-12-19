@@ -56,8 +56,8 @@ export type RequestStatus = typeof REQUEST_STATUSES[number];
 export const STATUS_LABEL: Record<RequestStatus, string> = {
   submitted: 'Submitted',
   under_review: 'Under review',
-  preparing_quotation: 'Preparing quotation',
-  quotation_sent: 'Quotation sent',
+  preparing_quotation: 'Preparing price offer',
+  quotation_sent: 'Price offer sent',
   awaiting_customer_response: 'Awaiting your response',
   accepted: 'Accepted',
   declined: 'Declined',
@@ -74,11 +74,11 @@ export const STATUS_LABEL: Record<RequestStatus, string> = {
 export const STATUS_DESCRIPTION: Record<RequestStatus, string> = {
   submitted: 'We have your request. Nobody has read it yet.',
   under_review: 'We are reading the request and checking what it needs.',
-  preparing_quotation: 'A person is pricing your request and writing the quotation.',
-  quotation_sent: 'Your quotation has been sent. Check your WhatsApp or email.',
-  awaiting_customer_response: 'Your quotation is with you, and we are waiting to hear back.',
-  accepted: 'You accepted the quotation. We will be in touch about what happens next.',
-  declined: 'You declined the quotation. Nothing further will be supplied on it.',
+  preparing_quotation: 'A person is pricing your request and writing your price offer.',
+  quotation_sent: 'Your price offer has been sent. Check your WhatsApp or email.',
+  awaiting_customer_response: 'Your price offer is with you, and we are waiting to hear back.',
+  accepted: 'You accepted the price offer. We will be in touch about what happens next.',
+  declined: 'You declined the price offer. Nothing further will be supplied on it.',
   completed: 'The work on this request is complete.',
 };
 

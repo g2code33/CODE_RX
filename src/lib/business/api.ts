@@ -85,6 +85,14 @@ export interface PublicCategory {
   sortOrder: number;
 }
 
+export interface PublicCatalogue {
+  products: PublicProduct[];
+  categories: PublicCategory[];
+  categoriesAvailable: boolean;
+  /** Distinguishes a product with no published media from a failed media index. */
+  media: { galleryAvailable: boolean; modelsAvailable: boolean };
+}
+
 export interface CatalogueStatus {
   available: boolean;
   categories: number;
@@ -208,7 +216,7 @@ export interface TrackedRequest {
 }
 
 export type Result<T> =
-  | { ok: true; data: T }
+  | { ok: true; data: T; meta?: Record<string, unknown> }
   | { ok: false; error: string; status?: number };
 
 const request = async <T>(path: string, init?: RequestInit): Promise<Result<T>> => {
@@ -230,7 +238,7 @@ const request = async <T>(path: string, init?: RequestInit): Promise<Result<T>> 
         : `That request could not be completed (${response.status}).`;
       return { ok: false, error: message, status: response.status };
     }
-    return { ok: true, data: json.data as T };
+    return { ok: true, data: json.data as T, meta: json.meta && typeof json.meta === 'object' ? json.meta as Record<string, unknown> : undefined };
   } catch {
     // A network failure is not an empty catalogue. Saying so is the difference
     // between "we have no products" (a lie) and "we could not load them".
@@ -240,17 +248,17 @@ const request = async <T>(path: string, init?: RequestInit): Promise<Result<T>> 
 
 /** Short-lived session cache: fresh publishes appear on the next visit without redeploy. */
 const PUBLIC_CONTENT_TTL_MS = 15_000;
-const cache = new Map<string, { data: unknown; expiresAt: number }>();
+const cache = new Map<string, { data: unknown; expiresAt: number; meta?: Record<string, unknown> }>();
 const pending = new Map<string, Promise<Result<unknown>>>();
 
 const cached = async <T>(key: string, load: () => Promise<Result<T>>): Promise<Result<T>> => {
   const hit = cache.get(key);
-  if (hit && hit.expiresAt > Date.now()) return { ok: true, data: hit.data as T };
+  if (hit && hit.expiresAt > Date.now()) return { ok: true, data: hit.data as T, meta: hit.meta };
   const active = pending.get(key);
   if (active) return active as Promise<Result<T>>;
 
   const requestPromise = load().then((result) => {
-    if (result.ok) cache.set(key, { data: result.data, expiresAt: Date.now() + PUBLIC_CONTENT_TTL_MS });
+    if (result.ok) cache.set(key, { data: result.data, expiresAt: Date.now() + PUBLIC_CONTENT_TTL_MS, meta: result.meta });
     return result;
   }).finally(() => pending.delete(key));
   pending.set(key, requestPromise as Promise<Result<unknown>>);
@@ -300,9 +308,27 @@ export const businessApi = {
   models: () => cached<PublicModelAvailability[]>('models', () => request('/api/business/products/models')),
 
   /** One shared read set for public product surfaces; parallel and deduplicated. */
-  publicCatalogue: async () => {
+  publicCatalogue: async (): Promise<Result<PublicCatalogue>> => {
+    const loadAllProducts = async (): Promise<Result<PublicProduct[]>> => {
+      const pageSize = 200;
+      const all: PublicProduct[] = [];
+      // The API is paged to keep each response bounded. Keep reading until the
+      // final short page so future PHANTOM uploads do not disappear at a fixed
+      // client-side count. The high guard is a failure, never a silently partial
+      // catalogue, if an unexpectedly enormous catalogue is published.
+      for (let offset = 0; offset < 20_000; offset += pageSize) {
+        const page = await request<PublicProduct[]>(
+          `/api/business/products?for=public&limit=${pageSize}&offset=${offset}`,
+        );
+        if (!page.ok) return page;
+        all.push(...page.data);
+        if (page.data.length < pageSize) return { ok: true, data: all };
+      }
+      return { ok: false, error: 'The published catalogue is too large to load safely. Please try again later.' };
+    };
+
     const [products, categories, gallery, models] = await Promise.all([
-      cached<PublicProduct[]>('public:products', () => request('/api/business/products?for=public')),
+      cached<PublicProduct[]>('public:products', loadAllProducts),
       cached<PublicCategory[]>('public:categories', () => request('/api/business/categories?for=public')),
       cached<PublicGalleryEntry[]>('public:gallery', () => request('/api/business/products/gallery?for=public')),
       cached<PublicModelAvailability[]>('public:models', () => request('/api/business/products/models?for=public')),
@@ -319,6 +345,11 @@ export const businessApi = {
         // Category metadata is optional for a useful product listing. Falling
         // back to an empty list avoids inventing category content on failure.
         categories: categories.ok ? categories.data : [],
+        categoriesAvailable: categories.ok,
+        media: {
+          galleryAvailable: gallery.ok,
+          modelsAvailable: models.ok && models.meta?.available !== false,
+        },
       },
     };
   },

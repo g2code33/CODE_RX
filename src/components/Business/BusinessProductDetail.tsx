@@ -42,6 +42,8 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import type { MediaAsset } from '../../data/editorSchema';
+import { BusinessAdSlot } from './BusinessAdSlot';
 import {
   businessApi,
   COMPATIBILITY_COPY,
@@ -78,7 +80,7 @@ const STATE_ICONS: Record<CompatibilityState, LucideIcon> = {
 };
 
 /** Published PHANTOM photos with keyboard-accessible gallery navigation. */
-const Gallery = ({ product }: { product: ProductDetail }) => {
+const Gallery = ({ product, mediaUnavailable = false }: { product: ProductDetail; mediaUnavailable?: boolean }) => {
   const photos = product.photos || [];
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [zoom, setZoom] = useState(false);
@@ -103,7 +105,7 @@ const Gallery = ({ product }: { product: ProductDetail }) => {
       <div
         className={`biz-detail-plate ${selected && !imageFailed ? 'is-photo' : ''} ${zoom ? 'is-zoomed' : ''}`}
         role={!selected || imageFailed ? 'img' : undefined}
-        aria-label={!selected || imageFailed ? `No published photograph is currently available for ${product.name}` : undefined}
+        aria-label={!selected || imageFailed ? (mediaUnavailable ? `Published photograph listing is unavailable for ${product.name}` : `No published photograph is currently available for ${product.name}`) : undefined}
       >
         {selected && !imageFailed ? (
           <img
@@ -119,7 +121,7 @@ const Gallery = ({ product }: { product: ProductDetail }) => {
             <span className="biz-product-plate-grid" aria-hidden="true" />
             <Boxes className="biz-detail-plate-glyph" aria-hidden="true" />
             <span className="biz-product-plate-note"><ImageOff className="h-3 w-3" aria-hidden="true" />
-              {imageFailed ? 'Photograph unavailable' : 'No published photographs'}
+              {imageFailed ? 'Photograph unavailable' : mediaUnavailable ? 'Published photo listing unavailable' : 'No published photographs'}
             </span>
           </>
         )}
@@ -147,7 +149,7 @@ const Gallery = ({ product }: { product: ProductDetail }) => {
         </div>
       )}
       <p className="biz-small mt-2" aria-live="polite">
-        {photos.length ? `${photos.length} published photograph${photos.length === 1 ? '' : 's'}` : 'No photographs have been published for this product yet.'}
+        {photos.length ? `${photos.length} published photograph${photos.length === 1 ? '' : 's'}` : mediaUnavailable ? 'Published photographs could not be checked right now.' : 'No photographs have been published for this product yet.'}
       </p>
     </div>
   );
@@ -219,10 +221,12 @@ const ProductModelPreview = ({ url }: { url: string }) => {
   );
 };
 
-export const BusinessProductDetail = ({ publicId }: { publicId: string }) => {
+export const BusinessProductDetail = ({ publicId, media, copy }: { publicId: string; media?: Record<string, MediaAsset>; copy?: Record<string, string> }) => {
   const [product, setProduct] = useState<ProductDetail | null>(null);
   const [allProducts, setAllProducts] = useState<PublicProduct[]>([]);
   const [categoryLabel, setCategoryLabel] = useState<string | null>(null);
+  const [galleryUnavailable, setGalleryUnavailable] = useState(false);
+  const [modelsUnavailable, setModelsUnavailable] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
@@ -236,20 +240,36 @@ export const BusinessProductDetail = ({ publicId }: { publicId: string }) => {
     setNotFound(false);
     setProduct(null);
     setCategoryLabel(null);
+    setGalleryUnavailable(false);
+    setModelsUnavailable(false);
     setCompat([]);
     setCompatLoading(true);
     (async () => {
-      const [result, catalogueResult] = await Promise.all([
+      const [result, productsResult] = await Promise.all([
         businessApi.product(publicId),
         businessApi.publicCatalogue(),
       ]);
       if (cancelled) return;
-      const catalogue = catalogueResult.ok ? catalogueResult.data : { products: [], categories: [] };
-      setAllProducts(catalogue.products);
+      const products = productsResult.ok ? productsResult.data : null;
+      setAllProducts(products?.products || []);
       if (result.ok) {
-        const liveProduct = catalogue.products.find((entry) => entry.publicId === publicId);
-        setCategoryLabel(catalogue.categories.find((entry) => entry.id === result.data.categoryId)?.name || null);
-        setProduct({ ...result.data, photos: liveProduct?.photos || [], modelUrl: liveProduct?.modelUrl || null });
+        const liveProduct = products?.products.find((entry) => entry.publicId === publicId);
+        let photos = liveProduct?.photos || [];
+        let modelUrl = liveProduct?.modelUrl || null;
+        let photoIndexAvailable = products?.media.galleryAvailable ?? false;
+        let modelIndexAvailable = products?.media.modelsAvailable ?? false;
+        if (!products) {
+          const [galleryResult, modelsResult] = await Promise.all([businessApi.gallery(), businessApi.models()]);
+          if (cancelled) return;
+          photos = galleryResult.ok ? galleryResult.data.find((entry) => entry.publicId === publicId)?.photos || [] : [];
+          modelUrl = modelsResult.ok ? modelsResult.data.find((entry) => entry.publicId === publicId)?.url || null : null;
+          photoIndexAvailable = galleryResult.ok;
+          modelIndexAvailable = modelsResult.ok && modelsResult.meta?.available !== false;
+        }
+        setGalleryUnavailable(!photoIndexAvailable);
+        setModelsUnavailable(!modelIndexAvailable);
+        setCategoryLabel(products?.categories.find((entry) => entry.id === result.data.categoryId)?.name || null);
+        setProduct({ ...result.data, photos, modelUrl });
         setLoading(false);
         return;
       }
@@ -346,7 +366,7 @@ export const BusinessProductDetail = ({ publicId }: { publicId: string }) => {
             <div className="mt-6 flex flex-wrap justify-center gap-2">
               <BizLinkButton to={businessPath('products')} variant="primary">
                 <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-                Back to the catalogue
+                Back to products
               </BizLinkButton>
               <BizLinkButton to={businessPath('contact')} variant="secondary" inline>
                 Ask us about it
@@ -387,14 +407,14 @@ export const BusinessProductDetail = ({ publicId }: { publicId: string }) => {
         <BizContainer>
           <nav aria-label="Breadcrumb" className="biz-small mb-5">
             <a href={businessPath('products')} className="text-[var(--biz-accent)] underline underline-offset-4">
-              Catalogue
+              Products
             </a>
             <span aria-hidden="true" className="mx-2">/</span>
             <span>{product.name}</span>
           </nav>
 
           <div className="grid gap-8 lg:grid-cols-[0.95fr_1.05fr] lg:gap-12">
-            <Gallery product={product} />
+            <Gallery product={product} mediaUnavailable={galleryUnavailable} />
 
             <div>
               {categoryLabel && <p className="biz-eyebrow">{categoryLabel}</p>}
@@ -409,13 +429,14 @@ export const BusinessProductDetail = ({ publicId }: { publicId: string }) => {
                   <span className="biz-detail-price biz-detail-price--request">Price on request</span>
                 )}
                 <BizChip>{hasSpecs ? 'Specifications confirmed' : 'Specifications pending'}</BizChip>
-                <BizChip>{product.modelUrl ? '3D model available' : 'No 3D preview'}</BizChip>
+                <BizChip>{product.modelUrl ? '3D model available' : modelsUnavailable ? '3D model listing unavailable' : 'No 3D preview'}</BizChip>
               </div>
+              {modelsUnavailable && <p className="biz-small mt-2" role="status">The published model listing could not be checked. You can still view product details and request a price offer.</p>}
 
               {/* The two actions the brief names, both live as of this phase. */}
               <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center">
                 <BizLinkButton to={`${businessPath('quotations')}#request`} variant="primary">
-                  Request a quotation
+                  Ask Price
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </BizLinkButton>
                 <AddToSelectionButton
@@ -426,7 +447,7 @@ export const BusinessProductDetail = ({ publicId }: { publicId: string }) => {
               </div>
               <p className="biz-small mt-2">
                 Selecting an item adds it to your selection so you can build a setup and ask
-                for one written quotation. Nothing is ordered, and there is no payment step.
+                for one written price offer. Nothing is ordered, and there is no payment step.
               </p>
 
               {product.warranty && (
@@ -444,11 +465,23 @@ export const BusinessProductDetail = ({ publicId }: { publicId: string }) => {
                   <p className="biz-body">{product.description}</p>
                 </div>
               )}
-              {product.modelUrl && <ProductModelPreview url={product.modelUrl} />}
+              {product.modelUrl && (
+                <div className="mt-6">
+                  <ProductModelPreview url={product.modelUrl} />
+                  <BizLinkButton
+                    to={`${businessPath('showroom')}?product=${encodeURIComponent(product.publicId)}`}
+                    variant="quiet"
+                    className="mt-3"
+                  >
+                    View this product in the showroom <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </BizLinkButton>
+                </div>
+              )}
             </div>
           </div>
         </BizContainer>
       </BizSection>
+      <BusinessAdSlot placement="products" media={media} copy={copy} />
 
       {/* --- description, uses, specs, features ------------------------- */}
       <BizSection tone="light" label="Details">
@@ -531,7 +564,7 @@ export const BusinessProductDetail = ({ publicId }: { publicId: string }) => {
                   </p>
                   <p className="biz-small mt-2">
                     Ask us for the specification of what would be supplied, and it will be put in
-                    writing with your quotation.
+                    writing with your price offer.
                   </p>
                 </div>
               )}
@@ -550,7 +583,7 @@ export const BusinessProductDetail = ({ publicId }: { publicId: string }) => {
               ) : compat.length === 0 ? (
                 <p className="biz-small mt-3">
                   No pairings have been stated for this product. Ask us and we will confirm what
-                  works with it before anything is quoted.
+                  works with it before preparing your price offer.
                 </p>
               ) : (
                 <ul className="mt-3 list-none space-y-2 p-0">
@@ -566,7 +599,7 @@ export const BusinessProductDetail = ({ publicId }: { publicId: string }) => {
                             </p>
                             <p className="biz-small mt-0.5">{entry.explanation}</p>
                             {entry.basisLabel && <p className="biz-small mt-0.5 italic">{entry.basisLabel}.</p>}
-                            {entry.caveat && <p className="biz-small mt-0.5">{entry.caveat}</p>}
+                            {entry.caveat && <p className="biz-small mt-0.5">{entry.caveat.replace(/\bquotation(s)?\b/gi, (_match, plural: string | undefined) => plural ? 'price offers' : 'price offer')}</p>}
                           </div>
                         </div>
                       </li>
@@ -648,6 +681,7 @@ export const BusinessProductDetail = ({ publicId }: { publicId: string }) => {
           </BizContainer>
         </BizSection>
       )}
+      <BusinessAdSlot placement="products" position="lower" media={media} copy={copy} />
     </>
   );
 };

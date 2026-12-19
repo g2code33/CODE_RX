@@ -272,6 +272,9 @@ export const EditableImage = ({
   src,
   alt,
   className,
+  loading = 'lazy',
+  decoding = 'async',
+  fetchPriority = 'auto',
 }: {
   elementKey: string;
   mediaKey: string;
@@ -279,6 +282,9 @@ export const EditableImage = ({
   src: string;
   alt: string;
   className?: string;
+  loading?: 'eager' | 'lazy';
+  decoding?: 'async' | 'sync' | 'auto';
+  fetchPriority?: 'high' | 'low' | 'auto';
 }) => {
   const context = useVisualEditor();
   const isLogo = isLogoMediaKey(mediaKey);
@@ -303,7 +309,7 @@ export const EditableImage = ({
   // Empty assets are intentional: project/card placeholders remain visible,
   // while the transparent selectable slot opens the upload inspector.
   if (!src) return <span {...props} aria-label={`${label} — upload an image`} />;
-  return <img {...props} src={failed ? OFFICIAL_BRAND_MARK : src} alt={alt} loading="lazy" decoding="async" onError={onError} />;
+  return <img {...props} src={failed ? OFFICIAL_BRAND_MARK : src} alt={alt} loading={loading} decoding={decoding} fetchPriority={fetchPriority} onError={onError} />;
 };
 
 export const selectedDesign = (design: SiteDesign, elementKey: string, breakpoint: 'desktop' | 'tablet' | 'mobile') =>

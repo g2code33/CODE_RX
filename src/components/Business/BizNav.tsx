@@ -15,8 +15,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowLeft, ArrowUpRight, Boxes, Building2, Home, Layers, Menu, MessageSquare, MessageSquareQuote,
-  PanelsTopLeft, Sparkles, Store, Wrench, X } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, Boxes, Compass, Home, Menu, MessageSquareQuote, PanelsTopLeft, X } from 'lucide-react';
 import { useOutsideDismiss } from '../../lib/useOutsideDismiss';
 import { BIZ_DURATION, BIZ_EASE, useBusinessMotion } from '../../lib/business/motion';
 import {
@@ -27,54 +26,18 @@ import {
 } from '../../lib/business/routes';
 import { BUSINESS_NAME, BUSINESS_PARENT } from '../../data/business';
 
-/** The pages that appear in the header. */
-/**
- * The division's own navigation — one list, so the rail, the mobile sheet and the
- * footer cannot disagree.
- *
- * The showroom is in this list for a reason worth stating plainly: it was not, and
- * so the whole 3D room was reachable only from one quiet button on the quotation
- * page. Everything about it was built and tested and none of that mattered, because
- * a customer landing on /business had no way in. A feature with no door is not a
- * feature. A suite asserts this list now, so it cannot happen again.
- */
-const NAV_PAGES = BUSINESS_PAGES.filter((page) =>
-  (['home', 'businesses', 'solutions', 'products', 'showroom', 'setup', 'services', 'quotations', 'contact'] as BusinessPageId[])
-    .includes(page.id));
-
-/**
- * The pages that appear in the footer's own column. Kept as its own list — the
- * footer is part of the division's scaffold even though nothing reads it from
- * here today — but the small-screen sheet no longer prints it underneath the
- * header list. Doing both is what made the sheet show Build Your Setup and
- * Contact twice.
- */
-export const FOOTER_PAGES = BUSINESS_PAGES.filter((page) =>
-  (['about', 'contact', 'setup'] as BusinessPageId[]).includes(page.id));
-
-/**
- * The sheet is one list of places, grouped. The old sheet printed the header
- * pages and then the footer pages underneath, which listed Build Your Setup and
- * Contact twice — the same destination offered under two different headings,
- * which reads as a bug even when both links work. Each page appears once now.
- */
-const EXPLORE_PAGES = NAV_PAGES.filter((page) =>
-  (['home', 'businesses', 'solutions', 'products', 'showroom'] as BusinessPageId[]).includes(page.id));
-const MORE_PAGES = NAV_PAGES.filter((page) =>
-  (['setup', 'services', 'quotations', 'contact'] as BusinessPageId[]).includes(page.id));
-const sheetPages = [...EXPLORE_PAGES, ...MORE_PAGES];
+/** The approved primary navigation order. The mobile sheet mirrors these five links. */
+const NAV_IDS: BusinessPageId[] = ['home', 'discover', 'products', 'quotations', 'showroom'];
+const NAV_PAGES = NAV_IDS.map((id) => BUSINESS_PAGES.find((page) => page.id === id)!).filter(Boolean);
+const sheetPages = NAV_PAGES;
 
 /** One icon per destination, so the sheet is scannable at a glance. */
 const SHEET_ICONS: Partial<Record<BusinessPageId, typeof Home>> = {
   home: Home,
-  businesses: Building2,
-  solutions: Layers,
+  discover: Compass,
   products: Boxes,
-  showroom: PanelsTopLeft,
-  setup: Wrench,
-  services: Sparkles,
   quotations: MessageSquareQuote,
-  contact: MessageSquare,
+  showroom: PanelsTopLeft,
 };
 
 export const BizNav = ({
@@ -164,7 +127,7 @@ export const BizNav = ({
             />
             {/* The wordmark keeps its full name on a phone, where there is room,
                 and shortens to "Business Solutions" on one line once the link
-                rail appears — nine destinations plus a full brand leaves the
+                rail appears — five destinations plus a full brand leaves the
                 brand about 100px, which is how "Code Rx Soc…" over "BUSI…"
                 ended up clipped on every wide screen. The full name is still in
                 the link's accessible label, so nothing is lost to a screen
@@ -263,8 +226,8 @@ export const BizNav = ({
             <div className="biz-container">
               <nav className="pb-2 pt-1" aria-label="Business Solutions mobile">
                 <p className="biz-mobile-group">Explore</p>
-                {EXPLORE_PAGES.map((page) => {
-                  const Icon = SHEET_ICONS[page.id] || Store;
+                {NAV_PAGES.map((page) => {
+                  const Icon = SHEET_ICONS[page.id] || Boxes;
                   return (
                     <a
                       key={page.id}
@@ -279,28 +242,12 @@ export const BizNav = ({
                     </a>
                   );
                 })}
-                <p className="biz-mobile-group">More</p>
-                {MORE_PAGES.map((page) => {
-                  const Icon = SHEET_ICONS[page.id] || Sparkles;
-                  return (
-                    <a
-                      key={page.id}
-                      href={businessPath(page.id)}
-                      onClick={close}
-                      className="biz-mobile-link"
-                      aria-current={current === page.id ? 'page' : undefined}
-                    >
-                      <Icon aria-hidden="true" />
-                      <span>{page.label}</span>
-                    </a>
-                  );
-                })}
-                <a href={societyPath()} onClick={close} className="biz-mobile-link">
-                  <ArrowLeft aria-hidden="true" />
-                  <span>Back to Code Rx Society</span>
-                  <ArrowUpRight className="!ml-auto !h-3.5 !w-3.5" aria-hidden="true" />
-                </a>
               </nav>
+              <a href={societyPath()} onClick={close} className="biz-mobile-link mb-3">
+                <ArrowLeft aria-hidden="true" />
+                <span>Back to Code Rx Society</span>
+                <ArrowUpRight className="!ml-auto !h-3.5 !w-3.5" aria-hidden="true" />
+              </a>
               {onOpenPortal && (
                 <div className="pb-4">
                   <button

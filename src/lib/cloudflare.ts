@@ -190,6 +190,7 @@ export const db = {
       return result.data ?? null;
     },
     update: (data: any) => apiCall('/api/site-content', { method: 'PUT', body: JSON.stringify(data) }),
+    recycleEmbeddedBusinessImage: (key: string) => apiCall('/api/site-content/media', { method: 'DELETE', body: JSON.stringify({ key }) }),
   },
 
   members: {

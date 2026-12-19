@@ -1,46 +1,36 @@
 /**
- * CodeRx Business Solutions — the catalogue.
+ * CodeRx Business Solutions — the products.
  *
- * One screen with two jobs:
+ * One concise product browser: search, filters and sorting over live published
+ * records, with grid/list modes and cards that keep only the requested essentials.
  *
- *   1. **Category landing** (`/business/products`) — each of the six categories
- *      with what it covers, who needs it, and what to consider. This is the
- *      "expanded category experience" the brief asks for: discovery and
- *      education, not a wall of cards.
- *   2. **Browsing** — search, category filter, type filter and sort, over the
- *      real records.
- *
- * The filter rule from the brief, taken literally: **do not expose a filter that
- * does not correspond to real data.** Price and "has specifications" are the two
- * tempting ones, and both would be permanently empty today (no confirmed prices,
- * no verified specs). So they are not rendered — and the page says why in one
- * line rather than leaving the reader to wonder where they went.
+ * Filters are derived from the published PHANTOM records: price/specification
+ * filters appear only when at least one published product has that verified data.
+ * As PHANTOM publications change, the available filters change with them.
  *
  * Everything here degrades honestly:
- *   · API unreachable  → "we could not load the catalogue", never "0 products"
+ *   · API unreachable  → "we could not load the products", never "0 products"
  *   · genuinely empty  → a stated empty state naming the category
  *   · no price         → "Request price", never a number
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Boxes,
-  Check,
-  ChevronRight,
+  ChevronDown,
+  Grid2X2,
   Info,
+  List,
   Loader2,
-  Monitor,
-  Network,
-  Printer,
   RotateCcw,
   Search,
-  ShoppingBag,
   SlidersHorizontal,
-  Wrench,
   X,
 } from 'lucide-react';
-import type { LucideIcon } from 'lucide-react';
-import { businessApi, type PublicCategory, type PublicProduct } from '../../lib/business/api';
+import type { PublicProduct } from '../../lib/business/api';
+import type { MediaAsset } from '../../data/editorSchema';
+import { BusinessAdSlot } from './BusinessAdSlot';
+import { usePublicCatalogue } from './usePublicCatalogue';
 import { businessPath } from '../../lib/business/routes';
 import { AddToSelectionButton } from './BusinessSelectionPanel';
 import { PublicProductPhoto } from './PublicProductPhoto';
@@ -52,16 +42,6 @@ import {
   BizSection,
   BizSectionHeading,
 } from './BizPrimitives';
-
-const CATEGORY_ICONS: Record<string, LucideIcon> = {
-  software: Boxes,
-  pos: ShoppingBag,
-  computers: Monitor,
-  printers: Printer,
-  networking: Network,
-  packages: Boxes,
-  services: Wrench,
-};
 
 /** The product's id prefix → a human "type", for the type filter. */
 const TYPE_LABELS: Record<string, string> = {
@@ -76,7 +56,7 @@ const TYPE_LABELS: Record<string, string> = {
 };
 
 /**
- * A product's type is derived from its category and name, because the catalogue
+ * A product's type is derived from its category and name, because the products
  * row does not carry a `kind` column in the public shape. Until the admin
  * interface exists to set one, inference from the category is the only honest
  * source — and it is used for *labelling a filter*, never for a compatibility
@@ -106,42 +86,55 @@ const Skeleton = ({ lines = 3 }: { lines?: number }) => (
   </div>
 );
 
-export const BusinessCatalogue = () => {
-  const [categories, setCategories] = useState<PublicCategory[]>([]);
-  const [products, setProducts] = useState<PublicProduct[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+export const BusinessCatalogue = ({ media, copy }: { media?: Record<string, MediaAsset>; copy?: Record<string, string> }) => {
+  const { categories: allCategories, products, loading, error, catalogue } = usePublicCatalogue();
+  const galleryUnavailable = Boolean(catalogue && !catalogue.media.galleryAvailable);
+  const productCategoryIds = new Set(products.map((product) => product.categoryId));
+  const categories = allCategories.filter((category) => productCategoryIds.has(category.id));
 
   const [query, setQuery] = useState('');
   const [categoryId, setCategoryId] = useState<string>('all');
   const [type, setType] = useState<string>('all');
   const [sort, setSort] = useState<SortId>('recommended');
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [categoryOpen, setCategoryOpen] = useState(false);
+  const [typeOpen, setTypeOpen] = useState(false);
+  const categoryFilterRef = useRef<HTMLDivElement>(null);
+  const typeFilterRef = useRef<HTMLDivElement>(null);
+  const [priceOnly, setPriceOnly] = useState(false);
+  const [specsOnly, setSpecsOnly] = useState(false);
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
 
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const result = await businessApi.publicCatalogue();
-      if (cancelled) return;
-      if (!result.ok) {
-        setError(result.error);
-        setLoading(false);
-        return;
-      }
-      const visibleProducts = result.data.products;
-      const productCategories = new Set(visibleProducts.map((product) => product.categoryId));
-      setCategories(result.data.categories.filter((category) => productCategories.has(category.id)));
-      setProducts(visibleProducts);
-      setLoading(false);
-    })();
-    return () => { cancelled = true; };
+    const closeMenus = () => {
+      setCategoryOpen(false);
+      setTypeOpen(false);
+    };
+    const closeOutside = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!categoryFilterRef.current?.contains(target)) setCategoryOpen(false);
+      if (!typeFilterRef.current?.contains(target)) setTypeOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeMenus();
+    };
+    document.addEventListener('pointerdown', closeOutside);
+    document.addEventListener('keydown', closeOnEscape);
+    window.addEventListener('scroll', closeMenus, true);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside);
+      document.removeEventListener('keydown', closeOnEscape);
+      window.removeEventListener('scroll', closeMenus, true);
+    };
   }, []);
 
-  /** Which types actually exist in the data. Only these become filter chips. */
+  /** Filters are available only when there are published records to match them. */
   const availableTypes = useMemo(() => {
     const present = new Set(products.map(typeOf));
     return Array.from(present).filter(Boolean);
   }, [products]);
+  const hasPublicPrices = products.some((product) => Boolean(product.price));
+  const hasPublishedSpecs = products.some((product) => Object.keys(product.specs || {}).length > 0);
 
   const categoryName = (id: string): string =>
     categories.find((category) => category.id === id)?.name
@@ -152,6 +145,8 @@ export const BusinessCatalogue = () => {
     let list = products.filter((product) => {
       if (categoryId !== 'all' && product.categoryId !== categoryId) return false;
       if (type !== 'all' && typeOf(product) !== type) return false;
+      if (priceOnly && !product.price) return false;
+      if (specsOnly && !Object.keys(product.specs || {}).length) return false;
       if (!needle) return true;
       // Search covers what a person would type: the name, the summary, the
       // category, and the tagline. Not the specs — there are none to search.
@@ -162,19 +157,22 @@ export const BusinessCatalogue = () => {
     if (sort === 'name-asc') list = [...list].sort((a, b) => a.name.localeCompare(b.name));
     if (sort === 'name-desc') list = [...list].sort((a, b) => b.name.localeCompare(a.name));
     return list;
-  }, [products, query, categoryId, type, sort, categories]);
+  }, [products, query, categoryId, type, sort, categories, priceOnly, specsOnly]);
 
-  const activeFilters = (categoryId !== 'all' ? 1 : 0) + (type !== 'all' ? 1 : 0) + (query.trim() ? 1 : 0);
-  const clearAll = () => { setQuery(''); setCategoryId('all'); setType('all'); setSort('recommended'); };
+  const activeFilters = (categoryId !== 'all' ? 1 : 0) + (type !== 'all' ? 1 : 0)
+    + (priceOnly ? 1 : 0) + (specsOnly ? 1 : 0) + (query.trim() ? 1 : 0);
+  const clearAll = () => {
+    setQuery(''); setCategoryId('all'); setType('all'); setPriceOnly(false); setSpecsOnly(false); setSort('recommended');
+  };
 
   // --- loading -----------------------------------------------------------
   if (loading) {
     return (
-      <BizSection tone="light" label="Catalogue">
+      <BizSection tone="light" label="Products">
         <BizContainer>
           <div className="flex items-center gap-2 text-[var(--biz-text-secondary)]">
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-            <span className="biz-body">Loading the catalogue…</span>
+            <span className="biz-body">Loading products…</span>
           </div>
           <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {Array.from({ length: 6 }).map((_, index) => (
@@ -189,14 +187,14 @@ export const BusinessCatalogue = () => {
   // --- the API could not be reached --------------------------------------
   if (error) {
     return (
-      <BizSection tone="light" label="Catalogue">
+      <BizSection tone="light" label="Products">
         <BizContainer>
           <div className="biz-empty-state" role="status">
             <Info className="h-6 w-6 text-[var(--biz-accent)]" aria-hidden="true" />
-            <h2 className="biz-h3 mt-3">The catalogue could not be loaded</h2>
+            <h2 className="biz-h3 mt-3">Products could not be loaded</h2>
             <p className="biz-body mt-2">{error}</p>
             <p className="biz-small mt-2">
-              This is not an empty catalogue — it is a request that did not finish. Nothing has been changed.
+              This is not an empty product range — the request did not finish. Nothing has been changed.
             </p>
             <button type="button" className="biz-btn biz-btn--secondary mt-5" onClick={() => window.location.reload()}>
               <RotateCcw className="h-4 w-4" aria-hidden="true" />
@@ -208,20 +206,20 @@ export const BusinessCatalogue = () => {
     );
   }
 
-  // --- the catalogue exists but has nothing published --------------------
+  // --- the product range exists but is empty --------------------
   if (!products.length) {
     return (
-      <BizSection tone="light" label="Catalogue">
+      <BizSection tone="light" label="Products">
         <BizContainer>
           <div className="biz-empty-state" role="status">
             <Boxes className="h-6 w-6 text-[var(--biz-accent)]" aria-hidden="true" />
-            <h2 className="biz-h3 mt-3">The catalogue is being prepared</h2>
+            <h2 className="biz-h3 mt-3">Products are being prepared</h2>
             <p className="biz-body mt-2">
               Nothing has been published yet. Rather than fill this page with placeholder
               products, it stays empty until there is something real to show.
             </p>
             <BizLinkButton to={businessPath('contact')} variant="primary" className="mt-5">
-              Ask for a quotation
+              Ask Price
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </BizLinkButton>
           </div>
@@ -230,135 +228,14 @@ export const BusinessCatalogue = () => {
     );
   }
 
-  const selectedCategory = categoryId === 'all' ? null : categories.find((c) => c.id === categoryId) || null;
 
   return (
     <>
-      {/* --- category landing ------------------------------------------- */}
-      <BizSection tone="light" label="What we supply">
-        <BizContainer>
-          <BizSectionHeading
-            eyebrow="The catalogue"
-            title="What we supply."
-          />
-          <ul className="mt-9 grid list-none gap-4 p-0 sm:grid-cols-2 lg:grid-cols-3">
-            {categories.map((category, index) => {
-              const Icon = CATEGORY_ICONS[category.id] ?? Boxes;
-              const count = products.filter((product) => product.categoryId === category.id).length;
-              return (
-                <BizReveal as="li" key={category.id} delay={Math.min(index, 6) * 0.04}>
-                  <BizCard interactive className="flex h-full flex-col" id={`cat-${category.id}`}>
-                    <div className="flex items-start justify-between gap-3">
-                      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-[var(--biz-line)] bg-[var(--biz-band)]">
-                        <Icon className="h-5 w-5 text-[var(--biz-accent)]" aria-hidden="true" />
-                      </span>
-                      <span className="biz-small shrink-0 tabular-nums">
-                        {count} {count === 1 ? 'item' : 'items'}
-                      </span>
-                    </div>
-                    <h3 className="biz-h3 mt-3">{category.name}</h3>
-                    {/* A showcase, not an essay. The long category introduction is
-                        still written — it lives on the category's own page, where
-                        someone who chose that category can read it. Here the card
-                        shows what is actually supplied, which is what a person
-                        scanning the catalogue is looking for. Names only: no price,
-                        no specification, nothing that would have to be verified. */}
-                    <ul className="mt-3 flex flex-1 list-none flex-col gap-1.5 p-0">
-                      {products
-                        .filter((product) => product.categoryId === category.id)
-                        .slice(0, 4)
-                        .map((product) => (
-                          <li key={product.publicId} className="biz-small flex items-center gap-2 text-[var(--biz-ink-soft)]">
-                            <span aria-hidden="true" className="h-1 w-1 shrink-0 rounded-full bg-[var(--biz-accent)]" />
-                            <span className="truncate">{product.name}</span>
-                          </li>
-                        ))}
-                      {count > 4 && (
-                        <li className="biz-small text-[var(--biz-muted)]">+{count - 4} more</li>
-                      )}
-                    </ul>
-                    <button
-                      type="button"
-                      className="biz-cat-link mt-4"
-                      onClick={() => {
-                        setCategoryId(category.id);
-                        setQuery('');
-                        setType('all');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                    >
-                      Browse {category.name}
-                      <ChevronRight className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                  </BizCard>
-                </BizReveal>
-              );
-            })}
-          </ul>
-        </BizContainer>
-      </BizSection>
-
-      {/* --- the category's own introduction, when one is selected ------- */}
-      {selectedCategory && (
-        <BizSection tone="white" label={selectedCategory.name}>
-          <BizContainer>
-            <div className="grid gap-8 lg:grid-cols-[1fr_1fr] lg:gap-12">
-              <div>
-                <p className="biz-eyebrow">Category</p>
-                <h2 className="biz-h2 mt-2">{selectedCategory.name}</h2>
-                {selectedCategory.intro && <p className="biz-lead mt-3">{selectedCategory.intro}</p>}
-                {selectedCategory.covers.length > 0 && (
-                  <>
-                    <p className="biz-eyebrow mt-6">What it covers</p>
-                    <ul className="mt-2 list-none space-y-1.5 p-0">
-                      {selectedCategory.covers.map((item) => (
-                        <li key={item} className="biz-body flex gap-2">
-                          <Check className="mt-0.5 h-4 w-4 shrink-0 text-[var(--biz-accent)]" aria-hidden="true" />
-                          <span>{item}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </>
-                )}
-              </div>
-              <div className="space-y-6">
-                {selectedCategory.audience.length > 0 && (
-                  <div>
-                    <p className="biz-eyebrow">Who may need it</p>
-                    <ul className="mt-2 list-none space-y-1.5 p-0">
-                      {selectedCategory.audience.map((item) => (
-                        <li key={item} className="biz-body flex gap-2">
-                          <span aria-hidden="true" className="text-[var(--biz-accent)]">·</span>
-                          <span>{item}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                {selectedCategory.considerations.length > 0 && (
-                  <div className="biz-considerations">
-                    <p className="biz-eyebrow">Before buying</p>
-                    <ul className="mt-2 list-none space-y-1.5 p-0">
-                      {selectedCategory.considerations.map((item) => (
-                        <li key={item} className="biz-body flex gap-2">
-                          <span aria-hidden="true" className="text-[var(--biz-accent)]">·</span>
-                          <span>{item}</span>
-                        </li>
-                      ))}
-                    </ul>
-                    <p className="biz-small mt-3">General guidance, not a specification or a promise.</p>
-                  </div>
-                )}
-              </div>
-            </div>
-          </BizContainer>
-        </BizSection>
-      )}
-
       {/* --- browsing --------------------------------------------------- */}
-      <BizSection tone="white" id="browse" label="Browse products">
+      <BizSection tone="white" id="browse" label="Products" className="biz-products-page">
         <BizContainer>
-          <div className="biz-catalogue-bar">
+          <BizSectionHeading eyebrow="PHANTOM live range" title="Products" level={1} />
+          <div className="biz-products-bar">
             {/* search */}
             <div className="biz-search">
               <Search className="biz-search-icon h-4 w-4" aria-hidden="true" />
@@ -366,8 +243,8 @@ export const BusinessCatalogue = () => {
                 type="search"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="Search products by name or what they do"
-                aria-label="Search the catalogue"
+                placeholder="Search products"
+                aria-label="Search products"
                 className="biz-search-input"
               />
               {query && (
@@ -377,102 +254,101 @@ export const BusinessCatalogue = () => {
               )}
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                className="biz-filter-toggle"
-                aria-expanded={filtersOpen}
-                aria-controls="biz-filters"
-                onClick={() => setFiltersOpen((open) => !open)}
-              >
-                <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
-                Filters
-                {activeFilters > 0 && <span className="biz-filter-count">{activeFilters}</span>}
-              </button>
-              <label className="biz-sort">
-                <span className="sr-only">Sort products</span>
-                <select
-                  value={sort}
-                  onChange={(event) => setSort(event.target.value as SortId)}
-                  className="biz-sort-select"
-                  aria-label="Sort products"
-                >
-                  {SORTS.map((entry) => (
-                    <option key={entry.id} value={entry.id}>{entry.label}</option>
-                  ))}
-                </select>
-              </label>
+            <div className="biz-products-controls">
+              <div className="biz-facet-selectors">
+                <div className="biz-facet-picker" ref={categoryFilterRef}>
+                  <button
+                    type="button"
+                    className="biz-facet-toggle"
+                    aria-label={`Category: ${categoryId === 'all' ? 'All products' : categoryName(categoryId)}`}
+                    aria-expanded={categoryOpen}
+                    aria-controls="biz-category-options"
+                    onClick={() => { setCategoryOpen((open) => !open); setTypeOpen(false); }}
+                  >
+                    <span className="biz-facet-label">Category</span>
+                    <span className="biz-facet-value">{categoryId === 'all' ? 'All products' : categoryName(categoryId)}</span>
+                    <ChevronDown className="biz-facet-chevron" aria-hidden="true" />
+                  </button>
+                  <div id="biz-category-options" className="biz-facet-menu" role="group" aria-label="Choose a product category" hidden={!categoryOpen}>
+                    <button type="button" className={`biz-facet-option ${categoryId === 'all' ? 'is-selected' : ''}`} aria-pressed={categoryId === 'all'} onClick={() => { setCategoryId('all'); setCategoryOpen(false); }}>All products</button>
+                    {categories.map((category) => (
+                      <button key={category.id} type="button" className={`biz-facet-option ${categoryId === category.id ? 'is-selected' : ''}`} aria-pressed={categoryId === category.id} onClick={() => { setCategoryId(category.id); setCategoryOpen(false); }}>{category.name}</button>
+                    ))}
+                  </div>
+                </div>
+
+                {availableTypes.length > 1 && (
+                  <div className="biz-facet-picker" ref={typeFilterRef}>
+                    <button
+                      type="button"
+                      className="biz-facet-toggle"
+                      aria-label={`Product type: ${type === 'all' ? 'All types' : TYPE_LABELS[type] || type}`}
+                      aria-expanded={typeOpen}
+                      aria-controls="biz-type-options"
+                      onClick={() => { setTypeOpen((open) => !open); setCategoryOpen(false); }}
+                    >
+                      <span className="biz-facet-label">Product type</span>
+                      <span className="biz-facet-value">{type === 'all' ? 'All types' : TYPE_LABELS[type] || type}</span>
+                      <ChevronDown className="biz-facet-chevron" aria-hidden="true" />
+                    </button>
+                    <div id="biz-type-options" className="biz-facet-menu" role="group" aria-label="Choose a product type" hidden={!typeOpen}>
+                      <button type="button" className={`biz-facet-option ${type === 'all' ? 'is-selected' : ''}`} aria-pressed={type === 'all'} onClick={() => { setType('all'); setTypeOpen(false); }}>All types</button>
+                      {availableTypes.map((entry) => (
+                        <button key={entry} type="button" className={`biz-facet-option ${type === entry ? 'is-selected' : ''}`} aria-pressed={type === entry} onClick={() => { setType(entry); setTypeOpen(false); }}>{TYPE_LABELS[entry] || entry}</button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="biz-products-toolbar">
+                <label className="biz-sort">
+                  <span className="sr-only">Sort products</span>
+                  <select value={sort} onChange={(event) => setSort(event.target.value as SortId)} className="biz-sort-select" aria-label="Sort products">
+                    {SORTS.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+                  </select>
+                </label>
+                <div className="biz-product-view-switch" role="group" aria-label="Product layout">
+                  <button type="button" aria-label="Grid view" aria-pressed={viewMode === 'grid'} onClick={() => setViewMode('grid')}>
+                    <Grid2X2 aria-hidden="true" />
+                  </button>
+                  <button type="button" aria-label="List view" aria-pressed={viewMode === 'list'} onClick={() => setViewMode('list')}>
+                    <List aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
-          <div id="biz-filters" className={`biz-filters ${filtersOpen ? 'is-open' : ''}`}>
-            <div>
-              <p className="biz-eyebrow">Category</p>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  className="biz-chip-btn"
-                  aria-pressed={categoryId === 'all'}
-                  onClick={() => setCategoryId('all')}
-                >
-                  All categories
-                </button>
-                {categories.map((category) => (
-                  <button
-                    key={category.id}
-                    type="button"
-                    className="biz-chip-btn"
-                    aria-pressed={categoryId === category.id}
-                    onClick={() => setCategoryId(category.id)}
-                  >
-                    {category.name}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Only real types appear. A chip that could never match is not a filter. */}
-            {availableTypes.length > 1 && (
+          <button
+            type="button"
+            className="biz-filter-toggle biz-advanced-filter-toggle"
+            aria-expanded={filtersOpen}
+            aria-controls="biz-filters"
+            onClick={() => setFiltersOpen((open) => !open)}
+          >
+            <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+            More filters
+            {(priceOnly || specsOnly) && <span className="biz-filter-count">{Number(priceOnly) + Number(specsOnly)}</span>}
+          </button>
+          <div id="biz-filters" className={`biz-filters ${filtersOpen ? 'is-open' : ''}`} hidden={!filtersOpen}>
+            {!hasPublicPrices && !hasPublishedSpecs && (
+              <p className="biz-small">Price and specification filters appear when PHANTOM publishes confirmed values.</p>
+            )}
+            {(hasPublicPrices || hasPublishedSpecs) && (
               <div>
-                <p className="biz-eyebrow">Product type</p>
+                <p className="biz-eyebrow">Verified product information</p>
                 <div className="mt-2 flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    className="biz-chip-btn"
-                    aria-pressed={type === 'all'}
-                    onClick={() => setType('all')}
-                  >
-                    All types
-                  </button>
-                  {availableTypes.map((entry) => (
-                    <button
-                      key={entry}
-                      type="button"
-                      className="biz-chip-btn"
-                      aria-pressed={type === entry}
-                      onClick={() => setType(entry)}
-                    >
-                      {TYPE_LABELS[entry] || entry}
-                    </button>
-                  ))}
+                  {hasPublicPrices && <button type="button" className="biz-chip-btn" aria-pressed={priceOnly} onClick={() => setPriceOnly((value) => !value)}>With confirmed price</button>}
+                  {hasPublishedSpecs && <button type="button" className="biz-chip-btn" aria-pressed={specsOnly} onClick={() => setSpecsOnly((value) => !value)}>With specifications</button>}
                 </div>
               </div>
             )}
-
             {activeFilters > 0 && (
               <button type="button" className="biz-clear-filters" onClick={clearAll}>
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-                Clear all filters
+                <X className="h-3.5 w-3.5" aria-hidden="true" /> Clear all filters
               </button>
             )}
-
-            {/* Stated, not silently omitted: the absence of these filters is a fact
-                about the data, not a missing feature. Kept to one line so it explains
-                the gap without becoming part of the noise. */}
-            <p className="biz-small">
-              No price or specification filters are offered yet: no product has a
-              confirmed price or a verified specification.
-            </p>
           </div>
 
           <p className="biz-small mt-5" role="status" aria-live="polite">
@@ -481,6 +357,7 @@ export const BusinessCatalogue = () => {
               : `${filtered.length} of ${products.length} products`}
             {activeFilters > 0 && ' — filtered'}
           </p>
+          <BusinessAdSlot placement="products" media={media} copy={copy} />
 
           {filtered.length === 0 ? (
             <div className="biz-empty-state mt-6" role="status">
@@ -488,12 +365,12 @@ export const BusinessCatalogue = () => {
               <h2 className="biz-h3 mt-3">Nothing matches that yet</h2>
               <p className="biz-body mt-2">
                 {query.trim()
-                  ? <>No product matches “{query.trim()}”{selectedCategory ? ` in ${selectedCategory.name}` : ''}.</>
+                  ? <>No product matches “{query.trim()}”.</>
                   : 'No product in this selection. Try a different category.'}
               </p>
               <p className="biz-small mt-2">
-                What we stock is wide, and the catalogue lists the categories rather than every
-                model. If you cannot find something, ask — we may supply it.
+                The product range is wide, and this page lists the categories rather than every
+                model. If you cannot find something, ask us.
               </p>
               <div className="mt-5 flex flex-wrap justify-center gap-2">
                 <button type="button" className="biz-btn biz-btn--secondary" onClick={clearAll}>
@@ -507,16 +384,17 @@ export const BusinessCatalogue = () => {
               </div>
             </div>
           ) : (
-            <ul className="mt-6 grid list-none gap-4 p-0 sm:grid-cols-2 lg:grid-cols-3">
+            <ul className={`biz-product-grid mt-6 list-none gap-3 p-0 ${viewMode === 'grid' ? 'is-grid' : 'is-list'}`}>
               {filtered.map((product, index) => (
-                <BizReveal as="li" key={product.publicId} delay={Math.min(index, 8) * 0.03}>
-                  <ProductCard product={product} categoryName={categoryName(product.categoryId)} />
+                <BizReveal as="li" key={product.publicId} delay={Math.min(index, 8) * 0.03} className="biz-product-grid-item">
+                  <ProductCard product={product} categoryName={categoryName(product.categoryId)} mediaUnavailable={galleryUnavailable} viewMode={viewMode} />
                 </BizReveal>
               ))}
             </ul>
           )}
         </BizContainer>
       </BizSection>
+      <BusinessAdSlot placement="products" position="lower" media={media} copy={copy} />
     </>
   );
 };
@@ -528,53 +406,29 @@ export const BusinessCatalogue = () => {
  * a confirmed price, and "Price on request" otherwise. There is no third branch
  * and no fallback number — the card cannot display a price the server withheld.
  */
-const ProductCard = ({ product, categoryName }: { product: PublicProduct; categoryName: string }) => {
-  const hasSpecs = Object.keys(product.specs).length > 0;
+const ProductCard = ({ product, categoryName, mediaUnavailable, viewMode }: { product: PublicProduct; categoryName: string; mediaUnavailable: boolean; viewMode: 'grid' | 'list' }) => {
   const primaryPhoto = product.photos?.find((photo) => photo.isPrimary) || product.photos?.[0];
   return (
-    <BizCard className="flex h-full flex-col">
-      {/*
-        The photograph, when there is one.
-
-        This card used to draw an "image pending" plate unconditionally — it never
-        asked whether a photograph existed, so a product with four published
-        pictures still announced that none had been supplied. The plate is still
-        here for the products that genuinely have no picture yet, because a card
-        with an empty hole in it reads as a broken page.
-      */}
+    <BizCard className={`biz-product-tile flex h-full ${viewMode === 'grid' ? 'is-grid' : 'is-list'}`}>
       <PublicProductPhoto
         name={product.name}
         photo={primaryPhoto}
         href={`${businessPath('products')}/${product.publicId}`}
+        mediaUnavailable={mediaUnavailable}
+        showNote={false}
       />
-
-      <p className="biz-small mt-3 text-[0.66rem] font-extrabold uppercase tracking-[0.14em] text-[var(--biz-muted-text)]">
-        {categoryName}
-      </p>
-      <h3 className="biz-h3 mt-1">{product.name}</h3>
-      {product.summary && <p className="biz-body mt-1.5 flex-1">{product.summary}</p>}
-
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        {product.price ? (
-          <span className="biz-product-price">{product.price.formatted}</span>
-        ) : (
-          <span className="biz-product-price biz-product-price--request">Price on request</span>
-        )}
-        {!hasSpecs && <span className="biz-chip">Specs pending</span>}
-        <span className="biz-chip">{product.modelUrl ? '3D preview' : 'No 3D model'}</span>
-      </div>
-
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        <a
-          href={`${businessPath('products')}/${product.publicId}`}
-          className="biz-btn biz-btn--secondary biz-btn--inline"
-        >
-          View details
-          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-        </a>
-        {/* Selection is offered here as well as on the product page, because
-            comparing means adding from the grid. */}
-        <AddToSelectionButton publicId={product.publicId} name={product.name} className="biz-btn--inline" />
+      <div className="biz-product-tile-copy">
+        <p className="biz-small biz-product-tile-category">{categoryName}</p>
+        <h2 className="biz-product-tile-name">{product.name}</h2>
+        <p className={`biz-product-price ${product.price ? '' : 'biz-product-price--request'}`}>
+          {product.price?.formatted || 'Price on request'}
+        </p>
+        <div className="biz-product-tile-actions">
+          <a href={`${businessPath('products')}/${product.publicId}`} className="biz-btn biz-btn--secondary biz-btn--inline">
+            View details <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </a>
+          <AddToSelectionButton publicId={product.publicId} name={product.name} className="biz-btn--inline" />
+        </div>
       </div>
     </BizCard>
   );

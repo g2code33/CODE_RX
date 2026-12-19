@@ -16,12 +16,14 @@
  * exactly those three.
  */
 import { useEffect, useMemo, useState } from 'react';
+import type { MediaAsset } from '../../data/editorSchema';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowLeft,
   ArrowRight,
   Boxes,
   Check,
+  ChevronDown,
   CircleHelp,
   Info,
   Loader2,
@@ -37,13 +39,14 @@ import { businessPath } from '../../lib/business/routes';
 import { kindForCategory } from '../../lib/business/selection';
 import { useSelection } from '../../lib/business/useSelection';
 import {
-  RECOMMENDATION_DISCLAIMER,
   STUDIO_BUSINESS_TYPES,
   businessTypeLabel,
   groupRecommendations,
   proposedPackages,
+  RECOMMENDATION_DISCLAIMER,
   recommendForBusinessType,
 } from '../../lib/business/recommend';
+import { EditableImage } from '../VisualEditorContext';
 import { BizCard, BizChip, BizContainer, BizLinkButton, BizSection } from './BizPrimitives';
 import { useCataloguePrices } from './useCataloguePrices';
 
@@ -61,30 +64,40 @@ const REQUIREMENTS = [
   {
     key: 'counters',
     label: 'How many counters or tills will be working at the same time?',
-    help: 'This decides whether one till is enough or the software has to run several.',
     options: ['1', '2', '3 or more'],
   },
   {
     key: 'stock',
     label: 'Does the business need to track stock, or only record sales?',
-    help: 'Stock control changes which software edition fits, and whether a scanner earns its place.',
     options: ['Sales only', 'Stock as well'],
   },
   {
     key: 'power',
     label: 'Does the power supply interrupt the working day?',
-    help: 'If it does, backup power is part of the setup rather than an afterthought.',
     options: ['Rarely', 'Most weeks', 'Most days'],
   },
   {
     key: 'existing',
     label: 'Is there equipment already in use that has to keep working?',
-    help: 'Records that already exist change the migration work, not the hardware.',
     options: ['Nothing yet', 'Some equipment', 'A whole system'],
   },
 ] as const;
 
-export const BusinessSetupStudio = () => {
+const BUSINESS_TYPE_IMAGES: Record<string, string> = {
+  retail: '/discover-businesses.jpg',
+  pharmacies: '/discover-businesses-operations.jpg',
+  restaurants: '/discover-services.jpg',
+  schools: '/discover-solutions-systems.jpg',
+  offices: '/discover-businesses-workspace.jpg',
+  hotels: '/discover-services-support.jpg',
+  supermarkets: '/discover-businesses.jpg',
+  clinics: '/discover-businesses-operations.jpg',
+  startups: '/discover-solutions.jpg',
+  companies: '/discover-solutions-connectivity.jpg',
+  custom: '/discover-services-setup.jpg',
+};
+
+export const BusinessSetupStudio = ({ media }: { media?: Record<string, MediaAsset> }) => {
   const selection = useSelection();
   const prices = useCataloguePrices();
   const reduce = useReducedMotion() === true;
@@ -94,9 +107,12 @@ export const BusinessSetupStudio = () => {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [step, setStep] = useState(1);
   const [compat, setCompat] = useState<Record<string, CompatibilityAnswer>>({});
+  const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({});
 
   const { state, setBusinessType, setRequirement, add, remove, setQty, noteFor } = selection;
   const businessType = state.studio.businessType;
+  const customBusinessType = state.studio.requirements.customBusinessType || '';
+  const typeOptions = [...STUDIO_BUSINESS_TYPES, { id: 'custom', label: 'Custom' }];
 
   // Resume where the customer left off: if they already chose a type, start at the
   // step after it rather than making them re-answer a question they answered.
@@ -189,9 +205,8 @@ export const BusinessSetupStudio = () => {
         <BizContainer>
           <div className="biz-empty-state" role="status">
             <Info className="h-6 w-6 text-[var(--biz-accent)]" aria-hidden="true" />
-            <h1 className="biz-h2 mt-3">The studio could not load the catalogue</h1>
+            <h1 className="biz-h2 mt-3">The studio could not load the products</h1>
             <p className="biz-body mt-2">{loadError}</p>
-            <p className="biz-small mt-2">This is not an empty catalogue — it is a request that did not finish.</p>
             <BizLinkButton to={businessPath('contact')} variant="primary" className="mt-5">
               Ask us instead
             </BizLinkButton>
@@ -230,10 +245,7 @@ export const BusinessSetupStudio = () => {
                   );
                 })}
               </ol>
-              <p className="biz-small mt-3">
-                Step {step} of 6
-                {missing.length > 0 ? ` · still needed: ${missing.join(', ')}` : ' · ready to review'}
-              </p>
+              <p className="biz-small mt-3 biz-studio-step-count">Step {step} of 6</p>
             </nav>
 
             <div className="biz-studio-main">
@@ -248,49 +260,74 @@ export const BusinessSetupStudio = () => {
                   {/* ---------------- 1. business type ------------------ */}
                   {step === 1 && (
                     <div>
-                      <h1 className="biz-h2">What kind of business is this for?</h1>
-                      <p className="biz-lead mt-2">
-                        This is the only answer that changes what we suggest. It is about the kind of
-                        business, not about a package — we do not have a pre-made package per sector.
-                      </p>
-                      <ul className="mt-6 grid list-none gap-2 p-0 sm:grid-cols-2">
-                        {STUDIO_BUSINESS_TYPES.map((type) => (
-                          <li key={type.id}>
-                            <button
-                              type="button"
-                              className={`biz-studio-type ${businessType === type.id ? 'is-selected' : ''}`}
-                              aria-pressed={businessType === type.id}
-                              onClick={() => setBusinessType(type.id)}
-                            >
-                              <span className="biz-studio-type-label">{type.label}</span>
-                              <span className="biz-studio-type-blurb">{type.blurb}</span>
-                              {businessType === type.id && (
-                                <Check className="biz-studio-type-tick h-4 w-4" aria-hidden="true" />
-                              )}
-                            </button>
-                          </li>
-                        ))}
+                      <h1 className="biz-h2">Choose a business</h1>
+                      <ul className="biz-studio-business-grid mt-5 grid list-none gap-3 p-0 sm:grid-cols-2 lg:grid-cols-3">
+                        {typeOptions.map((type) => {
+                          const imageKey = `businessSetupStudio.businessType.${type.id}`;
+                          const image = media?.[imageKey];
+                          const selected = businessType === type.id;
+                          return (
+                            <li key={type.id}>
+                              <button
+                                type="button"
+                                className={`biz-studio-type biz-studio-type--image ${selected ? 'is-selected' : ''}`}
+                                aria-pressed={selected}
+                                onClick={() => setBusinessType(type.id)}
+                              >
+                                <EditableImage
+                                  elementKey={imageKey}
+                                  mediaKey={imageKey}
+                                  label={`${type.label} business type`}
+                                  src={image?.src || BUSINESS_TYPE_IMAGES[type.id] || '/discover-businesses.jpg'}
+                                  alt=""
+                                  className="biz-studio-type-image"
+                                  loading="lazy"
+                                  decoding="async"
+                                />
+                                <span className="biz-studio-type-label">{type.label}</span>
+                                {selected && <Check className="biz-studio-type-tick h-4 w-4" aria-hidden="true" />}
+                              </button>
+                            </li>
+                          );
+                        })}
                       </ul>
-                      <p className="biz-small mt-4">
-                        Not sure? Choose the closest — you can change it at any point, and nothing is
-                        fixed by answering.
-                      </p>
+                      {businessType === 'custom' && (
+                        <div className="biz-studio-custom-type mt-4">
+                          <label className="biz-body font-semibold" htmlFor="biz-custom-type-name">Business type</label>
+                          <input
+                            id="biz-custom-type-name"
+                            className="biz-input mt-2 w-full"
+                            value={customBusinessType}
+                            onChange={(event) => setRequirement('customBusinessType', event.target.value)}
+                            placeholder="Enter your business type"
+                            maxLength={120}
+                          />
+                          <div className="biz-studio-custom-type-image mt-3">
+                            <EditableImage
+                              elementKey="businessSetupStudio.customBusinessType.image"
+                              mediaKey="businessSetupStudio.customBusinessType.image"
+                              label="Custom business type image"
+                              src={media?.['businessSetupStudio.customBusinessType.image']?.src || '/discover-businesses-workspace.jpg'}
+                              alt=""
+                              className="biz-studio-type-image"
+                              loading="lazy"
+                              decoding="async"
+                            />
+                            <span>Custom business image</span>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
 
                   {/* ---------------- 2. requirements ------------------- */}
                   {step === 2 && (
                     <div>
-                      <h2 className="biz-h2">What does the business need it to do?</h2>
-                      <p className="biz-lead mt-2">
-                        Four questions, and only because each one changes what fits. Skip any you
-                        would rather answer with us.
-                      </p>
+                      <h2 className="biz-h2">Requirements</h2>
                       <div className="mt-6 space-y-5">
                         {REQUIREMENTS.map((question) => (
                           <fieldset key={question.key} className="biz-studio-q">
                             <legend className="biz-body font-semibold">{question.label}</legend>
-                            <p className="biz-small mt-0.5">{question.help}</p>
                             <div className="mt-2 flex flex-wrap gap-1.5">
                               {question.options.map((option) => {
                                 const chosen = state.studio.requirements[question.key] === option;
@@ -316,82 +353,101 @@ export const BusinessSetupStudio = () => {
                   {/* ---------------- 3. choose ------------------------- */}
                   {step === 3 && (
                     <div>
-                      <h2 className="biz-h2">
-                        {businessType ? `What a ${businessTypeLabel(businessType).toLowerCase()} usually needs` : 'Choose what fits'}
-                      </h2>
-                      <p className="biz-lead mt-2">
-                        Grouped by category, in the order a setup is usually planned. Add what applies
-                        — you can adjust quantities and remove anything later.
-                      </p>
-                      <p className="biz-studio-disclaimer">{RECOMMENDATION_DISCLAIMER}</p>
+                      <h2 className="biz-h2">Choose solutions</h2>
+                      <p className="biz-small mt-2">{RECOMMENDATION_DISCLAIMER}</p>
 
                       {groups.length === 0 ? (
                         <div className="biz-empty-state mt-6">
                           <Boxes className="h-6 w-6 text-[var(--biz-accent)]" aria-hidden="true" />
                           <p className="biz-h3 mt-3">Nothing to show for that yet</p>
-                          <p className="biz-body mt-2">
-                            No published products are associated with this business type. You can
-                            still browse the whole catalogue.
-                          </p>
                           <BizLinkButton to={businessPath('products')} variant="secondary" className="mt-4">
-                            Browse the catalogue
+                            Browse products
                           </BizLinkButton>
                         </div>
                       ) : (
                         groups.map((group) => (
-                          <div key={group.categoryId} className="mt-6">
-                            <h3 className="biz-h3">{group.label}</h3>
-                            <ul className="mt-2 grid list-none gap-2 p-0 sm:grid-cols-2">
-                              {group.items.map((entry) => (
-                                <li key={entry.product.publicId}>
-                                  <ChoosableProduct
-                                    product={entry.product}
-                                    reason={entry.reasons[0]?.text}
-                                    chosen={chosenIds.has(entry.product.publicId)}
-                                    onAdd={() => add({
-                                      publicId: entry.product.publicId,
-                                      kind: kindForCategory(entry.product.categoryId),
-                                      name: entry.product.name,
-                                    })}
-                                    price={prices.forProduct(entry.product.publicId)}
-                                    formatPrice={prices.format}
-                                  />
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
+                          <section key={group.categoryId} className="biz-studio-category mt-6">
+                            <h3 className="biz-studio-category-heading">
+                              <button
+                                type="button"
+                                className="biz-studio-category-toggle"
+                                aria-expanded={expandedCategories[group.categoryId] === true}
+                                aria-controls={`biz-studio-category-${group.categoryId}`}
+                                onClick={() => setExpandedCategories((current) => ({
+                                  ...current,
+                                  [group.categoryId]: current[group.categoryId] !== true,
+                                }))}
+                              >
+                                <span className="biz-h3">{group.label}</span>
+                                <ChevronDown
+                                  className={`biz-studio-category-arrow ${expandedCategories[group.categoryId] === true ? 'is-open' : ''}`}
+                                  aria-hidden="true"
+                                />
+                              </button>
+                            </h3>
+                            {expandedCategories[group.categoryId] === true && (
+                              <ul id={`biz-studio-category-${group.categoryId}`} className="mt-2 grid list-none gap-2 p-0 sm:grid-cols-2">
+                                {group.items.map((entry) => (
+                                  <li key={entry.product.publicId}>
+                                    <ChoosableProduct
+                                      product={entry.product}
+                                      chosen={chosenIds.has(entry.product.publicId)}
+                                      onAdd={() => add({
+                                        publicId: entry.product.publicId,
+                                        kind: kindForCategory(entry.product.categoryId),
+                                        name: entry.product.name,
+                                      })}
+                                      price={prices.forProduct(entry.product.publicId)}
+                                      formatPrice={prices.format}
+                                    />
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </section>
                         ))
                       )}
 
                       {/* Packages: proposals, clearly labelled as such. */}
                       {packages.length > 0 && (
-                        <div className="mt-8">
-                          <h3 className="biz-h3">Business packages</h3>
-                          <p className="biz-small mt-1">
-                            The booklet proposes these. Their contents are proposed and their terms
-                            are still to be confirmed, so they are shown as a plan rather than an
-                            offer — not as a recommended set.
-                          </p>
-                          <ul className="mt-2 grid list-none gap-2 p-0 sm:grid-cols-2">
-                            {packages.map((product) => (
-                              <li key={product.publicId}>
-                                <ChoosableProduct
-                                  product={product}
-                                  reason="Proposed contents; terms to be confirmed"
-                                  chosen={chosenIds.has(product.publicId)}
-                                  onAdd={() => add({
-                                    publicId: product.publicId,
-                                    kind: kindForCategory(product.categoryId),
-                                    name: product.name,
-                                  })}
-                                  price={prices.forProduct(product.publicId)}
-                                  formatPrice={prices.format}
-                                  proposed
-                                />
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
+                        <section className="biz-studio-category mt-8">
+                          <h3 className="biz-studio-category-heading">
+                            <button
+                              type="button"
+                              className="biz-studio-category-toggle"
+                              aria-expanded={expandedCategories.packages === true}
+                              aria-controls="biz-studio-category-packages"
+                              onClick={() => setExpandedCategories((current) => ({
+                                ...current,
+                                packages: current.packages !== true,
+                              }))}
+                            >
+                              <span className="biz-h3">Business packages</span>
+                              <ChevronDown className={`biz-studio-category-arrow ${expandedCategories.packages === true ? 'is-open' : ''}`} aria-hidden="true" />
+                            </button>
+                          </h3>
+                          <p className="biz-small mt-1">Proposed contents; terms to be confirmed.</p>
+                          {expandedCategories.packages === true && (
+                            <ul id="biz-studio-category-packages" className="mt-2 grid list-none gap-2 p-0 sm:grid-cols-2">
+                              {packages.map((product) => (
+                                <li key={product.publicId}>
+                                  <ChoosableProduct
+                                    product={product}
+                                    chosen={chosenIds.has(product.publicId)}
+                                    onAdd={() => add({
+                                      publicId: product.publicId,
+                                      kind: kindForCategory(product.categoryId),
+                                      name: product.name,
+                                    })}
+                                    price={prices.forProduct(product.publicId)}
+                                    formatPrice={prices.format}
+                                    proposed
+                                  />
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </section>
                       )}
                     </div>
                   )}
@@ -399,16 +455,12 @@ export const BusinessSetupStudio = () => {
                   {/* ---------------- 4. configure ----------------------- */}
                   {step === 4 && (
                     <div>
-                      <h2 className="biz-h2">Adjust the setup</h2>
-                      <p className="biz-lead mt-2">
-                        Quantities, notes, and what we know about how the pieces sit together.
-                      </p>
+                      <h2 className="biz-h2">Configure</h2>
 
                       {state.lines.length === 0 ? (
                         <div className="biz-empty-state mt-6">
                           <Boxes className="h-6 w-6 text-[var(--biz-accent)]" aria-hidden="true" />
                           <p className="biz-h3 mt-3">Nothing chosen yet</p>
-                          <p className="biz-body mt-2">Go back a step to add the first item.</p>
                           <button type="button" className="biz-btn biz-btn--secondary mt-4" onClick={() => setStep(3)}>
                             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
                             Choose solutions
@@ -469,12 +521,7 @@ export const BusinessSetupStudio = () => {
                                     {answer.state === 'confirmed' ? <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
                                       : answer.state === 'recommended' ? <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                                         : <CircleHelp className="h-3.5 w-3.5" aria-hidden="true" />}
-                                    <span>
-                                      <strong>{answer.label}</strong>
-                                      {' — '}
-                                      {answer.explanation}
-                                      {answer.basisLabel ? ` ${answer.basisLabel}.` : ''}
-                                    </span>
+                                    <span><strong>{answer.label}</strong></span>
                                   </p>
                                 )}
                               </li>
@@ -494,7 +541,6 @@ export const BusinessSetupStudio = () => {
                                 <li key={product.publicId}>
                                   <ChoosableProduct
                                     product={product}
-                                    reason="Puts the equipment into service and keeps it there"
                                     chosen={false}
                                     onAdd={() => add({ publicId: product.publicId, kind: 'service', name: product.name })}
                                     price={prices.forProduct(product.publicId)}
@@ -511,23 +557,16 @@ export const BusinessSetupStudio = () => {
                   {/* ---------------- 5. review ------------------------- */}
                   {step === 5 && (
                     <div>
-                      <h2 className="biz-h2">Your proposed setup</h2>
-                      <p className="biz-lead mt-2">
-                        Everything you have chosen, with what is confirmed and what is not.
-                      </p>
+                      <h2 className="biz-h2">Review</h2>
 
                       {state.studio.requirements && Object.keys(state.studio.requirements).length > 0 && (
                         <div className="biz-studio-summary-block mt-5">
-                          <p className="biz-eyebrow">What you told us</p>
                           <ul className="mt-1 list-none space-y-1 p-0">
                             {REQUIREMENTS.map((question) => {
                               const answer = state.studio.requirements[question.key];
                               if (!answer) return null;
                               return (
-                                <li key={question.key} className="biz-small">
-                                  <span className="text-[var(--biz-text)]">{question.label}</span>{' '}
-                                  <strong>{answer}</strong>
-                                </li>
+                                <li key={question.key} className="biz-small"><strong>{answer}</strong></li>
                               );
                             })}
                           </ul>
@@ -535,7 +574,7 @@ export const BusinessSetupStudio = () => {
                       )}
 
                       {state.lines.length === 0 ? (
-                        <p className="biz-body mt-5">Nothing is selected, so there is nothing to review yet.</p>
+                        <p className="biz-body mt-5">Nothing selected.</p>
                       ) : (
                         <ul className="mt-5 list-none space-y-2 p-0">
                           {state.lines.map((line) => (
@@ -556,42 +595,23 @@ export const BusinessSetupStudio = () => {
                           <p className="biz-body font-semibold">
                             {conflicts.length} {conflicts.length === 1 ? 'pairing needs' : 'pairings need'} verification
                           </p>
-                          <p className="biz-small mt-1">
-                            These are not known to be incompatible — we simply have not confirmed
-                            them. We will check before anything is quoted.
-                          </p>
                         </div>
                       )}
 
-                      {missing.length > 0 && (
-                        <div className="biz-studio-caveat mt-4">
-                          <p className="biz-body font-semibold">Still needed</p>
-                          <p className="biz-small mt-1">
-                            {missing.join(', ')}. You can still save and come back to it.
-                          </p>
-                        </div>
-                      )}
                     </div>
                   )}
 
                   {/* ---------------- 6. save / request ---------------- */}
                   {step === 6 && (
                     <div>
-                      <h2 className="biz-h2">Keep it, or ask for a quotation</h2>
-                      <p className="biz-lead mt-2">
-                        Your setup is already saved in this browser. Nothing is submitted unless you
-                        choose to, and nothing is ordered by saving it.
-                      </p>
+                      <h2 className="biz-h2">Save or request</h2>
+                      {missing.length > 0 && <p className="biz-small mt-2">Still needed: {missing.join(', ')}.</p>}
+                      <p className="biz-small mt-2">Nothing is submitted unless you choose to open Ask Price, and nothing is ordered by saving it. Saving here keeps your setup in this browser only.</p>
 
                       <div className="mt-6 grid gap-3 sm:grid-cols-2">
                         <BizCard className="h-full">
                           <Trophy className="h-5 w-5 text-[var(--biz-accent)]" aria-hidden="true" />
                           <h3 className="biz-h3 mt-2">Saved here</h3>
-                          <p className="biz-body mt-1.5">
-                            {selection.empty
-                              ? 'There is nothing in your selection yet.'
-                              : `${selection.count} ${selection.count === 1 ? 'item' : 'items'} saved in this browser. It will be here when you come back on this device.`}
-                          </p>
                           <button
                             type="button"
                             className="biz-btn biz-btn--secondary biz-btn--inline mt-3 !min-h-[36px] !px-3 !text-[0.8rem]"
@@ -603,27 +623,19 @@ export const BusinessSetupStudio = () => {
 
                         <BizCard className="h-full">
                           <Package className="h-5 w-5 text-[var(--biz-accent)]" aria-hidden="true" />
-                          <h3 className="biz-h3 mt-2">Ask for a quotation</h3>
-                          <p className="biz-body mt-1.5">
-                            Your setup is sent to us as an enquiry. A person prepares a written
-                            quotation — this is not an order and there is no payment step.
-                          </p>
+                          <h3 className="biz-h3 mt-2">Ask Price</h3>
                           <BizLinkButton
                             to={`${businessPath('quotations')}#request`}
                             variant="secondary"
                             inline
                             className="mt-3 !min-h-[36px] !px-3 !text-[0.8rem]"
                           >
-                            Request a quotation
+                            Ask Price
                             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                           </BizLinkButton>
                         </BizCard>
                       </div>
 
-                      <p className="biz-small mt-4">
-                        The quotation request form arrives with the next phase. Your setup is ready
-                        for it, and nothing you have chosen is lost in the meantime.
-                      </p>
                     </div>
                   )}
                 </motion.div>
@@ -647,7 +659,7 @@ export const BusinessSetupStudio = () => {
                     onClick={goNext}
                     disabled={step === 1 && !businessType}
                   >
-                    {step === 1 && !businessType ? 'Choose a business type to continue' : 'Continue'}
+                    Continue
                     <ArrowRight className="h-4 w-4" aria-hidden="true" />
                   </button>
                 ) : (
@@ -662,7 +674,7 @@ export const BusinessSetupStudio = () => {
             <aside className="biz-studio-summary" aria-label="Your setup so far">
               <p className="biz-eyebrow">Your setup</p>
               {selection.empty ? (
-                <p className="biz-small mt-2">Nothing chosen yet. Your setup appears here as you add it.</p>
+                <p className="biz-small mt-2">0 items</p>
               ) : (
                 <>
                   <p className="biz-body mt-2">
@@ -682,11 +694,8 @@ export const BusinessSetupStudio = () => {
                 </>
               )}
               <div className="mt-3">
-                <BizChip>{businessType ? businessTypeLabel(businessType) : 'No business type yet'}</BizChip>
+                <BizChip>{businessType === 'custom' ? customBusinessType || 'Custom' : businessType ? businessTypeLabel(businessType) : 'No business type yet'}</BizChip>
               </div>
-              {missing.length > 0 && (
-                <p className="biz-small mt-2">Still needed: {missing.join(', ')}.</p>
-              )}
               {!selection.empty && (
                 <button
                   type="button"
@@ -713,7 +722,6 @@ export const BusinessSetupStudio = () => {
  */
 const ChoosableProduct = ({
   product,
-  reason,
   chosen,
   onAdd,
   price,
@@ -721,7 +729,6 @@ const ChoosableProduct = ({
   proposed = false,
 }: {
   product: PublicProduct;
-  reason?: string;
   chosen: boolean;
   onAdd: () => void;
   price?: { minor: number; currency: string };
@@ -731,7 +738,6 @@ const ChoosableProduct = ({
   <div className={`biz-studio-choice ${chosen ? 'is-chosen' : ''}`}>
     <div className="min-w-0 flex-1">
       <p className="biz-body font-semibold">{product.name}</p>
-      {reason && <p className="biz-small mt-0.5">{reason}</p>}
       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
         {price
           ? <span className="biz-sel-price">{formatPrice(price.minor)}</span>

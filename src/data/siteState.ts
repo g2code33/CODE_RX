@@ -116,6 +116,34 @@ const DEFAULT_EXTRAS: ExtrasContent = {
   opportunities: [],
 };
 
+const BUSINESS_AD_STARTERS = [
+  { id: 'home-1', position: 'home.after-opening', image: '/business-ad-home.jpg', alt: 'Accra shop owner using business POS technology', advertiser: 'CodeRx Business Solutions', title: 'Technology for your next move', body: 'POS, computers and business software, brought together for how you work.', website: '' },
+  { id: 'home-2', image: '/business-ad-home-2.jpg', alt: 'Shop owner scanning stock with a handheld barcode scanner', advertiser: 'CodeRx Business Solutions', title: 'Keep every sale in view', body: 'Fast checkout and a clearer view of the day’s business.', website: '' },
+  { id: 'discover-1', image: '/business-ad-discover.jpg', alt: 'Entrepreneur exploring connected business tools', advertiser: 'CodeRx Business Solutions', title: 'Find the setup that fits', body: 'Explore connected tools and support for your business.', website: '' },
+  { id: 'discover-2', image: '/business-ad-discover-2.jpg', alt: 'Business owner and technician setting up a connected workspace', advertiser: 'CodeRx Business Solutions', title: 'Build a connected workspace', body: 'Discover practical technology for the way your team works.', website: '' },
+  { id: 'products-1', image: '/business-ad-products.jpg', alt: 'POS terminal, barcode scanner and receipt printer', advertiser: 'CodeRx Business Solutions', title: 'See the tools at work', body: 'Browse POS devices, computers, printers and more.', website: '' },
+  { id: 'products-2', image: '/business-ad-products-2.jpg', alt: 'Laptop, printer and Wi-Fi router on an office desk', advertiser: 'CodeRx Business Solutions', title: 'Equip your workspace', body: 'Find dependable devices and tools for your business.', website: '' },
+  { id: 'quotations-1', image: '/business-ad-enquiries.jpg', alt: 'Consultant and business owner reviewing a price proposal', advertiser: 'CodeRx Business Solutions', title: 'Need a price for your setup?', body: 'Tell us what your business needs and receive a written price offer.', website: '' },
+  { id: 'quotations-2', image: '/business-ad-enquiries-2.jpg', alt: 'Business owner and technology advisor discussing a tablet proposal', advertiser: 'CodeRx Business Solutions', title: 'Talk through your business needs', body: 'Share your plans and ask our team for a tailored price offer.', website: '' },
+] as const;
+
+const DEFAULT_BUSINESS_AD_COPY = Object.fromEntries(BUSINESS_AD_STARTERS.flatMap((ad) => Object.entries({
+  advertiser: ad.advertiser,
+  title: ad.title,
+  body: ad.body,
+  website: ad.website,
+  action: 'Visit advertiser website',
+  startsAt: '',
+  endsAt: '',
+  rotationSeconds: '8',
+  imageCount: '1',
+  position: ad.id.endsWith('-1') ? 'upper' : 'lower',
+  enabled: 'true',
+}).map(([field, value]) => [`businessAds.${ad.id}.${field}`, value])));
+const DEFAULT_BUSINESS_AD_MEDIA: Record<string, MediaAsset> = Object.fromEntries(BUSINESS_AD_STARTERS.map((ad) => [
+  `businessAds.${ad.id}.image-0`, { src: ad.image, alt: ad.alt },
+]));
+
 export const INITIAL_SITE_CONTENT: SiteContent = {
   home: {
     heroTitle: 'CODE Rx',
@@ -638,9 +666,9 @@ Last Updated: 22/03/2026` }
   },
   extras: DEFAULT_EXTRAS,
   customBlocks: [],
-  copy: DEFAULT_SITE_COPY,
+  copy: { ...DEFAULT_SITE_COPY, ...DEFAULT_BUSINESS_AD_COPY },
   links: DEFAULT_SITE_LINKS,
-  media: DEFAULT_MEDIA,
+  media: { ...DEFAULT_MEDIA, ...DEFAULT_BUSINESS_AD_MEDIA },
   design: DEFAULT_SITE_DESIGN,
 };
 

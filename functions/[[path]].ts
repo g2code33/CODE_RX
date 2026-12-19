@@ -1902,6 +1902,26 @@ app.get('/api/site-content', async (c) => {
   }
 });
 
+app.delete('/api/site-content/media', requireAuth, requireWebsitePermission('content.manage'), async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const key = typeof body?.key === 'string' ? body.key : '';
+  if (!/^business(Discover|SetupStudio)\.[a-zA-Z0-9_.-]{1,180}$/.test(key)) {
+    return c.json({ success: false, error: 'Only embedded Business images can be moved to the Recycle Bin here.' }, 400);
+  }
+  const rows = await dbRows<any>(c.env.DB.prepare('SELECT data FROM site_content WHERE id = 1'));
+  if (!rows[0]?.data) return c.json({ success: false, error: 'Site content is not available.' }, 404);
+  let content: any;
+  try { content = JSON.parse(rows[0].data); } catch { return c.json({ success: false, error: 'Site content is unreadable.' }, 500); }
+  const asset = content?.media?.[key];
+  if (!asset?.src) return c.json({ success: false, error: 'This embedded image no longer exists.' }, 404);
+  const actor = await actorFromContext(c);
+  const recycleId = await moveToRecycleBin(c.env.DB, actor, 'site_media_asset', key, `Business image · ${asset.alt || key}`, { key, asset });
+  delete content.media[key];
+  await c.env.DB.prepare('UPDATE site_content SET data = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1').bind(JSON.stringify(content)).run();
+  await audit(c.env.DB, actor, 'site_media_asset.recycled', 'site_media_asset', key, { recycleId });
+  return c.json({ success: true, message: 'Business image moved to PHANTOM Recycle Bin.' });
+});
+
 app.put('/api/site-content', requireAuth, requireWebsitePermission('content.manage'), async (c) => {
   try {
     const body = await c.req.json().catch(() => null);
@@ -5073,6 +5093,18 @@ const restoreRecycleBinItem = async (db: D1Database, item: any) => {
     }
     return;
   }
+  if (item.resource_type === 'site_media_asset') {
+    const key = typeof payload?.key === 'string' ? payload.key : '';
+    if (!/^business(Discover|SetupStudio)\.[a-zA-Z0-9_.-]{1,180}$/.test(key) || !payload?.asset?.src) throw new Error('The Business image snapshot is incomplete.');
+    const rows = await dbRows<any>(db.prepare('SELECT data FROM site_content WHERE id = 1'));
+    if (!rows[0]?.data) throw new Error('Site content is unavailable.');
+    const content = JSON.parse(rows[0].data);
+    content.media = content.media || {};
+    if (content.media[key]?.src) throw new Error('An image now uses this slot. Remove it before restoring the deleted image.');
+    content.media[key] = payload.asset;
+    await db.prepare('UPDATE site_content SET data = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1').bind(JSON.stringify(content)).run();
+    return;
+  }
   if (item.resource_type === 'notification_recipient') {
     const recipient = payload?.recipient;
     if (!recipient?.notification_id || !recipient?.member_profile_id) throw new Error('The inbox notification snapshot is incomplete.');
@@ -5119,6 +5151,19 @@ app.delete('/api/phantom/recycle-bin/:id', requireAuth, requirePhantom, async (c
   const rows = await dbRows<any>(c.env.DB.prepare('SELECT * FROM recycle_bin_items WHERE id = ?').bind(id));
   const item = rows[0];
   if (!item) return c.json({ success: false, error: 'Recycle-bin item not found.' }, 404);
+  if (item.resource_type === 'site_media_asset') {
+    try {
+      const payload = JSON.parse(item.payload_json || '{}');
+      const src = String(payload?.asset?.src || '');
+      const pathname = new URL(src, 'https://code-rx.invalid').pathname;
+      if (pathname.startsWith('/api/files/')) {
+        const key = pathname.slice('/api/files/'.length).split('/').map((part) => decodeURIComponent(part)).join('/');
+        if (key && !key.includes('..')) await c.env.BUCKET.delete(key);
+      }
+    } catch (error) {
+      console.warn('[code-rx] media object permanent-delete skipped:', error);
+    }
+  }
   await c.env.DB.prepare('DELETE FROM recycle_bin_items WHERE id = ?').bind(id).run();
   await audit(c.env.DB, await actorFromContext(c), 'recycle_bin.permanently_deleted', item.resource_type, item.resource_id, { recycleId: id, title: item.title });
   return c.json({ success: true, message: 'Recycle-bin item permanently deleted.' });

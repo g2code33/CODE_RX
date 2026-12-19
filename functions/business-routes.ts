@@ -346,7 +346,13 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
     // A category filter is passed through only when it is a plausible id, so a
     // malformed value returns an empty set rather than a SQL-shape surprise.
     const safeCategory = categoryId && /^[a-z0-9-]{1,40}$/i.test(categoryId) ? categoryId : undefined;
-    const rows = await listPublishedProducts(c.env, { categoryId: safeCategory });
+    // Keep response sizes bounded, but allow the public client to page through
+    // every published record as the catalogue grows beyond its first page.
+    const rawLimit = c.req.query('limit');
+    const rawOffset = c.req.query('offset');
+    const limit = rawLimit && /^\d{1,4}$/.test(rawLimit) ? Math.min(Math.max(Number(rawLimit), 1), 200) : undefined;
+    const offset = rawOffset && /^\d{1,6}$/.test(rawOffset) ? Math.min(Number(rawOffset), 20_000) : undefined;
+    const rows = await listPublishedProducts(c.env, { categoryId: safeCategory, limit, offset });
     const data = rows.map(toPublicProduct);
     return c.json({
       success: true,
@@ -814,7 +820,7 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
     if (/"(price|priceMinor|price_minor|unitPrice|total)"\s*:/.test(JSON.stringify(body.lines || []))) {
       return c.json({
         success: false,
-        error: 'A saved selection cannot contain prices. Prices are confirmed in your quotation.',
+        error: 'A saved selection cannot contain prices. Prices are confirmed in your price offer.',
       }, 400);
     }
 
@@ -1114,7 +1120,7 @@ export const registerBusinessRoutes = (app: Hono<any>) => {
       // so helps the person who mistyped it without revealing whether anything exists.
       return c.json({
         success: false,
-        error: 'That does not look like a reference. It should look like REQ-BUSINESS-2026-0001.',
+        error: 'That does not look like a reference. A Business request reference looks like REQ-BIZ-26-0001.',
         fields: { reference: 'Check the reference and try again.' },
       }, 422);
     }
