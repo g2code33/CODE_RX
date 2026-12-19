@@ -403,10 +403,9 @@ for (const dom of opened) {
     const page = await boot('/business');
     await page.waitFor(/Start smart and simple/i, 25_000);
     const doc = page.window.document;
-    // The redesigned homepage tells the same story as six crx-story scenes:
-    // SceneImage media states replace the old .biz-home-stage component, and
-    // the product/service flow is the published-catalogue scenes plus the
-    // setup route (or the Installation & Support offering in the opening orbit).
+    // The redesigned homepage tells the story in six editorial scenes.
+    // SceneImage media states replace the old .biz-home-stage component; the
+    // live catalogue, business contexts, showroom and enquiry are the flow.
     await page.waitForCondition(() => Boolean(doc.querySelector('.crx-story-image')), 25_000);
     const heroPhoto = doc.querySelector('.crx-story-opening-image img');
     check('/business: hero imagery is a published catalogue photo or an explicit no-photo state',
@@ -417,12 +416,14 @@ for (const dom of opened) {
     const storyText = story?.textContent || '';
     check('/business: product and service flow is present',
       Boolean(story)
-        && /published catalogue/i.test(storyText)
-        && (Boolean(doc.querySelector('a[href="/business/setup"]'))
-          || /installation & support/i.test(storyText)));
-    check('/business: a product enquiry route remains visible',
-      Array.from(doc.querySelectorAll('.biz a')).some((a) => /request a quotation/i.test(a.textContent || '')
-        && /\/business\/quotations#request$/.test(a.getAttribute('href') || '')));
+        && doc.querySelectorAll('.crx-story-scene').length === 6
+        && Boolean(doc.querySelector('a[href="/business/products"]'))
+        && Boolean(doc.querySelector('a[href="/business/businesses"]'))
+        && Boolean(doc.querySelector('a[href="/business/showroom"]')),
+      `${doc.querySelectorAll('.crx-story-scene').length} story scenes`);
+    check('/business: an Ask Price enquiry route remains visible',
+      Array.from(doc.querySelectorAll('.biz a')).some((a) => /ask price/i.test(a.textContent || '')
+        && /\/business\/quotations(?:#request)?$/.test(a.getAttribute('href') || '')));
     const body = page.body();
     check('/business: no cedi figure is printed', !/GH\u20B5\s*\d/i.test(body), (body.match(/GH\u20B5[^<]{0,20}/) || [''])[0]);
   }
@@ -506,9 +507,10 @@ for (const dom of opened) {
     const page = await boot('/business');
     await page.waitFor(/Start smart and simple/i, 25_000);
     const doc = page.window.document;
-    const bands = [...doc.querySelectorAll('.biz section')]
+    const bands = [...doc.querySelectorAll('.biz .crx-story-scene')]
       .map((section) => [...section.classList].find((c) => c.startsWith('biz-section--')) || '');
-    // Milestone 4 streamlines the landing page to six distinct editorial bands.
+    // The landing page is six distinct editorial scenes; unrelated ad/footer
+    // sections are deliberately not counted as story bands.
     check('/business: the landing page has six bands', bands.length === 6, bands.join(' '));
     // The division uses the Society website's own white/light language. Adjacent
     // bands alternate, with the dark cinematic stage contained inside the hero
@@ -548,7 +550,7 @@ for (const dom of opened) {
      * the list was the stale thing, not the link. Adding a page here is the only
      * reason to touch this line, so it is worth saying why it changed.
      */
-    const known = new Set(['/business', '/business/businesses', '/business/solutions',
+    const known = new Set(['/business', '/business/businesses', '/business/discover', '/business/solutions',
       '/business/products', '/business/setup', '/business/services',
       '/business/quotations', '/business/about', '/business/contact',
       '/business/showroom']);
