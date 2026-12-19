@@ -352,8 +352,10 @@ const ShellBody = ({
 
       <button
         ref={setupTriggerRef}
-        className={`biz-setup-fab${setupOpen ? ' is-open' : ''}`}
+        className={`biz-setup-fab${setupOpen ? ' is-open' : ''}${location.page === 'showroom' ? ' biz-setup-fab--showroom' : ''}`}
         type="button"
+        aria-label="Build Your Setup"
+        title="Build Your Setup"
         aria-expanded={setupOpen}
         aria-controls="biz-setup-overlay"
         onClick={() => {
@@ -361,9 +363,15 @@ const ShellBody = ({
           setSetupOpen((open) => !open);
         }}
       >
-        <Wrench aria-hidden="true" />
-        <span>Build Your Setup</span>
-        {setupOpen ? <X aria-hidden="true" /> : <ArrowUpRight aria-hidden="true" />}
+        {location.page === 'showroom' ? (
+          <img className="biz-setup-fab-logo" src="/CODE%20RX11.png" alt="" aria-hidden="true" />
+        ) : (
+          <>
+            <Wrench aria-hidden="true" />
+            <span>Build Your Setup</span>
+            {setupOpen ? <X aria-hidden="true" /> : <ArrowUpRight aria-hidden="true" />}
+          </>
+        )}
       </button>
 
       {location.page !== 'setup' && !selection.panelOpen && !setupOpen && (

@@ -371,7 +371,7 @@ for (const dom of opened) {
 // ---------------------------------------------------------------------------
 {
   const routes = ['/business', '/business/businesses', '/business/solutions',
-    '/business/services', '/business/about', '/business/contact', '/business/products'];
+    '/business/services', '/business/about', '/business/contact', '/business/products', '/business/showroom'];
   for (const route of routes) {
     const page = await boot(route);
     await page.waitForCondition(
@@ -383,6 +383,17 @@ for (const dom of opened) {
       !/Coding the Future of Pharmacy/i.test(page.body()), page.body().slice(0, 160));
     check(`${route}: document.title names the page`,
       /CodeRx Business Solutions/.test(page.window.document.title), page.window.document.title);
+    if (route === '/business/showroom') {
+      const setup = page.window.document.querySelector('.biz-setup-fab--showroom');
+      const logo = setup?.querySelector('.biz-setup-fab-logo');
+      check('/business/showroom: setup action is the spinning Code Rx logo only',
+        Boolean(logo)
+          && logo.getAttribute('src') === '/CODE%20RX11.png'
+          && html.includes('biz-showroom-logo-spin')
+          && !setup.querySelector('span, svg')
+          && setup.getAttribute('aria-label') === 'Build Your Setup',
+        setup?.outerHTML.slice(0, 220) || 'showroom setup action missing');
+    }
 
     // The door. `biz-member-portal` is the division's header control; it is
     // wired to the same handler the Society navbar uses.
