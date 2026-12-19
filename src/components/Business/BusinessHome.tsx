@@ -23,12 +23,14 @@ const SceneImage = ({
   loading = 'lazy',
   className = '',
   mediaUnavailable = false,
+  mediaLoading = false,
 }: {
   photo: PublicPhoto | null;
   product: PublicProduct | null;
   loading?: 'eager' | 'lazy';
   className?: string;
   mediaUnavailable?: boolean;
+  mediaLoading?: boolean;
 }) => {
   const [mediaFailed, setMediaFailed] = useState(false);
   useEffect(() => { setMediaFailed(false); }, [photo?.id]);
@@ -50,7 +52,7 @@ const SceneImage = ({
         <div className="crx-story-image-empty" role="status">
           <span>PHANTOM / PUBLIC MEDIA</span>
           <strong>{product?.name || 'Published product media'}</strong>
-          <small>{mediaFailed ? 'This published image could not be loaded.' : mediaUnavailable ? 'Published media is temporarily unavailable. Please try again shortly.' : product ? (product.tagline || product.summary || 'No photograph is published for this product.') : 'A product image will appear here when published.'}</small>
+          <small>{mediaFailed ? 'This published image could not be loaded.' : mediaUnavailable ? 'Published media is temporarily unavailable. Please try again shortly.' : mediaLoading ? 'Loading this product’s published photographs…' : product ? (product.tagline || product.summary || 'No photograph is published for this product.') : 'A product image will appear here when published.'}</small>
         </div>
       )}
     </div>
@@ -61,10 +63,12 @@ const FeaturedGallery = ({
   product,
   photos,
   mediaUnavailable,
+  mediaLoading,
 }: {
   product: PublicProduct | null;
   photos: PublicPhoto[];
   mediaUnavailable: boolean;
+  mediaLoading: boolean;
 }) => {
   const primary = photos.find((photo) => photo.isPrimary) || photos[0] || null;
   const [selectedId, setSelectedId] = useState<string | null>(primary?.id || null);
@@ -77,7 +81,7 @@ const FeaturedGallery = ({
 
   return (
     <div className="crx-story-gallery">
-      <SceneImage photo={selected} product={product} mediaUnavailable={mediaUnavailable} className="crx-story-hardware-photo" />
+      <SceneImage photo={selected} product={product} mediaUnavailable={mediaUnavailable} mediaLoading={mediaLoading} className="crx-story-hardware-photo" />
       {photos.length > 1 && (
         <div className="crx-story-gallery-choices" aria-label={`Published photographs of ${product?.name || 'this product'}`}>
           {photos.map((photo, index) => (
@@ -110,10 +114,11 @@ const FeaturedGallery = ({
 };
 
 export const BusinessHome = ({ media, copy }: { media?: Record<string, MediaAsset>; copy?: Record<string, string> }) => {
-  const { products, categories, catalogue, loading, error, retry: retryProducts } = usePublicCatalogue();
+  const { products, categories, catalogue, loading, enriching, error, retry: retryProducts } = usePublicCatalogue();
   const mediaUnavailable = Boolean(catalogue && !catalogue.media.galleryAvailable);
   const modelsUnavailable = Boolean(catalogue && !catalogue.media.modelsAvailable);
   const categoriesUnavailable = Boolean(catalogue && !catalogue.categoriesAvailable);
+  const mediaLoading = loading || enriching;
 
   const story = useMemo(() => {
     const categoryById = new Map(categories.map((category) => [category.id, category]));
@@ -178,13 +183,13 @@ export const BusinessHome = ({ media, copy }: { media?: Record<string, MediaAsse
             </div>
             <div className="crx-story-indexline" aria-label="Live products summary">
               <span><b>{loading ? '—' : products.length}</b> published products</span>
-              <span><b>{loading || categoriesUnavailable ? '—' : categories.length}</b> {categoriesUnavailable ? 'category listing unavailable' : 'categories'}</span>
-              <span><b>{loading || modelsUnavailable ? '—' : story.modelCount}</b> {modelsUnavailable ? '3D model listing unavailable' : `published 3D model${story.modelCount === 1 ? '' : 's'}`}</span>
+              <span><b>{mediaLoading || categoriesUnavailable ? '—' : categories.length}</b> {categoriesUnavailable ? 'category listing unavailable' : 'categories'}</span>
+              <span><b>{mediaLoading || modelsUnavailable ? '—' : story.modelCount}</b> {modelsUnavailable ? '3D model listing unavailable' : `published 3D model${story.modelCount === 1 ? '' : 's'}`}</span>
             </div>
           </div>
           <div className="crx-story-opening-art">
             <div className="crx-story-photo-label"><span>01 / PHANTOM PRODUCTS</span><span>{story.featuredProduct?.name || (loading ? 'Loading published media' : 'Media-led when available')}</span></div>
-            <SceneImage photo={featurePhoto} product={story.featuredProduct} loading="eager" mediaUnavailable={mediaUnavailable} className="crx-story-opening-image" />
+            <SceneImage photo={featurePhoto} product={story.featuredProduct} loading="eager" mediaUnavailable={mediaUnavailable} mediaLoading={mediaLoading} className="crx-story-opening-image" />
             <div className="crx-story-orbit-note" aria-label="Published PHANTOM categories">
               {categoriesUnavailable ? <span>Published categories could not be checked</span> : categories.map((category) => <span key={category.id}>{category.name}</span>)}
             </div>
@@ -209,6 +214,7 @@ export const BusinessHome = ({ media, copy }: { media?: Record<string, MediaAsse
                   product={story.featuredProduct}
                   photos={story.featuredProduct.photos || []}
                   mediaUnavailable={mediaUnavailable}
+                  mediaLoading={mediaLoading}
                 />
                 <div className="crx-story-hardware-caption">
                   <div className="crx-story-caption-number">PHANTOM / FEATURED</div>
@@ -228,7 +234,7 @@ export const BusinessHome = ({ media, copy }: { media?: Record<string, MediaAsse
                 </div>
               </div>
               <div className="crx-story-hardware-footer">
-                <p>{story.featuredProduct.photos?.length ? `${story.featuredProduct.photos.length} published photographs of ${story.featuredProduct.name}` : mediaUnavailable ? 'Published photo listings are temporarily unavailable.' : `No photograph is currently published for ${story.featuredProduct.name}.`}</p>
+                <p>{story.featuredProduct.photos?.length ? `${story.featuredProduct.photos.length} published photographs of ${story.featuredProduct.name}` : mediaUnavailable ? 'Published photo listings are temporarily unavailable.' : mediaLoading ? `Loading published photographs for ${story.featuredProduct.name}…` : `No photograph is currently published for ${story.featuredProduct.name}.`}</p>
                 <a href={businessPath('products')}>View all products <ArrowUpRight aria-hidden="true" /></a>
               </div>
               {story.additionalProducts.length > 0 && (
@@ -260,7 +266,7 @@ export const BusinessHome = ({ media, copy }: { media?: Record<string, MediaAsse
           <div className="crx-story-software-intro">
             <p className="crx-story-overline">03 <span>/</span> Business Software</p>
             <h2>Software,<br /><em>without theatre.</em></h2>
-            <p>{story.softwareMediaProduct ? 'Published product imagery appears alongside product descriptions.' : story.softwareProducts.length ? 'No product photograph is currently published for these software products, so this scene stays with their verified names and descriptions.' : loading ? 'Loading published software products and their media.' : 'No software products are currently published. This scene will adapt when PHANTOM publishes them.'}</p>
+            <p>{story.softwareMediaProduct ? 'Published product imagery appears alongside product descriptions.' : story.softwareProducts.length ? 'No product photograph is currently published for these software products, so this scene stays with their verified names and descriptions.' : mediaLoading ? 'Loading published software products and their media.' : 'No software products are currently published. This scene will adapt when PHANTOM publishes them.'}</p>
             <a className="crx-story-text-link" href={businessPath('products')}>Explore business software <ArrowRight aria-hidden="true" /></a>
           </div>
           <div className="crx-story-software-list" aria-label="Published software products">
@@ -272,7 +278,7 @@ export const BusinessHome = ({ media, copy }: { media?: Record<string, MediaAsse
                 <ArrowUpRight aria-hidden="true" />
               </a>
             )) : (
-              <div className="crx-story-text-state" role="status">{loading ? 'Loading published software…' : error ? 'Software products unavailable.' : 'No software products are published yet.'}</div>
+              <div className="crx-story-text-state" role="status">{mediaLoading ? 'Loading published software…' : error ? 'Software products unavailable.' : 'No software products are published yet.'}</div>
             )}
           </div>
         </BizContainer>
@@ -296,7 +302,7 @@ export const BusinessHome = ({ media, copy }: { media?: Record<string, MediaAsse
               ))}
             </div>
           ) : (
-            <p className="crx-story-text-state" role="status">{loading ? 'Loading published products contexts…' : 'No business contexts are available in the published products.'}</p>
+            <p className="crx-story-text-state" role="status">{mediaLoading ? 'Loading published products contexts…' : 'No business contexts are available in the published products.'}</p>
           )}
           <a className="crx-story-light-link" href={businessPath('businesses')}>Explore business contexts <ArrowRight aria-hidden="true" /></a>
         </BizContainer>
@@ -315,7 +321,7 @@ export const BusinessHome = ({ media, copy }: { media?: Record<string, MediaAsse
           <div className="crx-story-showroom-copy">
             <p className="crx-story-overline">05 <span>/</span> Showroom</p>
             <h2>Take a closer<br /><em>look around.</em></h2>
-            <p>{modelsUnavailable ? 'The published model listing could not be checked. Products remain available while the listing is rechecked.' : story.modelProduct ? `Explore ${story.modelCount} published product model${story.modelCount === 1 ? '' : 's'} in the CodeRx showroom.` : loading ? 'Checking which published products have 3D models.' : 'The CodeRx showroom opens when published 3D models are available; Products remain available meanwhile.'}</p>
+            <p>{modelsUnavailable ? 'The published model listing could not be checked. Products remain available while the listing is rechecked.' : story.modelProduct ? `Explore ${story.modelCount} published product model${story.modelCount === 1 ? '' : 's'} in the CodeRx showroom.` : mediaLoading ? 'Checking which published products have 3D models.' : 'The CodeRx showroom opens when published 3D models are available; Products remain available meanwhile.'}</p>
             <BizLinkButton to={story.modelProduct ? `${businessPath('showroom')}?product=${encodeURIComponent(story.modelProduct.publicId)}` : businessPath('showroom')} variant="primary" inline>Enter the showroom <ArrowUpRight aria-hidden="true" /></BizLinkButton>
             <small>The separate showroom remains lazy-loaded; this homepage does not start a 3D engine.</small>
           </div>

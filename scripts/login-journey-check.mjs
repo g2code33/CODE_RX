@@ -89,7 +89,7 @@ const opened = [];
 const bundle = /<script type="module"[^>]*>([\s\S]*?)<\/script>/.exec(html);
 if (!bundle) { console.log('FAIL — the shipped page carries no application bundle'); process.exit(1); }
 
-const boot = async (address, { token = null, storedUser = null, reducedMotion = false } = {}) => {
+const boot = async (address, { token = null, storedUser = null, reducedMotion = false, delayedApiPaths = [], apiDelayMs = 0, mockProgressiveProducts = false } = {}) => {
   // Two address families: hash routes (`#about`) and real paths (`/business`).
   // A path is already absolute from the origin, a hash is not.
   const pageUrl = address.startsWith('/') ? `${BASE}${address}` : `${BASE}/${address}`;
@@ -114,11 +114,31 @@ const boot = async (address, { token = null, storedUser = null, reducedMotion = 
   const nodeFetch = globalThis.__codeRxNodeFetch || globalThis.fetch;
   globalThis.__codeRxNodeFetch = nodeFetch;
   let visitorSeq = Math.floor(Math.random() * 200);
-  const localFetch = (input, init) => {
+  const pendingApiDelays = new Set();
+  const localFetch = async (input, init) => {
+    const url = new URL(typeof input === 'string' ? input : input.url, pageUrl);
+    if (delayedApiPaths.includes(url.pathname)) {
+      pendingApiDelays.add(url.pathname);
+      await new Promise((resolve) => setTimeout(resolve, apiDelayMs));
+      pendingApiDelays.delete(url.pathname);
+    }
+    if (mockProgressiveProducts && url.pathname === '/api/business/products' && url.searchParams.get('for') === 'public') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: [{
+          publicId: 'progressive-test-terminal', categoryId: 'hardware', slug: 'progressive-test-terminal',
+          sku: 'TEST-001', name: 'Progressive Test Terminal', tagline: 'Ready before media indexes.',
+          summary: 'This item should appear while optional product indexes are still loading.',
+          description: null, outcomes: [], audience: [], mediaKind: 'none', primaryMediaId: null,
+          specs: {}, features: [], warranty: null, leadTime: null, sourceReference: null,
+          status: 'published', updatedAt: null,
+        }],
+        meta: { count: 1, priced: 0, category: null },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
     const headers = new Headers(typeof init === 'object' && init ? init.headers : undefined);
     headers.set('cf-connecting-ip', `198.51.100.${(visitorSeq = (visitorSeq + 1) % 250) + 1}`);
-    return nodeFetch(new URL(typeof input === 'string' ? input : input.url, pageUrl),
-      { ...(typeof init === 'object' && init ? init : {}), headers });
+    return nodeFetch(url, { ...(typeof init === 'object' && init ? init : {}), headers });
   };
   window.fetch = localFetch;
   globalThis.fetch = localFetch;
@@ -187,7 +207,7 @@ const boot = async (address, { token = null, storedUser = null, reducedMotion = 
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(el, value);
     el.dispatchEvent(new window.Event('input', { bubbles: true }));
   };
-  return { window, body, wait, waitFor, waitForCondition, setNativeValue, jsdomErrors };
+  return { window, body, wait, waitFor, waitForCondition, setNativeValue, jsdomErrors, pendingApiDelays };
 };
 
 /** Opens the sign-in dialog the way a person does: the Member Portal control. */
@@ -407,6 +427,29 @@ for (const dom of opened) {
     const form = page.window.document.querySelector('[role="dialog"]');
     check(`${route}: the login page asks for a password`,
       Boolean(form?.querySelector('input[type="password"]')), (form?.textContent || '').slice(0, 100));
+  }
+
+  // Core product rows should become visible before slower optional photo/model
+  // indexes finish. This holds those indexes back deliberately and supplies one
+  // public product so the regression check is independent of live catalogue data.
+  {
+    const delayed = ['/api/business/categories', '/api/business/products/gallery', '/api/business/products/models'];
+    const page = await boot('/business', {
+      delayedApiPaths: delayed,
+      apiDelayMs: 4_500,
+      mockProgressiveProducts: true,
+    });
+    const doc = page.window.document;
+    const earlyProduct = await page.waitForCondition(() => {
+      const name = doc.querySelector('.crx-story-hardware-caption h3')?.textContent || '';
+      const photoStatus = doc.querySelector('.crx-story-opening-image .crx-story-image-empty small')?.textContent || '';
+      return name.includes('Progressive Test Terminal')
+        && /Loading this product/.test(photoStatus)
+        && page.pendingApiDelays.has('/api/business/products/gallery');
+    }, 2_500);
+    check('/business: published products appear before optional media and category indexes finish',
+      earlyProduct,
+      page.body().slice(0, 240));
   }
 
   // The cinematic stage uses only media returned by the public PHANTOM feed.

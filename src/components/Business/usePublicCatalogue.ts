@@ -13,6 +13,7 @@ import { businessApi, type PublicCatalogue } from '../../lib/business/api';
 export const usePublicCatalogue = () => {
   const [catalogue, setCatalogue] = useState<PublicCatalogue | null>(null);
   const [loading, setLoading] = useState(true);
+  const [enriching, setEnriching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const hasDataRef = useRef(false);
@@ -26,7 +27,14 @@ export const usePublicCatalogue = () => {
       if (force) businessApi.clearCache();
       inFlight = true;
       if (!hasDataRef.current) setLoading(true);
-      void businessApi.publicCatalogue().then((result) => {
+      void businessApi.publicCatalogue((progress) => {
+        if (!active) return;
+        setCatalogue(progress);
+        hasDataRef.current = true;
+        setError(null);
+        setLoading(false);
+        setEnriching(true);
+      }).then((result) => {
         if (!active) return;
         if (result.ok) {
           setCatalogue(result.data);
@@ -37,7 +45,10 @@ export const usePublicCatalogue = () => {
         }
       }).finally(() => {
         inFlight = false;
-        if (active) setLoading(false);
+        if (active) {
+          setLoading(false);
+          setEnriching(false);
+        }
       });
     };
 
@@ -59,5 +70,5 @@ export const usePublicCatalogue = () => {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attempt]);
 
-  return { catalogue, products: catalogue?.products || [], categories: catalogue?.categories || [], loading, error, retry };
+  return { catalogue, products: catalogue?.products || [], categories: catalogue?.categories || [], loading, enriching, error, retry };
 };

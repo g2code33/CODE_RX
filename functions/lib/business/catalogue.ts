@@ -213,6 +213,7 @@ const STAND_MEDIA_SQL = `(
 )`;
 
 let schemaApplied: WeakSet<object> | null = null;
+let schemaApplying: WeakMap<object, Promise<boolean>> | null = null;
 
 /**
  * Create the catalogue tables and seed them, once per isolate.
@@ -226,7 +227,7 @@ let schemaApplied: WeakSet<object> | null = null;
  * ("no products yet") rather than the whole API answering 500. That is the same
  * posture `ensureSchema` takes elsewhere in this codebase.
  */
-export const ensureBusinessCatalogue = async (env: Env): Promise<boolean> => {
+const initializeBusinessCatalogue = async (env: Env): Promise<boolean> => {
   const db = env?.DB;
   if (!db) return false;
 
@@ -399,6 +400,32 @@ export const ensureBusinessCatalogue = async (env: Env): Promise<boolean> => {
   } catch (error: any) {
     console.error('[code-rx] business catalogue seed failed (routes answer honestly):', error?.message || error);
     return false;
+  }
+};
+
+/**
+ * Share the first catalogue bootstrap across concurrent public requests in a
+ * cold Worker isolate. The homepage asks for products, categories, photos, and
+ * models together; running the full idempotent DDL/seed sequence four times at
+ * once made the product list wait behind its own duplicate setup work.
+ */
+export const ensureBusinessCatalogue = async (env: Env): Promise<boolean> => {
+  const db = env?.DB;
+  if (!db) return false;
+  const key = db as unknown as object;
+  schemaApplied = schemaApplied || new WeakSet<object>();
+  if (schemaApplied.has(key)) return true;
+
+  schemaApplying = schemaApplying || new WeakMap<object, Promise<boolean>>();
+  const active = schemaApplying.get(key);
+  if (active) return active;
+
+  const initialization = initializeBusinessCatalogue(env);
+  schemaApplying.set(key, initialization);
+  try {
+    return await initialization;
+  } finally {
+    if (schemaApplying.get(key) === initialization) schemaApplying.delete(key);
   }
 };
 
