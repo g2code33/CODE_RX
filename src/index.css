@@ -6441,7 +6441,7 @@ body.biz-nav-open .biz-sel-trigger { display: none; }
   text-decoration: none;
   transition: transform 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
 }
-.biz-setup-fab > svg:first-child { width: 1rem; height: 1rem; color: #b8ff3d; }
+.biz-setup-fab > svg:first-child { width: 1rem; height: 1rem; color: var(--biz-stage-ink-lime); }
 .biz-setup-fab > svg:last-child { width: 0.9rem; height: 0.9rem; opacity: 0.72; }
 .biz-setup-fab:hover { transform: translateY(-2px); background: #173421; box-shadow: 0 16px 40px rgba(4,18,10,.3); }
 .biz-setup-fab:focus-visible { outline: 3px solid #b8ff3d; outline-offset: 3px; }

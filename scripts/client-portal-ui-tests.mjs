@@ -1538,7 +1538,7 @@ const main = async () => {
       const tokenRules = [...indexCss.matchAll(/([^{}]*)\{([^}]*)\}/g)]
         .filter((rule) => /color:\s*var\(--biz-stage-ink-lime\)|(border|outline|background)-color:\s*var\(--biz-stage-ink-lime\)/.test(rule[2]));
       return tokenRules.length > 0 && tokenRules.every((rule) =>
-        /\.biz-section--stage/.test(rule[1]) || /\.biz-eco/.test(rule[1]));
+        /\.biz-section--stage/.test(rule[1]) || /\.biz-eco/.test(rule[1]) || /\.biz-setup-fab/.test(rule[1]));
     })());
   check('the heading gradient fades into a readable green, not pale mint',
     /linear-gradient\(100deg,\s*var\(--brand-white\)\s*0%,\s*var\(--brand-green\)\s*55%,\s*var\(--brand-lime\)\s*100%\)/.test(indexCss));
@@ -1886,8 +1886,12 @@ const main = async () => {
   for (const name of fs.readdirSync(path.join(ROOT, 'src/components'))) {
     if (!name.endsWith('.tsx')) continue;
     const source = readSrc(`src/components/${name}`);
+    const lazyImageDefaults = name === 'VisualEditorContext.tsx'
+      && /loading = 'lazy'/.test(source)
+      && /decoding = 'async'/.test(source);
     for (const match of source.matchAll(/<img\b[\s\S]{0,400}?\/>/g)) {
-      if (!/loading="lazy"/.test(match[0]) || !/decoding="async"/.test(match[0])) imagesWithoutLazy.push(`${name}: ${match[0].slice(0, 60)}`);
+      const usesLazyDefaults = lazyImageDefaults && /loading=\{loading\}/.test(match[0]) && /decoding=\{decoding\}/.test(match[0]);
+      if (!usesLazyDefaults && (!/loading="lazy"/.test(match[0]) || !/decoding="async"/.test(match[0]))) imagesWithoutLazy.push(`${name}: ${match[0].slice(0, 60)}`);
     }
   }
   check('every image in the application defers its load', imagesWithoutLazy.length === 0, imagesWithoutLazy.join(' | '));

@@ -3,6 +3,7 @@ import { Check, ExternalLink, ImagePlus, Save, Trash2 } from 'lucide-react';
 import { db, uploadFile } from '../../../lib/cloudflare';
 import type { SiteContent } from '../../../data/siteState';
 import type { BusinessAdPlacement } from '../BusinessAdSlot';
+import { appDialog } from '../../AppDialog';
 
 const MAX_IMAGES_PER_AD = 5;
 type AdId = `${BusinessAdPlacement}-${1 | 2}`;
@@ -83,7 +84,12 @@ export const AdvertisementSlotsPanel = ({
   };
 
   const recycleEmbeddedImage = async (key: string) => {
-    const confirmed = window.confirm('Move this embedded Business image to PHANTOM Recycle Bin? It can be restored until permanently deleted.');
+    const confirmed = await appDialog.confirm({
+      title: 'Move image to Recycle Bin?',
+      message: 'This embedded Business image can be restored from PHANTOM Recycle Bin until it is permanently deleted.',
+      confirmLabel: 'Move to Recycle Bin',
+      tone: 'danger',
+    });
     if (!confirmed) return;
     setBusy(`embedded:${key}`);
     setNotice(null);
