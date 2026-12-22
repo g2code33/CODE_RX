@@ -427,6 +427,15 @@ check('the panel respects prefers-reduced-motion',
   /useReducedMotion/.test(panelSource) && /prefers-reduced-motion/.test(readFileSync(path.join(process.cwd(), 'src/index.css'), 'utf8')));
 
 check('the Studio shows six steps', /Step \{step\} of 6/.test(studioSource));
+check('the requirements step offers monthly, yearly and own-it software price options',
+  /Software Prices/.test(studioSource)
+    && ['Monthly', 'Yearly', 'Own it'].every((label) => studioSource.includes(`label: '${label}'`)));
+check('each software price option has a named quantity control',
+  /aria-label=\{`\$\{option\.label\} software quantity`\}/.test(studioSource)
+    && /className="biz-studio-pricing-quantity"[\s\S]*?type="number"/.test(studioSource));
+check('selected software prices and license quantities appear in Review',
+  /selectedSoftwarePrices\.map/.test(studioSource)
+    && /licenses/.test(studioSource));
 check('the Studio can be walked backwards', /goBack/.test(studioCopy) && /const goBack/.test(studioSource));
 check('the Studio lets a customer jump back to an earlier step',
   /canGoTo/.test(studioSource) && /setStep\(entry\.id\)/.test(studioSource));

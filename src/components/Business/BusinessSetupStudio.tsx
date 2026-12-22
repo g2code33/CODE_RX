@@ -83,6 +83,12 @@ const REQUIREMENTS = [
   },
 ] as const;
 
+const SOFTWARE_PRICE_OPTIONS = [
+  { key: 'softwareMonthly', label: 'Monthly' },
+  { key: 'softwareYearly', label: 'Yearly' },
+  { key: 'softwareOwnIt', label: 'Own it' },
+] as const;
+
 const BUSINESS_TYPE_IMAGES: Record<string, string> = {
   retail: '/discover-businesses.jpg',
   pharmacies: '/discover-businesses-operations.jpg',
@@ -167,6 +173,22 @@ export const BusinessSetupStudio = ({ media }: { media?: Record<string, MediaAss
     const product = products.find((entry) => entry.publicId === line.publicId);
     return product?.categoryId || '';
   }).filter(Boolean))];
+  const selectedSoftwarePrices = SOFTWARE_PRICE_OPTIONS.flatMap((option) => {
+    if (state.studio.requirements[option.key] !== 'true') return [];
+    const rawQuantity = state.studio.requirements[`${option.key}Qty`] || '1';
+    const quantity = Math.max(1, Math.min(999, Math.floor(Number(rawQuantity) || 1)));
+    return [{ ...option, quantity }];
+  });
+
+  const setSoftwarePriceQuantity = (key: string, rawValue: string) => {
+    if (rawValue === '') {
+      setRequirement(`${key}Qty`, '');
+      return;
+    }
+    const value = Number(rawValue);
+    if (!Number.isFinite(value)) return;
+    setRequirement(`${key}Qty`, String(Math.max(1, Math.min(999, Math.floor(value)))));
+  };
 
   // --- readiness ---------------------------------------------------------
   // The roadmap is explicit: name the exact missing things, never "please fill
@@ -347,6 +369,50 @@ export const BusinessSetupStudio = ({ media }: { media?: Record<string, MediaAss
                           </fieldset>
                         ))}
                       </div>
+
+                      <section className="biz-studio-pricing mt-6" aria-labelledby="biz-studio-software-prices">
+                        <h3 id="biz-studio-software-prices" className="biz-studio-pricing-title">Software Prices</h3>
+                        <div className="biz-studio-pricing-head" aria-hidden="true">
+                          <span>Plan</span><span>Qty</span>
+                        </div>
+                        {SOFTWARE_PRICE_OPTIONS.map((option) => {
+                          const selected = state.studio.requirements[option.key] === 'true';
+                          const quantityKey = `${option.key}Qty`;
+                          const quantity = state.studio.requirements[quantityKey] ?? '1';
+                          return (
+                            <div className="biz-studio-pricing-row" key={option.key}>
+                              <label className="biz-studio-pricing-option">
+                                <input
+                                  type="checkbox"
+                                  checked={selected}
+                                  onChange={(event) => {
+                                    setRequirement(option.key, event.target.checked ? 'true' : '');
+                                    if (event.target.checked && !state.studio.requirements[quantityKey]) {
+                                      setRequirement(quantityKey, '1');
+                                    }
+                                  }}
+                                />
+                                <span>{option.label}</span>
+                              </label>
+                              <input
+                                className="biz-studio-pricing-quantity"
+                                type="number"
+                                min={1}
+                                max={999}
+                                step={1}
+                                inputMode="numeric"
+                                aria-label={`${option.label} software quantity`}
+                                value={quantity}
+                                disabled={!selected}
+                                onChange={(event) => setSoftwarePriceQuantity(option.key, event.target.value)}
+                                onBlur={() => {
+                                  if (!state.studio.requirements[quantityKey]) setRequirement(quantityKey, '1');
+                                }}
+                              />
+                            </div>
+                          );
+                        })}
+                      </section>
                     </div>
                   )}
 
@@ -559,7 +625,7 @@ export const BusinessSetupStudio = ({ media }: { media?: Record<string, MediaAss
                     <div>
                       <h2 className="biz-h2">Review</h2>
 
-                      {state.studio.requirements && Object.keys(state.studio.requirements).length > 0 && (
+                      {REQUIREMENTS.some((question) => state.studio.requirements[question.key]) && (
                         <div className="biz-studio-summary-block mt-5">
                           <ul className="mt-1 list-none space-y-1 p-0">
                             {REQUIREMENTS.map((question) => {
@@ -569,6 +635,18 @@ export const BusinessSetupStudio = ({ media }: { media?: Record<string, MediaAss
                                 <li key={question.key} className="biz-small"><strong>{answer}</strong></li>
                               );
                             })}
+                          </ul>
+                        </div>
+                      )}
+                      {selectedSoftwarePrices.length > 0 && (
+                        <div className="biz-studio-summary-block mt-4">
+                          <p className="biz-eyebrow">Software prices</p>
+                          <ul className="mt-2 list-none space-y-1 p-0">
+                            {selectedSoftwarePrices.map((option) => (
+                              <li key={option.key} className="biz-small">
+                                <strong>{option.label}</strong> · {option.quantity} {option.quantity === 1 ? 'license' : 'licenses'}
+                              </li>
+                            ))}
                           </ul>
                         </div>
                       )}
@@ -692,6 +770,16 @@ export const BusinessSetupStudio = ({ media }: { media?: Record<string, MediaAss
                     )}
                   </ul>
                 </>
+              )}
+              {selectedSoftwarePrices.length > 0 && (
+                <div className="biz-studio-summary-block mt-3">
+                  <p className="biz-eyebrow">Software prices</p>
+                  <ul className="mt-2 list-none space-y-1 p-0">
+                    {selectedSoftwarePrices.map((option) => (
+                      <li key={option.key} className="biz-small">{option.label} · {option.quantity} {option.quantity === 1 ? 'license' : 'licenses'}</li>
+                    ))}
+                  </ul>
+                </div>
               )}
               <div className="mt-3">
                 <BizChip>{businessType === 'custom' ? customBusinessType || 'Custom' : businessType ? businessTypeLabel(businessType) : 'No business type yet'}</BizChip>
