@@ -429,6 +429,48 @@ for (const dom of opened) {
       Boolean(form?.querySelector('input[type="password"]')), (form?.textContent || '').slice(0, 100));
   }
 
+  // The new software-price requirements are interactive, quantity-aware, and
+  // survive to the Review before the customer asks for a price offer.
+  {
+    const page = await boot('/business/setup');
+    const doc = page.window.document;
+    const studioHeading = () => doc.querySelector('.biz-studio-main h1, .biz-studio-main h2')?.textContent || '';
+    const wizardReady = await page.waitForCondition(() => Boolean(studioHeading()));
+    check('/business/setup: direct link opens the setup wizard', wizardReady);
+    const currentHeading = studioHeading();
+    if (/Choose a business/i.test(currentHeading)) {
+      doc.querySelector('.biz-studio-type')?.click();
+      await page.waitForCondition(() => doc.querySelector('.biz-studio-type')?.getAttribute('aria-pressed') === 'true');
+      doc.querySelector('.biz-studio-controls .biz-btn--primary')?.click();
+      await page.waitForCondition(() => /Requirements/.test(studioHeading()));
+    }
+    const requirementsReady = await page.waitForCondition(() => /Requirements/.test(studioHeading()));
+    check('setup Requirements includes Software Prices choices',
+      requirementsReady && doc.querySelectorAll('.biz-studio-pricing-row input[type="checkbox"]').length === 3);
+
+    const monthly = doc.querySelector('.biz-studio-pricing-row input[type="checkbox"]');
+    const monthlyQuantity = doc.querySelector('input[aria-label="Monthly software quantity"]');
+    if (monthly && monthlyQuantity) {
+      monthly.click();
+      await page.waitForCondition(() => !monthlyQuantity.disabled);
+      page.setNativeValue(monthlyQuantity, '4');
+      monthlyQuantity.dispatchEvent(new page.window.Event('change', { bubbles: true }));
+    }
+    const yearly = doc.querySelectorAll('.biz-studio-pricing-row input[type="checkbox"]')[1];
+    yearly?.click();
+    const moveTo = async (heading) => {
+      doc.querySelector('.biz-studio-controls .biz-btn--primary')?.click();
+      return page.waitForCondition(() => heading.test(studioHeading()), 8_000);
+    };
+    await moveTo(/Choose solutions/i);
+    await moveTo(/Configure/i);
+    const reviewed = await moveTo(/Review/i);
+    const reviewText = doc.querySelector('.biz-studio-main')?.textContent || '';
+    check('selected software billing plans and quantities appear in Review',
+      reviewed && /Monthly/.test(reviewText) && /4 licenses/.test(reviewText) && /Yearly/.test(reviewText),
+      reviewText.slice(0, 260));
+  }
+
   // Core product rows should become visible before slower optional photo/model
   // indexes finish. This holds those indexes back deliberately and supplies one
   // public product so the regression check is independent of live catalogue data.
