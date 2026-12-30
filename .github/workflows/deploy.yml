@@ -235,32 +235,34 @@ jobs:
       - name: Production self-test
         if: steps.creds.outputs.available == 'true'
         run: |
-          # Two questions, both answered by production itself:
-          #   is it healthy, and is the bundle it is serving the one this job
-          #   just uploaded? A deploy step can succeed while the address still
-          #   serves an older bundle, and that must not be read as "the fix did
-          #   not work".
+          # Verify the two deployed surfaces independently: the API's own
+          # diagnostics, and the actual static HTML containing this build's
+          # bundle ID. Do not hard-code a release marker here; FRESH_BUILD in
+          # main.tsx is the single source of truth and changes between releases.
+          EXPECTED=$(sed -n 's/.*const FRESH_BUILD = "\([^"]*\)";.*/\1/p' src/main.tsx)
+          if [ -z "$EXPECTED" ]; then
+            echo "::error::Could not read FRESH_BUILD from src/main.tsx."
+            exit 1
+          fi
           for attempt in 1 2 3 4 5 6; do
             BODY=$(curl -s --max-time 30 https://coderxsociety.pages.dev/api/diagnostics || true)
+            HTML=$(curl -s --max-time 30 https://coderxsociety.pages.dev/ || true)
             if [ -n "$BODY" ]; then
               echo "$BODY" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('report',''))" || true
               HEALTHY=$(echo "$BODY" | python3 -c "import sys,json; print('yes' if json.load(sys.stdin).get('healthy') else 'no')" 2>/dev/null || echo no)
-              DEPLOYED=$(echo "$BODY" | python3 -c "import sys,json; print(json.load(sys.stdin).get('deployedBuild',''))" 2>/dev/null || echo '')
-              if [ "$HEALTHY" = "yes" ]; then
-                case "$DEPLOYED" in
-                  2026-11-17-portal-door*|*portal-door*)
-                    echo "PRODUCTION OK: healthy and serving bundle '$DEPLOYED'."
-                    exit 0 ;;
-                  *)
-                    echo "::warning::production is healthy but its bundle marker reads '$DEPLOYED' (attempt $attempt)." ;;
-                esac
+              if [ "$HEALTHY" = "yes" ] && printf '%s' "$HTML" | grep -Fq "$EXPECTED"; then
+                echo "PRODUCTION OK: API healthy and HTML serves build '$EXPECTED'."
+                exit 0
+              fi
+              if [ "$HEALTHY" != "yes" ]; then
+                echo "::warning::production API is not healthy yet (attempt $attempt)."
               else
-                echo "::warning::production is not healthy yet (attempt $attempt) — this normally clears on the first request after a deploy."
+                echo "::warning::production HTML does not yet contain expected build '$EXPECTED' (attempt $attempt)."
               fi
             fi
             sleep 20
           done
-          echo "::error::Production did not report a healthy API serving the bundle this job deployed."
+          echo "::error::Production did not report a healthy API serving the bundle this job built."
           curl -s --max-time 30 https://coderxsociety.pages.dev/api/diagnostics || true
           exit 1
 
