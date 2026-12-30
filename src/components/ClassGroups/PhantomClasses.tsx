@@ -30,13 +30,14 @@ const formatWhen = (value: unknown) => {
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 };
 
-type Tab = 'overview' | 'policies' | 'applications' | 'classes' | 'sensitive' | 'rechoose' | 'moves' | 'force-get' | 'delegation' | 'disputes' | 'organizers' | 'audit';
+type Tab = 'overview' | 'policies' | 'applications' | 'classes' | 'collections' | 'sensitive' | 'rechoose' | 'moves' | 'force-get' | 'delegation' | 'disputes' | 'organizers' | 'audit';
 
 const TABS: Array<[Tab, string]> = [
   ['overview', 'Overview'],
   ['policies', 'Module settings'],
   ['applications', 'Organizer applications'],
   ['classes', 'Class approvals'],
+  ['collections', 'Collection approvals'],
   ['sensitive', 'Sensitive changes'],
   ['rechoose', 'Re-choose requests'],
   ['moves', 'Moves & swaps'],
@@ -51,7 +52,7 @@ const TABS: Array<[Tab, string]> = [
  * The sections where PHANTOM actually decides something. The rest only report,
  * so the queue chip counts these and nothing else.
  */
-const QUEUE_TABS: Tab[] = ['applications', 'classes', 'sensitive', 'rechoose', 'moves', 'force-get', 'disputes'];
+const QUEUE_TABS: Tab[] = ['applications', 'classes', 'collections', 'sensitive', 'rechoose', 'moves', 'force-get', 'disputes'];
 
 type PhantomRows = Record<Tab, any[] | undefined>;
 
@@ -235,6 +236,7 @@ export const PhantomClassGroups = ({ onExit, embedded, onAttentionChange }: {
       policies: () => cgm.phantomPolicies(),
       applications: () => cgm.phantomOrganizerApplications(),
       classes: () => cgm.phantomClasses(),
+      collections: () => cgm.phantomCollections(),
       sensitive: () => cgm.phantomSensitiveChanges(),
       rechoose: () => cgm.phantomRechooseRequests(),
       moves: () => cgm.phantomMoveRequests(),
@@ -456,6 +458,36 @@ export const PhantomClassGroups = ({ onExit, embedded, onAttentionChange }: {
                   )}
                 </>
               )}
+            />
+          )}
+
+          {tab === 'collections' && (
+            <ListBlock title="Collection approvals" rows={rows.collections} emptyText="No shared workspaces await review."
+              render={(row) => {
+                const classSources: any[] = row.sources?.classes || [];
+                const groupSources: any[] = row.sources?.groups || [];
+                const sourceSummary = [
+                  ...classSources.map((source) => ({ key: `class-${source.relationship_id}`, label: `${source.name} · ${source.code || `class ${source.class_id}`} · ${source.institution || '—'}`, status: source.source_status, linkStatus: source.status })),
+                  ...groupSources.map((source) => ({ key: `group-${source.relationship_id}`, label: `${source.group_name || `Group ${source.position}`} · ${source.activity_name || 'activity'} · ${source.class_name} (${source.class_code})`, status: source.source_status, linkStatus: source.status })),
+                ];
+                return (
+                  <>
+                    <div className="min-w-0">
+                      <p className="text-sm font-black text-slate-800">{row.name} <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-black uppercase text-amber-800">{row.status}</span></p>
+                      <p className="text-[11px] font-semibold text-slate-400">{row.kind === 'classes' ? 'Class collection' : 'Group collection'} · submitted by {row.created_by_label || 'organizer'} · {formatWhen(row.updated_at || row.created_at)}</p>
+                      {row.description && <p className="mt-1 text-xs text-slate-600">{row.description}</p>}
+                      <div className="mt-2 rounded-xl bg-slate-50 p-3">
+                        <p className="text-[9px] font-black uppercase tracking-wider text-slate-500">Linked original sources ({sourceSummary.length})</p>
+                        {sourceSummary.length ? <ul className="mt-1 space-y-1">{sourceSummary.map((source) => <li key={source.key} className="text-[11px] font-semibold text-slate-700">{source.label} <span className={source.status === 'active' && source.linkStatus === 'active' ? 'text-emerald-700' : 'text-rose-700'}>· {source.status === 'active' ? source.linkStatus : `source ${source.status}`}</span></li>)}</ul> : <p className="mt-1 text-xs font-semibold text-rose-700">No active source links. Approval will be refused until valid sources are restored.</p>}
+                      </div>
+                    </div>
+                    {row.status === 'pending' && <div className="flex flex-wrap gap-1.5">
+                      <button type="button" disabled={busy} className="cgm-primary-button" onClick={() => void act(() => cgm.phantomCollectionAction(Number(row.id), 'approve'), `${row.name} approved and activated.`)}>Approve collection</button>
+                      <button type="button" disabled={busy} className="mini-button text-red-600" onClick={async () => { const reason = await appDialog.prompt({ title: 'Reject this collection', label: 'Rejection reason', multiline: true, confirmLabel: 'Reject' }); if (reason !== null) await act(() => cgm.phantomCollectionAction(Number(row.id), 'reject', reason || undefined), 'Collection rejected.'); }}>Reject</button>
+                    </div>}
+                  </>
+                );
+              }}
             />
           )}
 

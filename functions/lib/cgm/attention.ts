@@ -44,6 +44,7 @@ export const PHANTOM_ATTENTION_TABS: PhantomAttentionTab[] = [
   { key: 'policies', label: 'Module settings', queue: false, table: 'cgm_audit', arrivalSql: "action = 'cgm.module.policy'" },
   { key: 'applications', label: 'Organizer applications', queue: true, table: 'cgm_organizer_applications', pendingSql: "status IN ('pending','email_verified')" },
   { key: 'classes', label: 'Class approvals', queue: true, table: 'cgm_classes', pendingSql: "status = 'pending'" },
+  { key: 'collections', label: 'Collection approvals', queue: true, table: 'cgm_collections', pendingSql: "status = 'pending'" },
   { key: 'sensitive', label: 'Sensitive changes', queue: true, table: 'cgm_profile_change_requests', pendingSql: "status = 'pending' AND field IN ('gender','index_number','phone')" },
   { key: 'rechoose', label: 'Re-choose requests', queue: true, table: 'cgm_rechoose_requests', pendingSql: "status = 'pending'" },
   // Organizers no longer move or swap members directly: those are requests

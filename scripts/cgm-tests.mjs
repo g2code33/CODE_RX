@@ -5600,18 +5600,18 @@ check('44.1 — PHANTOM can read its own attention board', Boolean(phantomToken)
 const freshBoard = (await attentionOf()).board;
 check('44.2 — the board lists every oversight section, in panel order, labelled',
   JSON.stringify((freshBoard.tabs || []).map((tab) => tab.key))
-  === JSON.stringify(['overview', 'policies', 'applications', 'classes', 'sensitive', 'rechoose', 'moves', 'force-get', 'delegation', 'disputes', 'organizers', 'audit'])
+  === JSON.stringify(['overview', 'policies', 'applications', 'classes', 'collections', 'sensitive', 'rechoose', 'moves', 'force-get', 'delegation', 'disputes', 'organizers', 'audit'])
   && (freshBoard.tabs || []).every((tab) => typeof tab.label === 'string' && tab.label.length > 0),
   JSON.stringify((freshBoard.tabs || []).map((tab) => tab.key)));
 check('44.3 — every queue tab carries a numeric pending and unseen count',
-  ['applications', 'classes', 'sensitive', 'rechoose', 'moves', 'force-get', 'disputes'].every((key) => {
+  ['applications', 'classes', 'collections', 'sensitive', 'rechoose', 'moves', 'force-get', 'disputes'].every((key) => {
     const tab = attentionTab(freshBoard, key);
     return tab.queue === true && Number.isInteger(tab.pending) && Number.isInteger(tab.unseen);
   }) && ['overview', 'policies', 'organizers', 'audit', 'delegation'].every((key) => attentionTab(freshBoard, key).queue === false),
   JSON.stringify(freshBoard.tabs || []));
 check('44.4 — the counts are read from the queue tables, not invented',
   (freshBoard.tabs || []).filter((tab) => tab.queue).every((tab) => {
-    const tables = { applications: "cgm_organizer_applications WHERE status IN ('pending','email_verified')", classes: "cgm_classes WHERE status = 'pending'", rechoose: "cgm_rechoose_requests WHERE status = 'pending'", moves: "cgm_move_requests WHERE status = 'pending'", 'force-get': "cgm_force_get_requests WHERE status = 'pending'", disputes: "cgm_announcement_reports WHERE status = 'open'" };
+    const tables = { applications: "cgm_organizer_applications WHERE status IN ('pending','email_verified')", classes: "cgm_classes WHERE status = 'pending'", collections: "cgm_collections WHERE status = 'pending'", rechoose: "cgm_rechoose_requests WHERE status = 'pending'",  moves: "cgm_move_requests WHERE status = 'pending'", 'force-get': "cgm_force_get_requests WHERE status = 'pending'", disputes: "cgm_announcement_reports WHERE status = 'open'" };
     const from = tables[tab.key];
     if (!from) return true;
     return tab.pending === Number(q1(`SELECT COUNT(*) c FROM ${from}`)?.c || 0);
@@ -6861,6 +6861,24 @@ check('53.4a — organizers need collection permission in every source class',
 
 const submittedCollection = await memberCall('POST', `/api/cgm/collections/${classCollectionId}/submit`, {}, phantomToken);
 check('53.5 — collection submission enters pending review', submittedCollection.status === 200 && submittedCollection.json?.data?.status === 'pending');
+const phantomCollectionsUnauthorized = await memberCall('GET', '/api/cgm/phantom/collections', undefined, amaToken);
+const phantomCollectionQueue = await memberCall('GET', '/api/cgm/phantom/collections?status=pending', undefined, phantomToken);
+const queuedClassCollection = (phantomCollectionQueue.json?.data || []).find((entry) => Number(entry.id) === classCollectionId);
+check('53.5a — PHANTOM pending queue exposes the submitted collection and its linked source classes',
+  phantomCollectionsUnauthorized.status === 403 && phantomCollectionQueue.status === 200
+  && queuedClassCollection?.kind === 'classes' && queuedClassCollection?.sources?.classes?.length === 2);
+const collectionAttentionBeforeSeen = (await attentionOf()).board;
+check('53.5aa — submitting a collection increments PHANTOM’s live collection queue and unseen badge',
+  attentionTab(collectionAttentionBeforeSeen, 'collections').pending === Number(q1("SELECT COUNT(*) c FROM cgm_collections WHERE status = 'pending'")?.c || 0)
+  && attentionTab(collectionAttentionBeforeSeen, 'collections').unseen >= 1);
+await seenTab('collections');
+const collectionAttentionAfterSeen = (await attentionOf()).board;
+check('53.5ab — opening collection approvals clears only unseen count, not the pending decision',
+  attentionTab(collectionAttentionAfterSeen, 'collections').unseen === 0
+  && attentionTab(collectionAttentionAfterSeen, 'collections').pending === Number(q1("SELECT COUNT(*) c FROM cgm_collections WHERE status = 'pending'")?.c || 0));
+const unauthorizedCollectionDecision = await memberCall('POST', `/api/cgm/phantom/collections/${classCollectionId}/review`, { decision: 'approve' }, amaToken);
+check('53.5b — non-PHANTOM organizers cannot approve a collection by guessing its ID',
+  unauthorizedCollectionDecision.status === 403 && q1('SELECT status FROM cgm_collections WHERE id = ?', classCollectionId)?.status === 'pending');
 const approvedCollection = await memberCall('POST', `/api/cgm/phantom/collections/${classCollectionId}/review`, { decision: 'approve' }, phantomToken);
 check('53.6 — PHANTOM approves a pending collection', approvedCollection.status === 200 && approvedCollection.json?.data?.status === 'active');
 const classResolved = await memberCall('GET', `/api/cgm/collections/${classCollectionId}`, undefined, phantomToken);

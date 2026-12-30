@@ -247,8 +247,14 @@ export const registerCgmCollectionRoutes = (app: CgmApp) => {
     if (check.error) return check.error;
     const status = String(c.req.query('status') || 'pending');
     if (!['pending', 'active', 'rejected', 'suspended', 'archived'].includes(status)) return bad(c, 'Unsupported collection status.');
-    try { return c.json({ success: true, data: await listPendingCollections(c.env.DB, status) }); }
-    catch (error) { return respondError(c, error); }
+    try {
+      const pending = await listPendingCollections(c.env.DB, status);
+      const data = await Promise.all(pending.map(async (collection: any) => ({
+        ...collection,
+        sources: await listCollectionSources(c.env.DB, Number(collection.id), false),
+      })));
+      return c.json({ success: true, data });
+    } catch (error) { return respondError(c, error); }
   });
 
   app.post('/api/cgm/phantom/collections/:id/review', async (c: any) => {

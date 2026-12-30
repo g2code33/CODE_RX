@@ -265,6 +265,14 @@ check('suspend, reinstate and revoke are available for organizers',
   /'suspend'/.test(phantom) && /'reinstate'/.test(phantom) && /'revoke'/.test(phantom));
 check('class approvals offer approve, correction and reject',
   /'approve'/.test(phantom) && /'correction'/.test(phantom) && /'reject'/.test(phantom));
+check('PHANTOM has a dedicated collection approval queue wired to the pending-list and review APIs',
+  /\['collections', 'Collection approvals'\]/.test(phantom)
+  && /collections: \(\) => cgm\.phantomCollections\(\)/.test(phantom)
+  && /Collection approvals/.test(phantom) && /Linked original sources/.test(phantom)
+  && /cgm\.phantomCollectionAction\(Number\(row\.id\), 'approve'\)/.test(phantom)
+  && /cgm\.phantomCollectionAction\(Number\(row\.id\), 'reject'/.test(phantom)
+  && /phantomCollections: \(status = 'pending'\)/.test(client)
+  && /\/api\/cgm\/phantom\/collections\/:id\/review/.test(collectionRoutes));
 check('the module flag can be toggled with data preserved',
   /phantomModule\(/.test(phantom) && /data is preserved/.test(phantom));
 check('delegation grants an optional batch cap and revokes immediately',
@@ -1143,7 +1151,7 @@ const attentionLib2 = src('functions/lib/cgm/attention.ts');
 const moveWorkspace = src('src/components/ClassGroups/ClassGroupsWorkspace.tsx');
 check('every oversight section is described once, with where its number comes from',
   /PHANTOM_ATTENTION_TABS/.test(attentionLib)
-  && ['overview', 'policies', 'applications', 'classes', 'sensitive', 'rechoose', 'moves', 'force-get', 'delegation', 'disputes', 'organizers', 'audit']
+  && ['overview', 'policies', 'applications', 'classes', 'collections', 'sensitive', 'rechoose', 'moves', 'force-get', 'delegation', 'disputes', 'organizers', 'audit']
     .every((key) => new RegExp(`key: '${key}'`).test(attentionLib))
   && /queue: true/.test(attentionLib) && /queue: false/.test(attentionLib));
 check('the seen watermark is per PHANTOM account and per tab (row ids, not timestamps)',
@@ -1318,7 +1326,7 @@ check('one chip carries the work still waiting across every queue',
   /data-testid="phantom-queue-chip"/.test(phantomPanel)
   && /Queues \(\{queueWaiting\}\)/.test(phantomPanel)
   && /const queueWaiting = tabQueueTotal\(attention\)/.test(phantomPanel)
-  && /const QUEUE_TABS: Tab\[\] = \['applications', 'classes', 'sensitive', 'rechoose', 'moves', 'force-get', 'disputes'\]/.test(phantomPanel));
+  && /const QUEUE_TABS: Tab\[\] = \['applications', 'classes', 'collections', 'sensitive', 'rechoose', 'moves', 'force-get', 'disputes'\]/.test(phantomPanel));
 check('the chip opens the first queue that has something waiting',
   /const openFirstQueue = \(\) => \{/.test(phantomPanel)
   && /QUEUE_TABS\.find\(\(key\) => Number\(tabBadge\(attention, key\)\?\.pending \|\| 0\) > 0\)/.test(phantomPanel)
