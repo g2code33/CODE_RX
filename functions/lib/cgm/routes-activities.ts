@@ -4835,6 +4835,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
       `SELECT
         (SELECT COUNT(*) FROM cgm_organizer_applications WHERE status IN ('pending','email_verified')) AS organizer_apps,
         (SELECT COUNT(*) FROM cgm_classes WHERE status = 'pending') AS classes_pending,
+        (SELECT COUNT(*) FROM cgm_collections WHERE status = 'pending') AS collections_pending,
         (SELECT COUNT(*) FROM cgm_classes WHERE status = 'active') AS classes_active,
         (SELECT COUNT(*) FROM cgm_classes WHERE status IN ('suspended','rejected')) AS classes_blocked,
         (SELECT COUNT(*) FROM cgm_students WHERE status = 'active') AS students_active,
@@ -4845,6 +4846,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
       `SELECT
         (SELECT COUNT(*) FROM cgm_organizer_applications WHERE status IN ('pending','email_verified')) AS applications,
         (SELECT COUNT(*) FROM cgm_classes WHERE status = 'pending') AS classes,
+        (SELECT COUNT(*) FROM cgm_collections WHERE status = 'pending') AS collections,
         (SELECT COUNT(*) FROM cgm_profile_change_requests pcr JOIN cgm_students s ON s.id = pcr.student_id
            WHERE pcr.status = 'pending' AND pcr.field IN ('gender','index_number','phone')) AS sensitiveChanges,
         (SELECT COUNT(*) FROM cgm_announcement_reports WHERE status = 'open') AS disputes,

@@ -747,6 +747,9 @@ export const cgm = {
   phantomClassDetail: (classId: number) => memberCall(`/api/cgm/phantom/classes/${classId}`),
   phantomClassAction: (classId: number, action: 'approve' | 'reject' | 'correction' | 'suspend' | 'reinstate' | 'archive', reason?: string) =>
     memberCall(`/api/cgm/phantom/classes/${classId}/${action}`, { method: 'POST', body: { reason } }),
+  phantomCollections: (status = 'pending') => memberCall(`/api/cgm/phantom/collections?status=${encodeURIComponent(status)}`),
+  phantomCollectionAction: (collectionId: number, decision: 'approve' | 'reject' | 'suspend' | 'reinstate', reason?: string) =>
+    memberCall(`/api/cgm/phantom/collections/${collectionId}/review`, { method: 'POST', body: { decision, reason } }),
   /** The class-wide organizer audit view (filterable, grouped, paged). */
   classAudit: (classId: number, options: { area?: string; q?: string; before?: number; limit?: number } = {}) => {
     const params = new URLSearchParams();
