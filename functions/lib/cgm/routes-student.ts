@@ -70,6 +70,7 @@ import {
   hashPassword,
   type CgmStudentRow,
 } from './service';
+import { ensureSharedActivitySchema } from './sharedActivities';
 import {
   claimDesignatedSeat, convertReservationsForEntry, groupGenderPools, groupHoldsOtherPool,
   insertAssignmentRespectingDesignations, reservedSeatsFor, studentGenders,
@@ -608,7 +609,7 @@ export const registerCgmStudentRoutes = (app: CgmApp) => {
       `SELECT r.status, COUNT(*) AS c FROM cgm_attendance_records r
        JOIN cgm_attendance_sessions sess ON sess.id = r.session_id
        JOIN cgm_activities a ON a.id = sess.activity_id
-       WHERE r.student_id = ? AND a.class_id = ? GROUP BY r.status`
+       WHERE r.student_id = ? AND a.class_id = ? AND a.scope_kind = 'class' GROUP BY r.status`
     ).bind(student.id, classId));
 
     // Classmates: the roster lives here too. Names are always visible;
@@ -676,12 +677,48 @@ export const registerCgmStudentRoutes = (app: CgmApp) => {
   // Activity view + self-assignment + contests + elections (student side)
   // -------------------------------------------------------------------------
   const studentActivityContext = async (ctx: any, student: CgmStudentRow, activityId: number) => {
+    await ensureSharedActivitySchema(ctx.env.DB);
     const rows = await asRows<any>(ctx.env.DB.prepare(
-      `SELECT a.*, cl.settings_json AS class_settings, cl.name AS class_name, cl.code AS class_code
-       FROM cgm_activities a JOIN cgm_classes cl ON cl.id = a.class_id WHERE a.id = ?`
+      `SELECT a.*, cl.settings_json AS class_settings, cl.name AS class_name, cl.code AS class_code,
+              co.name AS collection_name
+       FROM cgm_activities a JOIN cgm_classes cl ON cl.id = a.class_id
+       LEFT JOIN cgm_collections co ON co.id = a.collection_id WHERE a.id = ?`
     ).bind(activityId));
     const activity = rows[0];
     if (!activity) return { ok: false as const, error: 'Activity not found.' };
+    if (activity.scope_kind === 'collection' && activity.collection_id) {
+      const eligible = await asRows<{ student_id: number }>(ctx.env.DB.prepare(
+        `SELECT e.student_id FROM cgm_activity_eligible e
+         JOIN cgm_activities a ON a.id = e.activity_id
+         JOIN cgm_collections co ON co.id = a.collection_id AND co.status = 'active'
+         WHERE e.activity_id = ? AND e.student_id = ? AND a.status IN ('open','published','active','completed')`
+      ).bind(activityId, student.id));
+      if (!eligible.length) return { ok: false as const, error: 'You are not eligible for this shared activity.' };
+      const source = await asRows<any>(ctx.env.DB.prepare(
+        `SELECT cl.id, cl.name, cl.code FROM cgm_activity_participant_sources ps
+         JOIN cgm_classes cl ON cl.id = ps.source_class_id AND cl.status = 'active'
+         JOIN cgm_class_members cm ON cm.class_id = cl.id AND cm.student_id = ps.student_id AND cm.status = 'active'
+         JOIN cgm_collections co ON co.id = ? AND co.status = 'active'
+         WHERE ps.activity_id = ? AND ps.student_id = ? AND (
+           (ps.source_kind = 'class' AND EXISTS (SELECT 1 FROM cgm_collection_classes cc WHERE cc.collection_id = co.id AND cc.class_id = ps.source_class_id AND cc.status = 'active'))
+           OR (ps.source_kind = 'group' AND EXISTS (
+             SELECT 1 FROM cgm_collection_groups cg
+             JOIN cgm_groups source_group ON source_group.id = cg.group_id AND source_group.status = 'active'
+             JOIN cgm_activities source_activity ON source_activity.id = cg.source_activity_id
+               AND source_activity.status IN ('open','published','active','completed')
+             JOIN cgm_group_assignments source_assignment ON source_assignment.group_id = cg.group_id
+               AND source_assignment.activity_id = cg.source_activity_id
+               AND source_assignment.student_id = ps.student_id AND source_assignment.status = 'active'
+             WHERE cg.collection_id = co.id AND cg.group_id = ps.source_group_id
+               AND cg.source_class_id = ps.source_class_id AND cg.status = 'active'
+           ))
+         ) ORDER BY cl.name LIMIT 1`
+      ).bind(Number(activity.collection_id), activityId, student.id));
+      if (!source.length) return { ok: false as const, error: 'Your source membership is no longer active.' };
+      activity.class_name = activity.collection_name || 'Shared collection';
+      activity.class_code = 'Shared activity';
+      return { ok: true as const, activity, membership: { class_id: Number(source[0].id), student_id: Number(student.id), status: 'active' } };
+    }
     const membership = await activeMembership(ctx, student.id, Number(activity.class_id));
     if (!membership) return { ok: false as const, error: 'You are not a member of this class.' };
     return { ok: true as const, activity, membership };
@@ -690,7 +727,29 @@ export const registerCgmStudentRoutes = (app: CgmApp) => {
   const isEligible = async (db: D1Database, activityId: number, studentId: number, eligibility: string) => {
     if (eligibility !== 'selected') return true;
     const rows = await asRows<{ student_id: number }>(db.prepare(
-      'SELECT student_id FROM cgm_activity_eligible WHERE activity_id = ? AND student_id = ?'
+      `SELECT e.student_id FROM cgm_activity_eligible e JOIN cgm_activities a ON a.id = e.activity_id
+       WHERE e.activity_id = ? AND e.student_id = ? AND (
+         a.scope_kind <> 'collection' OR EXISTS (
+           SELECT 1 FROM cgm_activity_participant_sources ps
+           JOIN cgm_classes cl ON cl.id = ps.source_class_id AND cl.status = 'active'
+           JOIN cgm_class_members cm ON cm.class_id = ps.source_class_id AND cm.student_id = ps.student_id AND cm.status = 'active'
+           JOIN cgm_collections co ON co.id = a.collection_id AND co.status = 'active'
+           WHERE ps.activity_id = e.activity_id AND ps.student_id = e.student_id AND (
+             (ps.source_kind = 'class' AND EXISTS (SELECT 1 FROM cgm_collection_classes cc WHERE cc.collection_id = co.id AND cc.class_id = ps.source_class_id AND cc.status = 'active'))
+             OR (ps.source_kind = 'group' AND EXISTS (
+               SELECT 1 FROM cgm_collection_groups cg
+               JOIN cgm_groups source_group ON source_group.id = cg.group_id AND source_group.status = 'active'
+               JOIN cgm_activities source_activity ON source_activity.id = cg.source_activity_id
+                 AND source_activity.status IN ('open','published','active','completed')
+               JOIN cgm_group_assignments source_assignment ON source_assignment.group_id = cg.group_id
+                 AND source_assignment.activity_id = cg.source_activity_id
+                 AND source_assignment.student_id = ps.student_id AND source_assignment.status = 'active'
+               WHERE cg.collection_id = co.id AND cg.group_id = ps.source_group_id
+                 AND cg.source_class_id = ps.source_class_id AND cg.status = 'active'
+             ))
+           )
+         )
+       )`
     ).bind(activityId, studentId));
     return Boolean(rows[0]);
   };
@@ -1607,7 +1666,7 @@ export const registerCgmStudentRoutes = (app: CgmApp) => {
        JOIN cgm_attendance_sessions sess ON sess.id = r.session_id
        JOIN cgm_activities a ON a.id = sess.activity_id
        JOIN cgm_classes cl ON cl.id = a.class_id
-       WHERE r.student_id = ? ORDER BY sess.session_date DESC, r.id DESC LIMIT 200`
+       WHERE r.student_id = ? AND a.scope_kind = 'class' ORDER BY sess.session_date DESC, r.id DESC LIMIT 200`
     ).bind(student.id));
     return c.json({ success: true, data: rows });
   });
@@ -1670,7 +1729,7 @@ export const registerCgmStudentRoutes = (app: CgmApp) => {
     const sessions = await asRows<any>(c.env.DB.prepare(
       `SELECT sess.id, sess.title, sess.session_date, sess.activity_id, a.class_id
        FROM cgm_attendance_sessions sess JOIN cgm_activities a ON a.id = sess.activity_id
-       WHERE a.class_id IN (${classIds.map(() => '?').join(',')}) AND sess.status = 'open'`
+       WHERE a.class_id IN (${classIds.map(() => '?').join(',')}) AND a.scope_kind = 'class' AND sess.status = 'open'`
     ).bind(...classIds));
     for (const session of sessions) {
       events.push({
@@ -1769,7 +1828,7 @@ export const registerCgmStudentRoutes = (app: CgmApp) => {
        FROM cgm_attendance_records r
        JOIN cgm_attendance_sessions sess ON sess.id = r.session_id
        JOIN cgm_activities a ON a.id = sess.activity_id
-       WHERE r.student_id = ? ORDER BY sess.session_date DESC LIMIT 1000`
+       WHERE r.student_id = ? AND a.scope_kind = 'class' ORDER BY sess.session_date DESC LIMIT 1000`
     ).bind(student.id));
     const assignments = await asRows<any>(c.env.DB.prepare(
       `SELECT a.name AS activity, g.name AS group_name, ga.status, ga.assigned_at, ga.removed_at

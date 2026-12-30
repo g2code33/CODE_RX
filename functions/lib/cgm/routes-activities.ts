@@ -16,6 +16,7 @@ import { cleanEmail } from '../validate';
 import { buildReportPdf } from './pdf';
 import {
   planAssignments,
+  planRandomizedAssignments,
   rebalanceGenders,
   secureRng,
   type AssignableGroup,
@@ -76,6 +77,7 @@ import {
   studentFromRequest,
   throttle,
 } from './service';
+import { ensureSharedActivitySchema, requireActivityPermission, requireHistoricalActivityPermission, resolveCollectionParticipants } from './sharedActivities';
 import { emailConfigStatus } from '../email';
 
 type CgmApp = Hono<any>;
@@ -83,16 +85,19 @@ type CgmApp = Hono<any>;
 export const registerCgmActivityRoutes = (app: CgmApp) => {
 
   const activityCore = async (db: D1Database, activityId: number) => {
+    await ensureSharedActivitySchema(db);
     const rows = await asRows<any>(db.prepare(
-      `SELECT a.*, cl.name AS class_name, cl.code AS class_code FROM cgm_activities a
-       JOIN cgm_classes cl ON cl.id = a.class_id WHERE a.id = ?`
+      `SELECT a.*, cl.name AS class_name, cl.code AS class_code, co.name AS collection_name
+       FROM cgm_activities a JOIN cgm_classes cl ON cl.id = a.class_id
+       LEFT JOIN cgm_collections co ON co.id = a.collection_id WHERE a.id = ?`
     ).bind(activityId));
     return rows[0] || null;
   };
 
   const groupCore = async (db: D1Database, groupId: number) => {
+    await ensureSharedActivitySchema(db);
     const rows = await asRows<any>(db.prepare(
-      `SELECT g.*, a.class_id, a.name AS activity_name, a.status AS activity_status FROM cgm_groups g
+      `SELECT g.*, a.class_id, a.collection_id, a.scope_kind, a.name AS activity_name, a.status AS activity_status FROM cgm_groups g
        JOIN cgm_activities a ON a.id = g.activity_id WHERE g.id = ?`
     ).bind(groupId));
     return rows[0] || null;
@@ -105,6 +110,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const member = await memberFromRequest(c);
     if (!member) return c.json({ success: false, error: 'Sign in first.' }, 401);
     const classId = Number(c.req.param('id'));
+    await ensureSharedActivitySchema(c.env.DB);
     const guard = await requireClassPermission(c, member, classId, 'manage_activities');
     if (!guard.ok) return guard.response;
     const rows = await asRows<any>(c.env.DB.prepare(
@@ -112,7 +118,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
               (SELECT COUNT(*) FROM cgm_groups g WHERE g.activity_id = a.id AND g.status = 'active') AS group_count,
               (SELECT COUNT(*) FROM cgm_group_assignments ga WHERE ga.activity_id = a.id AND ga.status = 'active') AS assigned_count,
               (SELECT COUNT(*) FROM cgm_activity_eligible e WHERE e.activity_id = a.id) AS eligible_count
-       FROM cgm_activities a WHERE a.class_id = ? ORDER BY a.created_at DESC LIMIT 100`
+       FROM cgm_activities a WHERE a.class_id = ? AND a.scope_kind = 'class' ORDER BY a.created_at DESC LIMIT 100`
     ).bind(classId));
     return c.json({
       success: true,
@@ -158,7 +164,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const activity = await activityCore(c.env.DB, activityId);
     if (!activity) return bad(c, 'Activity not found.', 404);
     await ensureRechooseSchema(c.env.DB);
-    const guard = await requireClassPermission(c, member, Number(activity.class_id), 'view_roster');
+    const guard = await requireActivityPermission(c, member, activity, 'view_roster');
     if (!guard.ok) return guard.response;
     const config = sanitizeActivityConfig(JSON.parse(activity.config_json || '{}'));
     const groups = await asRows<any>(c.env.DB.prepare(
@@ -166,34 +172,53 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
               (SELECT COUNT(*) FROM cgm_group_assignments ga WHERE ga.group_id = g.id AND ga.status = 'active') AS size
        FROM cgm_groups g WHERE g.activity_id = ? AND g.status = 'active' ORDER BY g.position`
     ).bind(activityId));
-    // Who can still be placed. With eligibility 'selected' the eligible table
-    // is authoritative; with 'all' it is never filled, so the class roster is —
-    // otherwise the picker was silently empty for every open activity.
-    const unassigned = config.eligibility === 'selected'
-      ? await asRows<any>(c.env.DB.prepare(
-        `SELECT s.id, s.full_name, s.index_number FROM cgm_activity_eligible e JOIN cgm_students s ON s.id = e.student_id
-         WHERE e.activity_id = ? AND NOT EXISTS
-           (SELECT 1 FROM cgm_group_assignments ga WHERE ga.activity_id = ? AND ga.student_id = s.id AND ga.status = 'active')
-         ORDER BY s.full_name`
-      ).bind(activityId, activityId))
+    // Shared activities expose only current, explicitly eligible participants
+    // whose original source path is still live. A host class is compatibility
+    // metadata, never permission to browse the host class roster.
+    const collectionRoster = activity.scope_kind === 'collection'
+      ? await eligibleStudentsFor(c.env.DB, activityId, 'selected', Number(activity.class_id))
+      : null;
+    const liveAssignments = await asRows<any>(c.env.DB.prepare(
+      `SELECT ga.id AS assignment_id, ga.student_id, ga.group_id,
+              (SELECT rc.status FROM cgm_rechoose_requests rc WHERE rc.activity_id = ? AND rc.student_id = ga.student_id ORDER BY rc.id DESC LIMIT 1) AS rechoose_status
+       FROM cgm_group_assignments ga WHERE ga.activity_id = ? AND ga.status = 'active'`
+    ).bind(activityId, activityId));
+    const liveAssignmentByStudent = new Map(liveAssignments.map((row: any) => [Number(row.student_id), row]));
+    const membersAssignmentIds = new Set(liveAssignmentByStudent.keys());
+    const unassigned = collectionRoster
+      ? collectionRoster.filter((student: any) => !membersAssignmentIds.has(Number(student.id)))
+      : config.eligibility === 'selected'
+        ? await asRows<any>(c.env.DB.prepare(
+          `SELECT s.id, s.full_name, s.index_number FROM cgm_activity_eligible e JOIN cgm_students s ON s.id = e.student_id
+           WHERE e.activity_id = ? AND NOT EXISTS
+             (SELECT 1 FROM cgm_group_assignments ga WHERE ga.activity_id = ? AND ga.student_id = s.id AND ga.status = 'active')
+           ORDER BY s.full_name`
+        ).bind(activityId, activityId))
+        : await asRows<any>(c.env.DB.prepare(
+          `SELECT s.id, s.full_name, s.index_number FROM cgm_class_members cm JOIN cgm_students s ON s.id = cm.student_id
+           WHERE cm.class_id = ? AND cm.status = 'active' AND NOT EXISTS
+             (SELECT 1 FROM cgm_group_assignments ga WHERE ga.activity_id = ? AND ga.student_id = s.id AND ga.status = 'active')
+           ORDER BY s.full_name`
+        ).bind(Number(activity.class_id), activityId));
+    // Original class rosters remain unchanged; the collection activity's own
+    // eligible set is the complete activity roster and carries independent
+    // activity-scoped assignments.
+    const members = collectionRoster
+      ? collectionRoster.map((student: any) => {
+          const assignment: any = liveAssignmentByStudent.get(Number(student.id)) || {};
+          return { id: Number(student.id), full_name: student.full_name, index_number: student.index_number,
+            assignment_id: assignment.assignment_id || null, group_id: assignment.group_id || null,
+            rechoose_status: assignment.rechoose_status || null };
+        })
       : await asRows<any>(c.env.DB.prepare(
-        `SELECT s.id, s.full_name, s.index_number FROM cgm_class_members cm JOIN cgm_students s ON s.id = cm.student_id
-         WHERE cm.class_id = ? AND cm.status = 'active' AND NOT EXISTS
-           (SELECT 1 FROM cgm_group_assignments ga WHERE ga.activity_id = ? AND ga.student_id = s.id AND ga.status = 'active')
-         ORDER BY s.full_name`
-      ).bind(Number(activity.class_id), activityId));
-    // The class members, each with their live placement in THIS activity (if
-    // any) and the state of their latest re-choose request, so the Groups tab
-    // can group them correctly and offer Re-choose without another round trip.
-    const members = await asRows<any>(c.env.DB.prepare(
-      `SELECT s.id, s.full_name, s.index_number,
-              ga.id AS assignment_id, ga.group_id,
-              (SELECT rc.status FROM cgm_rechoose_requests rc
-               WHERE rc.activity_id = ? AND rc.student_id = s.id ORDER BY rc.id DESC LIMIT 1) AS rechoose_status
-       FROM cgm_class_members cm JOIN cgm_students s ON s.id = cm.student_id
-       LEFT JOIN cgm_group_assignments ga ON ga.activity_id = ? AND ga.student_id = s.id AND ga.status = 'active'
-       WHERE cm.class_id = ? AND cm.status = 'active' ORDER BY s.full_name`
-    ).bind(activityId, activityId, Number(activity.class_id)));
+        `SELECT s.id, s.full_name, s.index_number,
+                ga.id AS assignment_id, ga.group_id,
+                (SELECT rc.status FROM cgm_rechoose_requests rc
+                 WHERE rc.activity_id = ? AND rc.student_id = s.id ORDER BY rc.id DESC LIMIT 1) AS rechoose_status
+         FROM cgm_class_members cm JOIN cgm_students s ON s.id = cm.student_id
+         LEFT JOIN cgm_group_assignments ga ON ga.activity_id = ? AND ga.student_id = s.id AND ga.status = 'active'
+         WHERE cm.class_id = ? AND cm.status = 'active' ORDER BY s.full_name`
+      ).bind(activityId, activityId, Number(activity.class_id)));
     const changeRequests = await asRows<any>(c.env.DB.prepare(
       `SELECT r.*, s.full_name FROM cgm_group_change_requests r JOIN cgm_students s ON s.id = r.student_id
        WHERE r.activity_id = ? ORDER BY CASE r.status WHEN 'pending' THEN 0 ELSE 1 END, r.created_at DESC LIMIT 100`
@@ -247,12 +272,21 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const activityId = Number(c.req.param('id'));
     const activity = await activityCore(c.env.DB, activityId);
     if (!activity) return bad(c, 'Activity not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(activity.class_id), 'manage_activities');
+    const guard = await requireActivityPermission(c, member, activity, 'manage_activities');
     if (!guard.ok) return guard.response;
     if (['completed', 'archived'].includes(activity.status)) return bad(c, 'Completed and archived activities are locked.', 409);
     const body = await readBody(c);
     const current = sanitizeActivityConfig(JSON.parse(activity.config_json || '{}'));
     const config = sanitizeActivityConfig({ ...current, ...((body.config && typeof body.config === 'object') ? body.config : {}) });
+    if (activity.scope_kind === 'collection') {
+      if (Array.isArray(body.eligibleStudentIds)) return bad(c, 'The shared activity roster is fixed when the activity is created. Create another activity to use a different eligible roster.', 409);
+      config.eligibility = 'selected';
+      config.method = activity.assignment_strategy === 'equal_probability' ? 'random' : 'automatic';
+      config.attendanceEnabled = false;
+      config.whatsappEnabled = false;
+      config.leaderPermissions = [];
+      config.assistantsAllowed = false;
+    }
     // §13 — published assignments never silently change. Once students can see
     // their activity, the structure that decides their groups is frozen: only
     // deadline extensions and everyday logistics may change. Draft and open
@@ -324,7 +358,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const action = String(body.action || '');
     const reason = cleanOrNull(body.reason, 500);
     const archive = ['archive', 'restore', 'cancel', 'complete'].includes(action);
-    const guard = await requireClassPermission(c, member, Number(activity.class_id),
+    const guard = await requireActivityPermission(c, member, activity,
       archive ? 'archive_activities' : 'manage_activities');
     if (!guard.ok) return guard.response;
 
@@ -433,7 +467,8 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const activityId = Number(c.req.param('id'));
     const activity = await activityCore(c.env.DB, activityId);
     if (!activity) return bad(c, 'Activity not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(activity.class_id), 'manage_activities');
+    if (activity.scope_kind === 'collection') return bad(c, 'Duplicate shared activities from their collection workspace so source scope and eligibility remain explicit.', 409);
+    const guard = await requireActivityPermission(c, member, activity, 'manage_activities');
     if (!guard.ok) return guard.response;
     // Configuration is copied; assignments, votes and attendance never are.
     const result = await c.env.DB.prepare(
@@ -450,7 +485,8 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const activityId = Number(c.req.param('id'));
     const activity = await activityCore(c.env.DB, activityId);
     if (!activity) return bad(c, 'Activity not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(activity.class_id), 'manage_activities');
+    if (activity.scope_kind === 'collection') return bad(c, 'Shared activity templates are not part of this phase.', 409);
+    const guard = await requireActivityPermission(c, member, activity, 'manage_activities');
     if (!guard.ok) return guard.response;
     const body = await readBody(c);
     const name = clean(body.name, 120) || `${activity.name} template`;
@@ -520,7 +556,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const activityId = Number(c.req.param('id'));
     const activity = await activityCore(c.env.DB, activityId);
     if (!activity) return bad(c, 'Activity not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(activity.class_id), 'generate_groups');
+    const guard = await requireActivityPermission(c, member, activity, 'generate_groups');
     if (!guard.ok) return guard.response;
     const body = await readBody(c);
     const count = Math.max(1, Math.min(50, Math.floor(Number(body.count || 1))));
@@ -607,8 +643,31 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
   const eligibleStudentsFor = async (db: D1Database, activityId: number, eligibility: string, classId: number) => {
     if (eligibility === 'selected') {
       const rows = await asRows<any>(db.prepare(
-        `SELECT s.id, s.full_name, s.gender FROM cgm_activity_eligible e JOIN cgm_students s ON s.id = e.student_id
-         WHERE e.activity_id = ? ORDER BY s.full_name`
+        `SELECT s.id, s.full_name, s.index_number, s.gender FROM cgm_activity_eligible e
+         JOIN cgm_students s ON s.id = e.student_id
+         JOIN cgm_activities a ON a.id = e.activity_id
+         WHERE e.activity_id = ? AND (
+           a.scope_kind <> 'collection' OR EXISTS (
+             SELECT 1 FROM cgm_activity_participant_sources ps
+             JOIN cgm_classes cl ON cl.id = ps.source_class_id AND cl.status = 'active'
+             JOIN cgm_class_members cm ON cm.class_id = ps.source_class_id AND cm.student_id = ps.student_id AND cm.status = 'active'
+             JOIN cgm_collections co ON co.id = a.collection_id AND co.status = 'active'
+             WHERE ps.activity_id = e.activity_id AND ps.student_id = e.student_id AND (
+               (ps.source_kind = 'class' AND EXISTS (SELECT 1 FROM cgm_collection_classes cc WHERE cc.collection_id = co.id AND cc.class_id = ps.source_class_id AND cc.status = 'active'))
+               OR (ps.source_kind = 'group' AND EXISTS (
+                 SELECT 1 FROM cgm_collection_groups cg
+                 JOIN cgm_groups source_group ON source_group.id = cg.group_id AND source_group.status = 'active'
+                 JOIN cgm_activities source_activity ON source_activity.id = cg.source_activity_id
+                   AND source_activity.status IN ('open','published','active','completed')
+                 JOIN cgm_group_assignments source_assignment ON source_assignment.group_id = cg.group_id
+                   AND source_assignment.activity_id = cg.source_activity_id
+                   AND source_assignment.student_id = ps.student_id AND source_assignment.status = 'active'
+                 WHERE cg.collection_id = co.id AND cg.group_id = ps.source_group_id
+                   AND cg.source_class_id = ps.source_class_id AND cg.status = 'active'
+               ))
+             )
+           )
+         ) ORDER BY s.full_name`
       ).bind(activityId));
       return rows;
     }
@@ -701,11 +760,19 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const activityId = Number(c.req.param('id'));
     const activity = await activityCore(c.env.DB, activityId);
     if (!activity) return bad(c, 'Activity not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(activity.class_id), 'generate_groups');
+    const guard = await requireActivityPermission(c, member, activity, 'generate_groups');
     if (!guard.ok) return guard.response;
     const config = sanitizeActivityConfig(JSON.parse(activity.config_json || '{}'));
     if (['completed', 'archived', 'cancelled'].includes(activity.status)) {
       return bad(c, 'This activity no longer accepts assignments.', 409);
+    }
+    if (activity.scope_kind === 'collection' && ['manual', 'equal_probability'].includes(activity.assignment_strategy)) {
+      return c.json({ success: true, data: {
+        placed: 0, unplaced: 0, warnings: activity.assignment_strategy === 'manual'
+          ? ['Manual mode is selected. Use the organizer placement controls to assign participants; this generation request made no placements.']
+          : ['Equal-probability mode is selected. Eligible students draw independently from every available group; this generation request made no placements.'],
+        strategy: activity.assignment_strategy,
+      } });
     }
     const body = await readBody(c);
     const groupCount = body.groupCount ? Math.max(2, Math.min(50, Math.floor(Number(body.groupCount)))) : config.groupCount;
@@ -772,15 +839,19 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
       .filter((row: any) => !assignedIds.has(Number(row.id)) && !awaitingDesignationSeat.has(Number(row.id)))
       .map((row: any) => ({ studentId: Number(row.id), gender: row.gender }));
 
-    const previousClassmates = await repeatClassmateMap(c.env.DB, Number(activity.class_id), students.map((s) => s.studentId));
-    let plan = planAssignments({
-      groups,
-      students,
-      genderRule: config.genderRule,
-      repeatRule: config.repeatRule,
-      previousClassmates,
-      rng: secureRng(),
-    });
+    const previousClassmates = activity.scope_kind === 'collection'
+      ? new Map<number, Set<number>>()
+      : await repeatClassmateMap(c.env.DB, Number(activity.class_id), students.map((s) => s.studentId));
+    let plan = activity.scope_kind === 'collection' && activity.assignment_strategy === 'randomized'
+      ? planRandomizedAssignments({ groups, students, genderRule: config.genderRule, repeatRule: 'allow', rng: secureRng() })
+      : planAssignments({
+        groups,
+        students,
+        genderRule: config.genderRule,
+        repeatRule: config.repeatRule,
+        previousClassmates,
+        rng: secureRng(),
+      });
     if (config.genderRule === 'balanced') {
       const studentMap = new Map(students.map((s) => [s.studentId, s]));
       plan = rebalanceGenders(plan, studentMap, groups, secureRng());
@@ -890,7 +961,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const activityId = Number(c.req.param('id'));
     const activity = await activityCore(c.env.DB, activityId);
     if (!activity) return bad(c, 'Activity not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(activity.class_id), 'generate_groups');
+    const guard = await requireActivityPermission(c, member, activity, 'generate_groups');
     if (!guard.ok) return guard.response;
     const config = sanitizeActivityConfig(JSON.parse(activity.config_json || '{}'));
     // Approved Force Get designations are placed first (and their seats are
@@ -1067,6 +1138,10 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const activityId = Number(activity.id);
     const group = await groupCore(c.env.DB, groupId);
     if (!group || Number(group.activity_id) !== activityId) return bad(c, 'That group is not part of this activity.', 400);
+    if (activity.scope_kind === 'collection') {
+      const liveEligible = await eligibleStudentsFor(c.env.DB, activityId, 'selected', Number(activity.class_id));
+      if (!liveEligible.some((student: any) => Number(student.id) === studentId)) return bad(c, 'This student is no longer an eligible participant in the shared activity.', 403);
+    }
     const current = await asRows<any>(c.env.DB.prepare(
       `SELECT ga.id, ga.group_id FROM cgm_group_assignments ga
        WHERE ga.activity_id = ? AND ga.student_id = ? AND ga.status = 'active'`
@@ -1191,7 +1266,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const activityId = Number(c.req.param('id'));
     const activity = await activityCore(c.env.DB, activityId);
     if (!activity) return bad(c, 'Activity not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(activity.class_id), 'move_students');
+    const guard = await requireActivityPermission(c, member, activity, 'move_students');
     if (!guard.ok) return guard.response;
     const body = await readBody(c);
     const studentId = Number(body.studentId);
@@ -1199,6 +1274,10 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     if (!studentId || !groupId) return bad(c, 'Choose a student and a group.');
     const group = await groupCore(c.env.DB, groupId);
     if (!group || Number(group.activity_id) !== activityId) return bad(c, 'That group is not part of this activity.', 400);
+    if (activity.scope_kind === 'collection') {
+      const liveEligible = await eligibleStudentsFor(c.env.DB, activityId, 'selected', Number(activity.class_id));
+      if (!liveEligible.some((student: any) => Number(student.id) === studentId)) return bad(c, 'This student is not currently eligible for the shared activity.', 403);
+    }
 
     // MOVING A MEMBER IS PHANTOM'S DECISION. Unless PHANTOM is the one doing it,
     // or PHANTOM has switched the class to immediate moves, an organizer's move
@@ -1229,6 +1308,11 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
    */
   const applyMemberSwap = async (c: any, member: any, activity: any, studentAId: number, studentBId: number) => {
     const activityId = Number(activity.id);
+    if (activity.scope_kind === 'collection') {
+      const liveEligible = await eligibleStudentsFor(c.env.DB, activityId, 'selected', Number(activity.class_id));
+      const allowed = new Set(liveEligible.map((student: any) => Number(student.id)));
+      if (!allowed.has(studentAId) || !allowed.has(studentBId)) return bad(c, 'Both students must remain eligible in the shared activity before a swap.', 403);
+    }
     const config = sanitizeActivityConfig(JSON.parse(activity.config_json || '{}'));
     const rows = await asRows<any>(c.env.DB.prepare(
       `SELECT ga.id, ga.group_id, ga.student_id, g.status AS group_status
@@ -1318,7 +1402,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const activityId = Number(c.req.param('id'));
     const activity = await activityCore(c.env.DB, activityId);
     if (!activity) return bad(c, 'Activity not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(activity.class_id), 'move_students');
+    const guard = await requireActivityPermission(c, member, activity, 'move_students');
     if (!guard.ok) return guard.response;
     const body = await readBody(c);
     const studentAId = Number(body.studentIdA);
@@ -1357,12 +1441,12 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     if (!member) return c.json({ success: false, error: 'Sign in first.' }, 401);
     const assignmentId = Number(c.req.param('id'));
     const rows = await asRows<any>(c.env.DB.prepare(
-      `SELECT ga.*, a.class_id, a.name AS activity_name FROM cgm_group_assignments ga
+      `SELECT ga.*, a.class_id, a.collection_id, a.scope_kind, a.name AS activity_name FROM cgm_group_assignments ga
        JOIN cgm_activities a ON a.id = ga.activity_id WHERE ga.id = ? AND ga.status = 'active'`
     ).bind(assignmentId));
     const assignment = rows[0];
     if (!assignment) return bad(c, 'Assignment not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(assignment.class_id), 'remove_students');
+    const guard = await requireActivityPermission(c, member, assignment, 'remove_students');
     if (!guard.ok) return guard.response;
     const body = await readBody(c);
     const reason = cleanOrNull(body.reason, 500);
@@ -1447,7 +1531,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     if (!member) return c.json({ success: false, error: 'Sign in first.' }, 401);
     const assignmentId = Number(c.req.param('id'));
     const rows = await asRows<any>(c.env.DB.prepare(
-      `SELECT ga.*, a.class_id, a.name AS activity_name, s.full_name AS student_name
+      `SELECT ga.*, a.class_id, a.collection_id, a.scope_kind, a.name AS activity_name, s.full_name AS student_name
        FROM cgm_group_assignments ga
        JOIN cgm_activities a ON a.id = ga.activity_id
        JOIN cgm_students s ON s.id = ga.student_id
@@ -1456,7 +1540,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const assignment = rows[0];
     if (!assignment) return bad(c, 'That member is not in an active group assignment.', 404);
     await ensureRechooseSchema(c.env.DB);
-    const guard = await requireClassPermission(c, member, Number(assignment.class_id), 'remove_students');
+    const guard = await requireActivityPermission(c, member, assignment, 'remove_students');
     if (!guard.ok) return guard.response;
     const body = await readBody(c);
     const reason = cleanOrNull(body.reason, 500);
@@ -1502,7 +1586,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const activityId = Number(c.req.param('id'));
     const activity = await activityCore(c.env.DB, activityId);
     if (!activity) return bad(c, 'Activity not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(activity.class_id), 'view_roster');
+    const guard = await requireActivityPermission(c, member, activity, 'view_roster');
     if (!guard.ok) return guard.response;
     const rows = await asRows<any>(c.env.DB.prepare(
       `SELECT r.*, s.full_name AS student_name, s.index_number,
@@ -1533,7 +1617,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     if (!['approve', 'reject'].includes(decision)) return bad(c, 'Unknown decision.', 404);
     const activity = await activityCore(c.env.DB, activityId);
     if (!activity) return bad(c, 'Activity not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(activity.class_id), 'move_students');
+    const guard = await requireActivityPermission(c, member, activity, 'move_students');
     if (!guard.ok) return guard.response;
     const rows = await asRows<any>(c.env.DB.prepare(
       `SELECT * FROM cgm_group_change_requests WHERE id = ? AND activity_id = ? AND status = 'pending'`
@@ -1611,7 +1695,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     if (!Number.isInteger(groupId) || groupId <= 0) return bad(c, 'Group not found.', 404);
     const group = await groupCore(c.env.DB, groupId);
     if (!group) return bad(c, 'Group not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(group.class_id), 'view_roster');
+    const guard = await requireActivityPermission(c, member, group, 'view_roster');
     if (!guard.ok) return guard.response;
     const activity = await activityCore(c.env.DB, Number(group.activity_id));
     const config = activity ? sanitizeActivityConfig(JSON.parse(activity.config_json || '{}')) : null;
@@ -1774,7 +1858,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     if (!Number.isInteger(groupId) || groupId <= 0) return bad(c, 'Group not found.', 404);
     const group = await groupCore(c.env.DB, groupId);
     if (!group) return bad(c, 'Group not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(group.class_id), 'manage_activities');
+    const guard = await requireActivityPermission(c, member, group, 'manage_activities');
     if (!guard.ok) return guard.response;
     const body = await readBody(c);
     const updates: string[] = [];
@@ -1817,7 +1901,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const groupId = Number(c.req.param('id'));
     const group = await groupCore(c.env.DB, groupId);
     if (!group) return bad(c, 'Group not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(group.class_id), 'manage_announcements');
+    const guard = await requireActivityPermission(c, member, group, 'manage_announcements');
     if (!guard.ok) return guard.response;
     const body = await readBody(c);
     const title = clean(body.title, 120) || 'A message from your organizer';
@@ -1844,7 +1928,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const groupId = Number(c.req.param('id'));
     const group = await groupCore(c.env.DB, groupId);
     if (!group) return bad(c, 'Group not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(group.class_id), 'appoint_leaders');
+    const guard = await requireActivityPermission(c, member, group, 'appoint_leaders');
     if (!guard.ok) return guard.response;
     const body = await readBody(c);
     const studentId = Number(body.studentId);
@@ -2028,7 +2112,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const activityId = Number(c.req.param('id'));
     const activity = await activityCore(c.env.DB, activityId);
     if (!activity) return bad(c, 'Activity not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(activity.class_id), 'view_roster');
+    const guard = await requireActivityPermission(c, member, activity, 'view_roster');
     if (!guard.ok) return guard.response;
     const rows = await asRows<any>(c.env.DB.prepare(
       `SELECT l.*, s.full_name, g.name AS group_name, g.position AS group_position FROM cgm_leadership_appointments l
@@ -2106,7 +2190,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     if (!['approve', 'reject'].includes(decision)) return bad(c, 'Unknown decision.', 404);
     const rows = await asRows<any>(c.env.DB.prepare(
       `SELECT r.*, g.name AS group_name, g.position AS group_position, a.name AS activity_name,
-              a.class_id, a.status AS activity_status, s.full_name AS target_name
+              a.class_id, a.collection_id, a.scope_kind, a.status AS activity_status, s.full_name AS target_name
        FROM cgm_group_leader_requests r
        JOIN cgm_groups g ON g.id = r.group_id
        JOIN cgm_activities a ON a.id = r.activity_id
@@ -2122,7 +2206,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
       : request.kind === 'remove_member' ? 'remove_students'
       : request.kind === 'access' ? 'appoint_leaders'
       : 'view_roster';
-    const guard = await requireClassPermission(c, member, Number(request.class_id), required as any);
+    const guard = await requireActivityPermission(c, member, request, required as any);
     if (!guard.ok) return guard.response;
     const body = await readBody(c);
     const note = cleanOrNull(body.reason, 500);
@@ -2279,7 +2363,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const groupId = Number(c.req.param('id'));
     const group = await groupCore(c.env.DB, groupId);
     if (!group) return bad(c, 'Group not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(group.class_id), 'appoint_leaders');
+    const guard = await requireActivityPermission(c, member, group, 'appoint_leaders');
     if (!guard.ok) return guard.response;
     const activityId = Number(group.activity_id);
     const config = sanitizeActivityConfig(JSON.parse((await activityCore(c.env.DB, activityId))?.config_json || '{}'));
@@ -2660,7 +2744,8 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const activityId = Number(c.req.param('id'));
     const activity = await activityCore(c.env.DB, activityId);
     if (!activity) return bad(c, 'Activity not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(activity.class_id), 'generate_groups');
+    if (activity.scope_kind === 'collection') return bad(c, 'Force Get is not part of shared activities in this phase.', 409);
+    const guard = await requireActivityPermission(c, member, activity, 'generate_groups');
     if (!guard.ok) return guard.response;
     const config = sanitizeActivityConfig(JSON.parse(activity.config_json || '{}'));
     const roster = await forceGetRoster(c, activityId, activity, config);
@@ -2696,7 +2781,8 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const activityId = activityIdOverride ?? Number(c.req.param('id'));
     const activity = await activityCore(c.env.DB, activityId);
     if (!activity) return bad(c, 'Activity not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(activity.class_id), 'generate_groups');
+    if (activity.scope_kind === 'collection') return bad(c, 'Force Get is not part of shared activities in this phase.', 409);
+    const guard = await requireActivityPermission(c, member, activity, 'generate_groups');
     if (!guard.ok) return guard.response;
     await ensureForceGetSchema(c.env.DB);
     const config = sanitizeActivityConfig(JSON.parse(activity.config_json || '{}'));
@@ -3382,7 +3468,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const groupId = Number(c.req.param('id'));
     const group = await groupCore(c.env.DB, groupId);
     if (!group) return bad(c, 'Group not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(group.class_id), 'manage_elections');
+    const guard = await requireActivityPermission(c, member, group, 'manage_elections');
     if (!guard.ok) return guard.response;
     const existing = await asRows<{ id: number }>(c.env.DB.prepare(
       `SELECT id FROM cgm_elections WHERE group_id = ? AND status IN ('nominating','voting')`
@@ -3630,7 +3716,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const activityId = Number(c.req.param('id'));
     const activity = await activityCore(c.env.DB, activityId);
     if (!activity) return bad(c, 'Activity not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(activity.class_id), 'manage_elections');
+    const guard = await requireActivityPermission(c, member, activity, 'manage_elections');
     if (!guard.ok) return guard.response;
     const elections = await asRows<any>(c.env.DB.prepare(
       `SELECT e.*, g.name AS group_name, g.position AS group_position,
@@ -4059,7 +4145,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const activityId = Number(c.req.param('id'));
     const activity = await activityCore(c.env.DB, activityId);
     if (!activity) return bad(c, 'Activity not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(activity.class_id), 'manage_activities');
+    const guard = await requireActivityPermission(c, member, activity, 'manage_activities');
     if (!guard.ok) return guard.response;
     const config = sanitizeActivityConfig(JSON.parse(activity.config_json || '{}'));
     const deadline = config.selfDeadline ? new Date(String(config.selfDeadline)) : null;
@@ -4201,7 +4287,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const groupId = Number(c.req.param('id'));
     const group = await groupCore(c.env.DB, groupId);
     if (!group) return bad(c, 'Group not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(group.class_id), 'manage_whatsapp');
+    const guard = await requireActivityPermission(c, member, group, 'manage_whatsapp');
     if (!guard.ok) return guard.response;
     const body = await readBody(c);
     const url = clean(body.url, 500);
@@ -4234,7 +4320,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const action = String(c.req.param('action'));
     const group = await groupCore(c.env.DB, groupId);
     if (!group) return bad(c, 'Group not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(group.class_id), 'manage_whatsapp');
+    const guard = await requireActivityPermission(c, member, group, 'manage_whatsapp');
     if (!guard.ok) return guard.response;
     if (!['disable', 'enable', 'revoke'].includes(action)) return bad(c, 'Unknown action.', 404);
     await c.env.DB.prepare(
@@ -4257,7 +4343,8 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const activityId = Number(c.req.param('id'));
     const activity = await activityCore(c.env.DB, activityId);
     if (!activity) return bad(c, 'Activity not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(activity.class_id), 'manage_attendance');
+    if (activity.scope_kind === 'collection') return bad(c, 'Attendance is not part of shared activities in this phase.', 409);
+    const guard = await requireActivityPermission(c, member, activity, 'manage_attendance');
     if (!guard.ok) return guard.response;
     const config = sanitizeActivityConfig(JSON.parse(activity.config_json || '{}'));
     if (!config.attendanceEnabled) return bad(c, 'Attendance is disabled for this activity.', 409);
@@ -4277,11 +4364,12 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     if (!member) return c.json({ success: false, error: 'Sign in first.' }, 401);
     const sessionId = Number(c.req.param('id'));
     const rows = await asRows<any>(c.env.DB.prepare(
-      `SELECT sess.*, a.class_id, a.name AS activity_name FROM cgm_attendance_sessions sess
+      `SELECT sess.*, a.class_id, a.scope_kind, a.name AS activity_name FROM cgm_attendance_sessions sess
        JOIN cgm_activities a ON a.id = sess.activity_id WHERE sess.id = ?`
     ).bind(sessionId));
     const session = rows[0];
     if (!session) return bad(c, 'Session not found.', 404);
+    if (session.scope_kind === 'collection') return bad(c, 'Attendance is not part of shared activities in this phase.', 409);
     const guard = await requireClassPermission(c, member, Number(session.class_id), 'manage_attendance');
     if (!guard.ok) return guard.response;
     const eligible = session.group_id
@@ -4321,10 +4409,11 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     if (!member) return c.json({ success: false, error: 'Sign in first.' }, 401);
     const sessionId = Number(c.req.param('id'));
     const rows = await asRows<any>(c.env.DB.prepare(
-      `SELECT sess.*, a.class_id FROM cgm_attendance_sessions sess JOIN cgm_activities a ON a.id = sess.activity_id WHERE sess.id = ?`
+      `SELECT sess.*, a.class_id, a.scope_kind FROM cgm_attendance_sessions sess JOIN cgm_activities a ON a.id = sess.activity_id WHERE sess.id = ?`
     ).bind(sessionId));
     const session = rows[0];
     if (!session) return bad(c, 'Session not found.', 404);
+    if (session.scope_kind === 'collection') return bad(c, 'Attendance is not part of shared activities in this phase.', 409);
     const guard = await requireClassPermission(c, member, Number(session.class_id), 'manage_attendance');
     if (!guard.ok) return guard.response;
     if (session.status !== 'open') return bad(c, 'This session is closed; correct individual records instead.', 409);
@@ -4359,10 +4448,11 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     if (!member) return c.json({ success: false, error: 'Sign in first.' }, 401);
     const sessionId = Number(c.req.param('id'));
     const rows = await asRows<any>(c.env.DB.prepare(
-      `SELECT sess.*, a.class_id FROM cgm_attendance_sessions sess JOIN cgm_activities a ON a.id = sess.activity_id WHERE sess.id = ?`
+      `SELECT sess.*, a.class_id, a.scope_kind FROM cgm_attendance_sessions sess JOIN cgm_activities a ON a.id = sess.activity_id WHERE sess.id = ?`
     ).bind(sessionId));
     const session = rows[0];
     if (!session) return bad(c, 'Session not found.', 404);
+    if (session.scope_kind === 'collection') return bad(c, 'Attendance is not part of shared activities in this phase.', 409);
     const guard = await requireClassPermission(c, member, Number(session.class_id), 'manage_attendance');
     if (!guard.ok) return guard.response;
     await c.env.DB.prepare(
@@ -4381,12 +4471,13 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     if (!member) return c.json({ success: false, error: 'Sign in first.' }, 401);
     const recordId = Number(c.req.param('id'));
     const rows = await asRows<any>(c.env.DB.prepare(
-      `SELECT r.*, a.class_id FROM cgm_attendance_records r
+      `SELECT r.*, a.class_id, a.scope_kind FROM cgm_attendance_records r
        JOIN cgm_attendance_sessions sess ON sess.id = r.session_id
        JOIN cgm_activities a ON a.id = sess.activity_id WHERE r.id = ?`
     ).bind(recordId));
     const record = rows[0];
     if (!record) return bad(c, 'Record not found.', 404);
+    if (record.scope_kind === 'collection') return bad(c, 'Attendance is not part of shared activities in this phase.', 409);
     const guard = await requireClassPermission(c, member, Number(record.class_id), 'manage_attendance');
     if (!guard.ok) return guard.response;
     const body = await readBody(c);
@@ -4414,7 +4505,8 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const activityId = Number(c.req.param('id'));
     const activity = await activityCore(c.env.DB, activityId);
     if (!activity) return bad(c, 'Activity not found.', 404);
-    const guard = await requireClassPermission(c, member, Number(activity.class_id), 'manage_attendance');
+    if (activity.scope_kind === 'collection') return bad(c, 'Attendance reporting is not part of shared activities in this phase.', 409);
+    const guard = await requireActivityPermission(c, member, activity, 'manage_attendance');
     if (!guard.ok) return guard.response;
     const sessions = await asRows<any>(c.env.DB.prepare(
       'SELECT id, title, session_date, status FROM cgm_attendance_sessions WHERE activity_id = ? ORDER BY session_date DESC LIMIT 100'
@@ -4453,7 +4545,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
         JOIN cgm_activities a ON a.id = ga.activity_id
         JOIN cgm_groups g ON g.id = ga.group_id
         JOIN cgm_students s ON s.id = ga.student_id
-        WHERE a.class_id = ${classId} AND ga.status = 'active' ORDER BY a.name, g.position, s.full_name`,
+        WHERE a.class_id = ${classId} AND a.scope_kind = 'class' AND ga.status = 'active' ORDER BY a.name, g.position, s.full_name`,
     },
     movements: {
       permission: 'generate_groups',
@@ -4464,7 +4556,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
           e.actor_label, e.reason, e.created_at
         FROM cgm_assignment_events e
         JOIN cgm_activities a ON a.id = e.activity_id JOIN cgm_students s ON s.id = e.student_id
-        WHERE a.class_id = ${classId} ORDER BY e.id DESC`,
+        WHERE a.class_id = ${classId} AND a.scope_kind = 'class' ORDER BY e.id DESC`,
     },
     leadership: {
       permission: 'appoint_leaders',
@@ -4473,7 +4565,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
         FROM cgm_leadership_appointments l
         JOIN cgm_activities a ON a.id = l.activity_id JOIN cgm_groups g ON g.id = l.group_id
         JOIN cgm_students s ON s.id = l.student_id
-        WHERE a.class_id = ${classId} ORDER BY a.name, g.position`,
+        WHERE a.class_id = ${classId} AND a.scope_kind = 'class' ORDER BY a.name, g.position`,
     },
     elections: {
       permission: 'manage_elections',
@@ -4481,7 +4573,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
       sql: (classId) => `SELECT e.title, COALESCE(g.name, 'Group ' || g.position), e.role, e.status, e.anonymity, e.voting_close_at
         FROM cgm_elections e JOIN cgm_groups g ON g.id = e.group_id
         JOIN cgm_activities a ON a.id = e.activity_id
-        WHERE a.class_id = ${classId} ORDER BY e.id DESC`,
+        WHERE a.class_id = ${classId} AND a.scope_kind = 'class' ORDER BY e.id DESC`,
     },
     activities: {
       permission: 'view_roster',
@@ -4491,7 +4583,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
         (SELECT COUNT(*) FROM cgm_group_assignments ga WHERE ga.activity_id = a.id AND ga.status = 'active'),
         (SELECT COUNT(*) FROM cgm_activity_waitlist w WHERE w.activity_id = a.id AND w.status = 'waiting'),
         (SELECT COUNT(*) FROM cgm_leadership_appointments l WHERE l.activity_id = a.id AND l.status = 'active')
-        FROM cgm_activities a WHERE a.class_id = ${classId} ORDER BY a.id`,
+        FROM cgm_activities a WHERE a.class_id = ${classId} AND a.scope_kind = 'class' ORDER BY a.id`,
     },
     turnout: {
       permission: 'manage_elections',
@@ -4501,7 +4593,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
           (SELECT COUNT(*) FROM cgm_election_participation p WHERE p.election_id = e.id)
         FROM cgm_elections e JOIN cgm_groups g ON g.id = e.group_id
         JOIN cgm_activities a ON a.id = e.activity_id
-        WHERE a.class_id = ${classId} ORDER BY e.id DESC`,
+        WHERE a.class_id = ${classId} AND a.scope_kind = 'class' ORDER BY e.id DESC`,
     },
     attendance: {
       permission: 'manage_attendance',
@@ -4512,7 +4604,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
         JOIN cgm_attendance_sessions sess ON sess.id = r.session_id
         JOIN cgm_activities a ON a.id = sess.activity_id
         JOIN cgm_students s ON s.id = r.student_id
-        WHERE a.class_id = ${classId} ORDER BY sess.session_date DESC, s.full_name`,
+        WHERE a.class_id = ${classId} AND a.scope_kind = 'class' ORDER BY sess.session_date DESC, s.full_name`,
     },
     pending: {
       permission: 'approve_memberships',
@@ -4549,6 +4641,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
   app.get('/api/cgm/classes/:id/audit', async (c: any) => {
     const member = await memberFromRequest(c);
     if (!member) return c.json({ success: false, error: 'Sign in first.' }, 401);
+    await ensureSharedActivitySchema(c.env.DB);
     const classId = Number(c.req.param('id'));
     const guard = await requireClassPermission(c, member, classId, 'generate_reports' as ClassPermission);
     if (!guard.ok) return guard.response;
@@ -4559,7 +4652,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
     const before = c.req.query('before') ? Number(c.req.query('before')) : null;
 
     const params: any[] = [classId];
-    let where = 'class_id = ?';
+    let where = "class_id = ? AND (activity_id IS NULL OR activity_id NOT IN (SELECT id FROM cgm_activities WHERE scope_kind = 'collection'))";
     if (before) { where += ' AND id < ?'; params.push(before); }
     if (query) { where += ' AND (action LIKE ? OR actor_label LIKE ? OR entity_type LIKE ?)'; params.push(`%${query}%`, `%${query}%`, `%${query}%`); }
     const rows = await asRows<any>(c.env.DB.prepare(
@@ -4633,6 +4726,7 @@ export const registerCgmActivityRoutes = (app: CgmApp) => {
   app.get('/api/cgm/classes/:id/reports/:kind', async (c: any) => {
     const member = await memberFromRequest(c);
     if (!member) return c.json({ success: false, error: 'Sign in first.' }, 401);
+    await ensureSharedActivitySchema(c.env.DB);
     const classId = Number(c.req.param('id'));
     const kind = String(c.req.param('kind'));
     const report = REPORTS[kind];

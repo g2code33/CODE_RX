@@ -2298,6 +2298,26 @@ h3.vault-rich-text {
   background: linear-gradient(180deg, #f4faf6 0%, #f8fafc 220px);
 }
 
+/* Global copy colors are intentionally stronger than utility classes in the
+   site stylesheet. Explicitly restore readable copy on Collections' dark
+   emerald panels instead of relying on inherited text-* utilities. */
+.cgm-collections-area .collections-dark-surface p {
+  color: #ecfdf5;
+}
+.cgm-collections-area .collections-dark-surface h1,
+.cgm-collections-area .collections-dark-surface h2,
+.cgm-collections-area .collections-dark-surface h3 {
+  color: #ffffff;
+}
+.cgm-shell .student-shared-dark-surface p {
+  color: #ecfdf5;
+}
+.cgm-shell .student-shared-dark-surface h1,
+.cgm-shell .student-shared-dark-surface h2,
+.cgm-shell .student-shared-dark-surface h3 {
+  color: #ffffff;
+}
+
 /* Class & Group consoles are dense working surfaces: pinch-zoom and
    double-tap zoom are disabled there (the viewport meta is tightened by
    useCgmNoZoom while a surface is mounted; this covers the gestures the

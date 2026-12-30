@@ -282,3 +282,28 @@ export const rebalanceGenders = (
   }
   return [...members.values()].flat();
 };
+
+/** Randomized assignment: independently shuffle eligible people and make a
+ * cryptographically-random choice among every currently valid seat (rather
+ * than always choosing the least-full group). Capacity and separated pools
+ * remain hard constraints. */
+export const planRandomizedAssignments = (options: PlanOptions): PlacementPlan[] => {
+  const rng = options.rng || secureRng();
+  const groups = options.groups.filter((group) => group.capacity === null || group.capacity > 0).map((group) => ({ ...group }));
+  const students = shuffled(options.students, rng);
+  const plan: PlacementPlan[] = [];
+  const sizes = new Map(groups.map((group) => [group.groupId, group.currentSize]));
+  for (const student of students) {
+    const candidates = shuffled(groups.filter((group) => {
+      const size = sizes.get(group.groupId) || 0;
+      if (group.capacity !== null && size >= group.capacity) return false;
+      return options.genderRule !== 'separate' || poolFits(group, student.gender);
+    }), rng);
+    const target = candidates[0];
+    if (!target) continue;
+    plan.push({ studentId: student.studentId, groupId: target.groupId });
+    sizes.set(target.groupId, (sizes.get(target.groupId) || 0) + 1);
+    if (options.genderRule === 'separate' && !target.pool) target.pool = student.gender;
+  }
+  return plan;
+};

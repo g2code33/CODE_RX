@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft, Bell, Calendar, CheckCircle2, ChevronRight, ClipboardList, Clock, Compass, GraduationCap,
-  Eye, EyeOff, KeyRound, LayoutDashboard, Lightbulb, LogOut, ShieldCheck, User as UserIcon, Users, Vote,
+  Eye, EyeOff, KeyRound, LayoutDashboard, Layers, Lightbulb, LogOut, Megaphone, ShieldCheck, User as UserIcon, Users, Vote,
 } from 'lucide-react';
 import { cgmStudent, CgmError, downloadMyRecords, setStudentRemembered, studentSession, type CgmStudentSession } from '../../lib/cgm';
 import {
@@ -25,17 +25,19 @@ import { LeaderConsole, LeaderSeatList } from './LeaderConsole';
  *
  * The dedicated student experience of Class & Group Management: registration
  * through a roster identity and the shared class entry password, sign-in that
- * always requires the permanent rx30 passkey, and the class, group, election,
- * attendance, calendar, profile and notification views. Students never see
- * organizer or PHANTOM controls.
+ * always requires the permanent rx30 passkey, and original class/group,
+ * shared-workspace, election, attendance, calendar, profile and notification
+ * views. Students never see organizer or PHANTOM controls.
  */
 
-type Section = 'home' | 'classes' | 'groups' | 'leader' | 'elections' | 'attendance' | 'calendar' | 'notifications' | 'profile' | 'history';
+type Section = 'home' | 'classes' | 'groups' | 'class-collections' | 'group-collections' | 'leader' | 'elections' | 'attendance' | 'calendar' | 'notifications' | 'profile' | 'history';
 
 const SECTIONS: Array<[Section, string, any]> = [
   ['home', 'Overview', LayoutDashboard],
-  ['classes', 'My Classes', GraduationCap],
-  ['groups', 'My Groups', Users],
+  ['classes', 'Classes', GraduationCap],
+  ['groups', 'Original Groups', Users],
+  ['class-collections', 'Class Collections', GraduationCap],
+  ['group-collections', 'Group Collections', Layers],
   // Only rendered when the student actually leads a group — see the sidebar.
   ['leader', 'My group (leader)', ShieldCheck],
   ['elections', 'My Elections', Vote],
@@ -1197,19 +1199,24 @@ export const StudentPortal = ({ inviteCode, voteTarget, leaderTarget, onExit }: 
       <div className="cgm-body">
         <nav id="cgm-portal-nav" className={`cgm-sidenav ${navOpen ? 'cgm-sidenav--open' : ''}`} aria-label="Student navigation">
           {SECTIONS.filter(([key]) => key !== 'leader' || Number(leaderSeatCount || 0) > 0).map(([key, text, Icon]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => { setSection(key); setOpenClassId(null); setOpenActivityId(null); setNavOpen(false); }}
-              aria-current={section === key ? 'page' : undefined}
-              className={`cgm-side-link ${section === key ? 'cgm-side-link--active' : ''}`}
-            >
-              <Icon className="h-4 w-4" />
-              <span className="flex-1 text-left">{text}</span>
-              {key === 'notifications' && unread > 0 && (
-                <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-black text-white">{unread}</span>
-              )}
-            </button>
+            <div key={key}>
+              {key === 'classes' && <p className="px-3 pb-1 pt-3 text-[9px] font-black uppercase tracking-[.18em] text-slate-400">My Classes</p>}
+              {key === 'class-collections' && <p className="px-3 pb-1 pt-3 text-[9px] font-black uppercase tracking-[.18em] text-slate-400">Shared Workspaces</p>}
+              {key === 'leader' && <p className="px-3 pb-1 pt-3 text-[9px] font-black uppercase tracking-[.18em] text-slate-400">My CODE Rx</p>}
+              <button
+                type="button"
+                onClick={() => { setSection(key); setOpenClassId(null); setOpenActivityId(null); setNavOpen(false); }}
+                aria-current={section === key ? 'page' : undefined}
+                className={`cgm-side-link ${section === key ? 'cgm-side-link--active' : ''}`}
+                data-testid={`student-nav-${key}`}
+              >
+                <Icon className="h-4 w-4" />
+                <span className="flex-1 text-left">{text}</span>
+                {key === 'notifications' && unread > 0 && (
+                  <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-black text-white">{unread}</span>
+                )}
+              </button>
+            </div>
           ))}
         </nav>
 
@@ -1227,6 +1234,13 @@ export const StudentPortal = ({ inviteCode, voteTarget, leaderTarget, onExit }: 
             ? <ClassDetailView classId={openClassId} onBack={() => setOpenClassId(null)} onOpenActivity={(id) => { setOpenActivityId(id); setSection('groups'); }} me={me} onGenderSet={refreshMe} />
             : <MyClassesView me={me} onOpen={(id) => setOpenClassId(id)} onRefresh={refreshMe} inviteCode={inviteCode} />)}
           {!loading && section === 'groups' && <MyGroupsView me={me} openActivityId={openActivityId} onOpenActivity={setOpenActivityId} onChanged={refreshMe} />}
+          {!loading && (section === 'class-collections' || section === 'group-collections') && (
+            <StudentCollectionsView
+              kind={section === 'class-collections' ? 'classes' : 'groups'}
+              onOpenActivity={(id) => { setOpenActivityId(id); setSection('groups'); }}
+              onOpenClass={(id) => { setOpenClassId(id); setSection('classes'); }}
+            />
+          )}
           {!loading && section === 'leader' && (openLeaderGroupId
             ? <LeaderConsole
                 groupId={openLeaderGroupId}
@@ -1249,6 +1263,180 @@ export const StudentPortal = ({ inviteCode, voteTarget, leaderTarget, onExit }: 
           {!loading && section === 'history' && <HistoryView me={me} />}
         </main>
       </div>
+    </div>
+  );
+};
+
+const StudentCollectionsView = ({ kind, onOpenActivity, onOpenClass }: {
+  kind: 'classes' | 'groups';
+  onOpenActivity: (activityId: number) => void;
+  onOpenClass: (classId: number) => void;
+}) => {
+  const [collections, setCollections] = useState<any[]>([]);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [detail, setDetail] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [attachmentBusyId, setAttachmentBusyId] = useState<number | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    setLoading(true);
+    cgmStudent.collections().then((rows: any[]) => {
+      if (live) { setCollections(Array.isArray(rows) ? rows : []); setError(null); }
+    }).catch((failure: any) => {
+      if (live) setError(failure?.message || 'Shared workspaces could not be loaded. Try again.');
+    }).finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
+  }, []);
+
+  const visible = collections.filter((collection) => collection.kind === kind);
+  const openCollection = async (id: number) => {
+    setSelectedId(id); setDetail(null); setDetailLoading(true); setError(null);
+    try {
+      const workspace: any = await cgmStudent.collection(id);
+      let sharedAnnouncements: any[] = [];
+      try { sharedAnnouncements = await cgmStudent.collectionAnnouncements(id) as any[]; } catch { /* the workspace remains available if the notice feed is temporarily unavailable */ }
+      setDetail({ ...workspace, sharedAnnouncements: Array.isArray(sharedAnnouncements) ? sharedAnnouncements : [] });
+    }
+    catch (failure: any) {
+      setError(failure?.status === 404
+        ? 'Your source membership changed, so this workspace is no longer available to your account.'
+        : failure?.message || 'This shared workspace could not be opened. Try again.');
+    } finally { setDetailLoading(false); }
+  };
+  const heading = kind === 'classes' ? 'Class Collections' : 'Group Collections';
+  const iconStyle = kind === 'classes' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800';
+
+  if (selectedId !== null) {
+    const included = detail?.sources || { classes: [], groups: [] };
+    const includedSources: any[] = kind === 'classes' ? included.classes : included.groups;
+    const accessSources: any[] = detail?.accessSources || [];
+    const students: any[] = detail?.students || [];
+    const activities: any[] = detail?.activities || [];
+    const sharedActivities: any[] = detail?.sharedActivities || [];
+    const announcements: any[] = detail?.announcements || [];
+    return (
+      <div className="space-y-4" data-testid="student-collection-detail">
+        <button type="button" onClick={() => { setSelectedId(null); setDetail(null); setError(null); }} className="mini-button" data-testid="student-collection-back"><ArrowLeft className="mr-1 inline h-4 w-4" /> {heading}</button>
+        {detailLoading ? <div className={`${card} animate-pulse`} aria-live="polite" aria-busy="true"><div className="h-7 w-1/2 rounded bg-slate-100" /><div className="mt-4 h-24 rounded-xl bg-slate-50" /><span className="sr-only">Checking your active source membership…</span></div> : error ? <div className={card}><p role="alert" className="text-sm font-semibold text-rose-700">{error}</p><button type="button" className="mini-button mt-3" onClick={() => void openCollection(selectedId)}>Check access again</button></div> : detail && (
+          <>
+            <section className="student-shared-dark-surface relative overflow-hidden rounded-[1.6rem] bg-gradient-to-br from-emerald-950 via-emerald-800 to-teal-700 p-5 text-white shadow-lg sm:p-7" data-testid="student-collection-hero">
+              <div aria-hidden="true" className="pointer-events-none absolute -right-12 -top-16 h-48 w-48 rounded-full border-[1.2rem] border-white/10" />
+              <div className="relative flex flex-wrap items-start justify-between gap-4">
+                <div className="max-w-3xl">
+                  <p className="text-[10px] font-black uppercase tracking-[.2em] text-emerald-100">Shared workspace · {kind === 'classes' ? 'class collection' : 'group collection'}</p>
+                  <h1 className="mt-2 text-2xl font-black tracking-tight sm:text-3xl">{detail.name}</h1>
+                  <p className="mt-2 max-w-2xl text-sm leading-6 text-emerald-50">{detail.description || 'A shared view connected to original CODE Rx spaces.'}</p>
+                </div>
+                <div className="rounded-2xl border border-white/15 bg-white/10 px-4 py-3 text-right">
+                  <p className="text-[9px] font-black uppercase tracking-[.17em] text-emerald-100">Combined students</p>
+                  <p className="mt-1 text-3xl font-black">{Number(detail.studentCount || 0)}</p>
+                  <p className="text-[10px] text-emerald-100">counted once each</p>
+                </div>
+              </div>
+              <div className="relative mt-5 rounded-xl border border-white/15 bg-white/10 px-4 py-3">
+                <p className="text-[10px] font-black uppercase tracking-[.16em] text-emerald-100">Why you can access this</p>
+                <p className="mt-1 text-sm font-semibold text-white">Your existing account has an active {kind === 'classes' ? 'class membership' : 'group assignment and class membership'} in {accessSources.length ? accessSources.map((source) => source.kind === 'class' ? `${source.className} (${source.classCode})` : `${source.groupName || `Group ${source.position}`} · ${source.activityName} · ${source.className}`).join('; ') : 'an included original space'}.</p>
+                <p className="mt-1 text-xs text-emerald-100">Access is checked against your current source membership whenever the workspace is opened. This does not create a new class, group, leader role, or student account.</p>
+              </div>
+            </section>
+
+            <div className="grid gap-4 xl:grid-cols-[minmax(0,1.1fr)_minmax(18rem,.9fr)]">
+              <div className="space-y-4">
+                <section className={card} aria-labelledby="student-collection-sources">
+                  <p className={label}>Original spaces · not copied</p>
+                  <h2 id="student-collection-sources" className="mt-1 text-lg font-black text-slate-900">Included {kind === 'classes' ? 'classes' : 'groups'}</h2>
+                  <p className="mt-1 text-xs leading-5 text-slate-500">These remain the original CGM spaces. Your shared view links to them; it does not move your membership or records.</p>
+                  <ul className="mt-4 space-y-2">
+                    {includedSources.map((source: any) => {
+                      const sourceId = Number(kind === 'classes' ? source.class_id : source.group_id);
+                      const labelText = kind === 'classes' ? `${source.name} · ${source.code || 'Class'} · ${source.institution || ''}` : `${source.group_name || `Group ${source.position}`} · ${source.activity_name} · ${source.class_name} (${source.class_code})`;
+                      const isAccessSource = accessSources.some((entry: any) => Number(kind === 'classes' ? entry.classId : entry.groupId) === sourceId);
+                      return <li key={sourceId} className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:flex-row sm:items-center sm:justify-between">
+                        <span className="min-w-0"><span className="block text-[9px] font-black uppercase tracking-[.15em] text-slate-400">Original {kind === 'classes' ? 'class' : 'group'}{kind === 'groups' ? ` · ${source.activity_name || 'activity'}` : ''}</span><span className="mt-1 block text-sm font-bold text-slate-800">{labelText}</span></span>
+                        <span className={`inline-flex w-fit shrink-0 items-center rounded-full px-2.5 py-1 text-[10px] font-black ${isAccessSource ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>{isAccessSource ? 'Your active source' : 'Included source'}</span>
+                      </li>;
+                    })}
+                  </ul>
+                </section>
+
+                <section className={card} aria-labelledby="student-collection-activities">
+                  <p className={label}>Original activity feeds</p>
+                  <h2 id="student-collection-activities" className="mt-1 text-lg font-black text-slate-900">Available activities</h2>
+                  {activities.length || sharedActivities.length ? <div className="mt-3 space-y-2">
+                    {sharedActivities.map((activity: any) => <article key={`shared-${activity.id}`} className="flex flex-col gap-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 sm:flex-row sm:items-center sm:justify-between" data-testid="student-shared-activity">
+                      <div className="min-w-0"><p className="text-[9px] font-black uppercase tracking-[.15em] text-emerald-800">Collection activity · independent groups</p><p className="mt-1 text-sm font-black text-slate-900">{activity.name}</p><p className="mt-1 text-xs font-semibold text-slate-600">{activity.type} · {activity.status} · {activity.strategy.replaceAll('_', ' ')}</p>{activity.description && <p className="mt-1 text-xs leading-5 text-slate-600">{activity.description}</p>}</div>
+                      <button type="button" className="mini-button shrink-0 justify-center" onClick={() => onOpenActivity(Number(activity.id))}>Open shared activity <ChevronRight className="ml-1 inline h-3.5 w-3.5" /></button>
+                    </article>)}
+                    {activities.map((activity: any) => <article key={activity.id} className="flex flex-col gap-3 rounded-xl border border-slate-200 p-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0"><p className="text-sm font-black text-slate-900">{activity.name}</p><p className="mt-1 text-xs font-semibold text-slate-500">{activity.sourceLabel} · {activity.type} · {activity.status}</p>{activity.description && <p className="mt-1 text-xs leading-5 text-slate-600">{activity.description}</p>}</div>
+                      <button type="button" className="mini-button shrink-0 justify-center" onClick={() => onOpenActivity(Number(activity.id))}>Open original activity <ChevronRight className="ml-1 inline h-3.5 w-3.5" /></button>
+                    </article>)}
+                  </div> : <p className="mt-3 rounded-xl bg-slate-50 p-4 text-sm text-slate-500">No activities are currently available through your included original spaces.</p>}
+                </section>
+
+                <section className={card} aria-labelledby="student-collection-announcements">
+                  <p className={label}>Relevant updates · original authors</p>
+                  <h2 id="student-collection-announcements" className="mt-1 flex items-center gap-2 text-lg font-black text-slate-900"><Megaphone className="h-4 w-4 text-emerald-700" /> Announcements</h2>
+                  {attachmentError && <p role="alert" className="mt-3 rounded-xl bg-rose-50 p-3 text-xs font-semibold text-rose-700">{attachmentError}</p>}
+                  {announcements.length || (detail.sharedAnnouncements || []).length ? <div className="mt-3 space-y-3">{(detail.sharedAnnouncements || []).map((notice: any) => <article key={`collection-announcement-${notice.id}`} className="rounded-xl border border-amber-200 bg-amber-50/60 p-4" data-testid="student-collection-announcement">
+                    <div className="flex flex-wrap items-start justify-between gap-2"><div><p className="text-sm font-black text-slate-900">{notice.title}</p><p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-amber-800">Collection announcement · {notice.sourceLabel}</p></div><time className="text-[10px] font-semibold text-slate-400">{formatDate(notice.createdAt)}</time></div>
+                    <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-slate-700">{notice.body}</p><p className="mt-2 text-[10px] font-semibold text-slate-500">Posted by {notice.createdBy || 'Organizer'}</p>
+                  </article>)}{announcements.map((notice: any) => <article key={notice.id} className="rounded-xl border border-emerald-100 bg-emerald-50/40 p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-2"><div><p className="text-sm font-black text-slate-900">{notice.title}</p><p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-emerald-800">Original source · {notice.sourceLabel}{notice.activityName ? ` · ${notice.activityName}` : ''}</p></div><time className="text-[10px] font-semibold text-slate-400">{formatDate(notice.createdAt)}</time></div>
+                    <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-slate-700">{notice.body}</p><p className="mt-2 text-[10px] font-semibold text-slate-500">Posted by {notice.authorLabel || 'Organizer'}</p>
+                    {notice.attachmentUrl && <button type="button" disabled={attachmentBusyId === Number(notice.id)} className="mt-3 inline-flex text-xs font-black text-emerald-800 underline disabled:opacity-50" onClick={async () => { setAttachmentError(null); setAttachmentBusyId(Number(notice.id)); try { await cgmStudent.downloadAnnouncementAttachment(Number(notice.id), notice.attachmentName); } catch (failure: any) { setAttachmentError(failure?.message || 'The announcement attachment could not be downloaded.'); } finally { setAttachmentBusyId(null); } }}>{attachmentBusyId === Number(notice.id) ? 'Downloading…' : `Download attachment${notice.attachmentName ? ` · ${notice.attachmentName}` : ''}`}</button>}
+                  </article>)}</div> : <p className="mt-3 rounded-xl bg-slate-50 p-4 text-sm text-slate-500">No announcements are available to your current source memberships.</p>}
+                </section>
+              </div>
+
+              <aside className="space-y-4">
+                <section className={card} aria-labelledby="student-collection-directory">
+                  <p className={label}>Deduplicated directory</p>
+                  <h2 id="student-collection-directory" className="mt-1 text-lg font-black text-slate-900">People in this workspace <span className="text-sm font-bold text-slate-400">({students.length})</span></h2>
+                  <p className="mt-1 text-xs leading-5 text-slate-500">Each student appears once. Their original class or group memberships remain visible here; contact details and account credentials are not shared.</p>
+                  <ul className="mt-3 max-h-[34rem] space-y-2 overflow-y-auto pr-1">{students.map((student: any) => <li key={student.studentId} className="rounded-xl border border-slate-100 bg-white p-3" data-testid="student-collection-directory-entry">
+                    <p className="text-sm font-bold text-slate-800">{student.fullName}</p>
+                    <div className="mt-2 flex flex-wrap gap-1.5">{(student.originalSources || []).map((source: any, index: number) => <span key={`${source.kind}-${source.classId}-${source.groupId || index}`} className="rounded-full bg-slate-100 px-2 py-1 text-[9px] font-bold text-slate-600">{source.kind === 'group' ? `${source.groupName || `Group ${source.position}`} · ${source.activityName}` : source.className}</span>)}</div>
+                  </li>)}</ul>
+                </section>
+                <section className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
+                  <p className="text-[10px] font-black uppercase tracking-[.16em] text-amber-900">Original records stay put</p>
+                  <p className="mt-1 text-xs leading-5 text-amber-950">Activities, attendance, reports and leadership remain attached to their original class or group. A class or group leader does not gain collection-wide authority.</p>
+                  {accessSources[0]?.classId && <button type="button" className="mt-3 text-xs font-black text-emerald-800 underline" onClick={() => onOpenClass(Number(accessSources[0].classId))}>Open my original class information</button>}
+                </section>
+              </aside>
+            </div>
+          </>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5" data-testid={`student-${kind}-collections`}>
+      <section className="student-shared-dark-surface relative overflow-hidden rounded-[1.6rem] bg-gradient-to-br from-emerald-950 via-emerald-800 to-teal-700 p-5 text-white shadow-lg sm:p-7">
+        <p className="text-[10px] font-black uppercase tracking-[.2em] text-emerald-100">Shared Workspaces · Student access</p>
+        <h1 className="mt-2 text-2xl font-black tracking-tight sm:text-3xl">{heading}</h1>
+        <p className="mt-2 max-w-2xl text-sm leading-6 text-emerald-50">Open workspaces connected to original {kind === 'classes' ? 'classes' : 'activity groups'}. Your existing account and active source membership control access.</p>
+      </section>
+      <section className={card} aria-labelledby="student-collections-heading">
+        <p className={label}>Available to your account</p>
+        <h2 id="student-collections-heading" className="mt-1 text-lg font-black text-slate-900">{heading}</h2>
+        {error && <p role="alert" className="mt-3 rounded-xl bg-rose-50 p-3 text-sm font-semibold text-rose-700">{error} <button type="button" className="underline" onClick={() => { setError(null); setLoading(true); cgmStudent.collections().then((rows: any[]) => setCollections(Array.isArray(rows) ? rows : [])).catch((failure: any) => setError(failure?.message || 'Try again.')).finally(() => setLoading(false)); }}>Retry</button></p>}
+        {loading ? <div className="mt-4 grid gap-3 sm:grid-cols-2" aria-live="polite" aria-busy="true"><div className="h-36 animate-pulse rounded-xl bg-slate-100" /><div className="h-36 animate-pulse rounded-xl bg-slate-100" /><span className="sr-only">Checking active memberships…</span></div>
+          : visible.length ? <div className="mt-4 grid gap-3 sm:grid-cols-2 2xl:grid-cols-3">{visible.map((collection: any) => <button key={collection.id} type="button" onClick={() => void openCollection(Number(collection.id))} className="group rounded-2xl border border-slate-200 bg-white p-4 text-left transition hover:-translate-y-0.5 hover:border-emerald-300 hover:shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300" data-testid={`student-collection-card-${collection.id}`}>
+            <span className={`grid h-10 w-10 place-items-center rounded-xl ${iconStyle}`}><Layers className="h-5 w-5" /></span>
+            <span className="mt-3 block text-base font-black text-slate-900">{collection.name}</span>
+            <span className="mt-1 block min-h-10 text-xs leading-5 text-slate-500">{collection.description || 'Shared view over original spaces.'}</span>
+            <span className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3"><span className="text-[10px] font-black uppercase tracking-wider text-slate-500">{heading}</span><span className="text-xs font-black text-emerald-800">{collection.studentCount} unique students</span></span>
+            <span className="mt-2 block text-[10px] font-semibold text-slate-500">Access through {collection.accessSources?.map((source: any) => source.kind === 'class' ? source.name : `${source.group_name || `Group ${source.position}`} · ${source.activity_name}`).join(', ') || 'an active original membership'}</span>
+            <span className="mt-3 inline-flex items-center gap-1 text-xs font-black text-emerald-800 group-hover:gap-2">Open shared workspace <ChevronRight className="h-3.5 w-3.5" /></span>
+          </button>)}</div> : !error && <div className="mt-4 rounded-xl border border-dashed border-emerald-200 bg-emerald-50/40 px-5 py-10 text-center"><Layers className={`mx-auto h-8 w-8 ${kind === 'classes' ? 'text-emerald-700' : 'text-amber-700'}`} /><p className="mt-3 text-sm font-black text-slate-800">No {kind === 'classes' ? 'class' : 'group'} collections available yet</p><p className="mx-auto mt-1 max-w-md text-xs leading-5 text-slate-500">Only approved, active workspaces with a current membership path appear here. Ask your organizer if you expected to see one.</p></div>}
+      </section>
     </div>
   );
 };

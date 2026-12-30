@@ -47,7 +47,7 @@
 import { build } from 'esbuild';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
-import { pbkdf2Sync, randomBytes } from 'node:crypto';
+import { createHash, pbkdf2Sync, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -205,15 +205,16 @@ const memberHash = (password) => {
 section('0. Boot & member identities');
 const health = await call('GET', '/api/health');
 check('the worker boots and answers', health.status === 200 || health.status === 404, `status ${health.status}`);
-// 54 = the 51 tables the module shipped with, plus cgm_passkey_links (the
-// organizer-issued one-time passkey links) and the leader console's two tables
-// (cgm_group_meetings, cgm_group_leader_requests). Pinned so a dropped table is
-// loud, and the two leader tables are asserted BY NAME below.
+// Pin the CGM table count so dropped or unreviewed schema additions are loud.
+// Phase 6 adds collection announcements/recipient snapshots and collection
+// attendance source/event history; assert those explicitly below.
 check('the schema created every class & group table',
-  q("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'cgm_%'").length === 55,
+  q("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'cgm_%'").length === 64,
   `${q("SELECT COUNT(*) c FROM sqlite_master WHERE type='table' AND name LIKE 'cgm_%'")[0]?.c} tables`);
 check('the leader console tables exist by name',
   q("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('cgm_group_meetings','cgm_group_leader_requests')").length === 2);
+check('collection announcements and attendance snapshots/history are persisted separately',
+  q("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('cgm_collection_announcements','cgm_collection_announcement_recipients','cgm_collection_attendance_sources','cgm_collection_attendance_events')").length === 4);
 
 const phantomLogin = await call('POST', '/api/auth/login', { identifier: PHANTOM_EMAIL, password: PHANTOM_PASSWORD });
 const phantomToken = phantomLogin.json?.token || phantomLogin.json?.data?.token;
@@ -4398,7 +4399,7 @@ check('a non-numeric group id answers 404 instead of a D1 500',
 const schemaSrc = readFileSync(path.join(ROOT, 'functions/lib/schema.ts'), 'utf8');
 check('the migration discipline is pinned: new SAFE_MIGRATIONS entries REQUIRE a version bump',
   /EVERY new entry[\s\S]{0,120}VAULT_SCHEMA_VERSION bump/.test(schemaSrc)
-  && /VAULT_SCHEMA_VERSION = '2026-11-05-code-rx29-phantom-attention'/.test(schemaSrc));
+  && /VAULT_SCHEMA_VERSION = '2026-12-16-cgm-collections-v1'/.test(schemaSrc));
 
 // ---------------------------------------------------------------------------
 // 39. Re-choose: organizer asks, PHANTOM approves, the member starts fresh
@@ -6785,6 +6786,438 @@ check('52.5 — rubbish in the address is ignored, never a crash',
 check('52.6 — a missing area falls back to the overview rather than a blank page',
   navLib.parseWorkspaceNav('#class-groups/w/?class=3').area === navLib.DEFAULT_AREA
   && navLib.buildWorkspaceHash({ area: '' }) === '#class-groups/w/overview');
+
+// ---------------------------------------------------------------------------
+// 53. Shared collections: relationships, live membership, lifecycle and audit
+// ---------------------------------------------------------------------------
+section('53. Shared collections and source-derived membership');
+
+// This isolated test fixture runs after the existing CGM regression flows. It
+// creates one synthetic active identity plus source memberships and group
+// assignments solely for these in-memory collection-engine checks.
+const syntheticIdentityKey = `collection-test-${Date.now()}`;
+const syntheticIdentity = sqlite.prepare(
+  `INSERT INTO cgm_students (full_name, index_number, index_number_key, institution, institution_key, status)
+   VALUES ('Collection Test Student', ?, ?, 'Collection Test', 'collection-test', 'active')`
+).run(syntheticIdentityKey, syntheticIdentityKey.toLowerCase());
+const collectionStudent = { id: Number(syntheticIdentity.lastInsertRowid) };
+for (const sourceClassId of [Number(classAId), Number(classBId)]) {
+  sqlite.prepare("INSERT INTO cgm_class_members (class_id, student_id, status, added_via) VALUES (?, ?, 'active', 'organizer')")
+    .run(sourceClassId, Number(collectionStudent.id));
+}
+const membershipRowsAfterFixture = q1('SELECT COUNT(*) c FROM cgm_class_members WHERE student_id = ?', Number(collectionStudent.id))?.c || 0;
+const groupSourceIds = [];
+for (const sourceClassId of [Number(classAId), Number(classBId)]) {
+  const activity = sqlite.prepare(
+    "INSERT INTO cgm_activities (class_id, name, type, status, config_json, created_by_label) VALUES (?, ?, 'custom', 'active', '{}', 'collection test')"
+  ).run(sourceClassId, `Collection Test Activity ${sourceClassId}`);
+  const activityId = Number(activity.lastInsertRowid);
+  const group = sqlite.prepare("INSERT INTO cgm_groups (activity_id, position, name, status) VALUES (?, 1, ?, 'active')")
+    .run(activityId, `Collection Test Group ${sourceClassId}`);
+  const groupId = Number(group.lastInsertRowid);
+  sqlite.prepare(
+    "INSERT INTO cgm_group_assignments (activity_id, group_id, student_id, status, assigned_via) VALUES (?, ?, ?, 'active', 'organizer')"
+  ).run(activityId, groupId, Number(collectionStudent.id));
+  groupSourceIds.push(groupId);
+}
+
+const classSourceOptions = await memberCall('GET', '/api/cgm/collections/sources?kind=classes', undefined, phantomToken);
+const classPreview = await memberCall('POST', '/api/cgm/collections/preview', {
+  kind: 'classes', sourceIds: [classAId, classBId],
+}, phantomToken);
+check('53.0 — source options are permission-filtered and show active-member counts',
+  classSourceOptions.status === 200
+  && [Number(classAId), Number(classBId)].every((id) => classSourceOptions.json?.data?.some((source) => Number(source.id) === id))
+  && classSourceOptions.json?.data?.find((source) => Number(source.id) === Number(classAId))?.studentCount >= 1);
+check('53.0a — source preview returns a deduplicated combined student count',
+  classPreview.status === 200 && classPreview.json?.data?.studentCount >= 1
+  && classPreview.json?.data?.sources?.length === 2);
+check('53.0b — an organizer cannot preview a collection spanning an unauthorized class',
+  (await memberCall('POST', '/api/cgm/collections/preview', {
+    kind: 'classes', sourceIds: [classAId, classBId],
+  }, amaToken)).status === 403);
+const amaSourceOptions = await memberCall('GET', '/api/cgm/collections/sources?kind=classes', undefined, amaToken);
+check('53.0c — source options do not disclose unrelated classes',
+  amaSourceOptions.status === 200 && !(amaSourceOptions.json?.data || []).some((source) => Number(source.id) === Number(classBId)));
+
+const classCollection = await memberCall('POST', '/api/cgm/collections', {
+  kind: 'classes', name: 'Cross-class workspace', description: 'Collections engine fixture', sourceIds: [classAId, classBId],
+}, phantomToken);
+const classCollectionId = Number(classCollection.json?.data?.id);
+check('53.1 — collection creation writes metadata and class relationships',
+  classCollection.status === 201 && classCollectionId > 0
+  && q1('SELECT COUNT(*) c FROM cgm_collection_classes WHERE collection_id = ? AND status = \'active\'', classCollectionId)?.c === 2,
+  `status ${classCollection.status} ${classCollection.text?.slice(0, 160)}`);
+check('53.2 — bad source IDs are rejected before creating collections',
+  (await memberCall('POST', '/api/cgm/collections', { kind: 'classes', name: 'Bad source', sourceIds: [99999999] }, phantomToken)).status === 404);
+check('53.3 — duplicate source IDs in one create request are rejected',
+  (await memberCall('POST', '/api/cgm/collections', { kind: 'classes', name: 'Duplicate source', sourceIds: [classAId, classAId] }, phantomToken)).status === 400);
+check('53.4 — duplicate active source additions are rejected',
+  (await memberCall('POST', `/api/cgm/collections/${classCollectionId}/sources`, { kind: 'class', sourceId: classAId }, phantomToken)).status === 409);
+check('53.4a — organizers need collection permission in every source class',
+  (await memberCall('POST', '/api/cgm/collections', {
+    kind: 'classes', name: 'Unauthorized workspace', sourceIds: [classAId, classBId],
+  }, amaToken)).status === 403);
+
+const submittedCollection = await memberCall('POST', `/api/cgm/collections/${classCollectionId}/submit`, {}, phantomToken);
+check('53.5 — collection submission enters pending review', submittedCollection.status === 200 && submittedCollection.json?.data?.status === 'pending');
+const approvedCollection = await memberCall('POST', `/api/cgm/phantom/collections/${classCollectionId}/review`, { decision: 'approve' }, phantomToken);
+check('53.6 — PHANTOM approves a pending collection', approvedCollection.status === 200 && approvedCollection.json?.data?.status === 'active');
+const classResolved = await memberCall('GET', `/api/cgm/collections/${classCollectionId}`, undefined, phantomToken);
+const classStudents = classResolved.json?.data?.students || [];
+const overlapStudent = classStudents.find((student) => Number(student.studentId) === Number(collectionStudent.id));
+check('53.7 — overlapping class membership resolves one student with both source paths',
+  Boolean(overlapStudent) && classStudents.filter((student) => Number(student.studentId) === Number(collectionStudent.id)).length === 1
+  && overlapStudent.sources.some((source) => source.classId === Number(classAId))
+  && overlapStudent.sources.some((source) => source.classId === Number(classBId)),
+  JSON.stringify(overlapStudent?.sources || []));
+check('53.7a — preview and persisted active collection counts agree',
+  Number(classResolved.json?.data?.studentCount) === Number(classPreview.json?.data?.studentCount));
+
+const removedClassSource = await memberCall('DELETE', `/api/cgm/collections/${classCollectionId}/sources/class/${classBId}`, undefined, phantomToken);
+check('53.8 — a source removal changes only the relationship and keeps history',
+  removedClassSource.status === 200
+  && q1("SELECT status FROM cgm_collection_classes WHERE collection_id = ? AND class_id = ? ORDER BY id DESC LIMIT 1", classCollectionId, classBId)?.status === 'removed'
+  && q1('SELECT status FROM cgm_classes WHERE id = ?', classBId)?.status === 'active');
+check('53.8a — changing a live source returns the collection to draft pending re-approval',
+  q1('SELECT status FROM cgm_collections WHERE id = ?', classCollectionId)?.status === 'draft'
+  && (await memberCall('POST', `/api/cgm/collections/${classCollectionId}/submit`, {}, phantomToken)).status === 200
+  && (await memberCall('POST', `/api/cgm/phantom/collections/${classCollectionId}/review`, { decision: 'approve' }, phantomToken)).status === 200);
+const afterClassSourceRemoval = await memberCall('GET', `/api/cgm/collections/${classCollectionId}`, undefined, phantomToken);
+const remainingStudentSources = (afterClassSourceRemoval.json?.data?.students || []).find((student) => Number(student.studentId) === Number(collectionStudent.id))?.sources || [];
+check('53.8b — membership provenance changes dynamically after a class source is removed',
+  remainingStudentSources.length === 1 && remainingStudentSources[0].classId === Number(classAId));
+check('53.9 — the final active source cannot be removed',
+  (await memberCall('DELETE', `/api/cgm/collections/${classCollectionId}/sources/class/${classAId}`, undefined, phantomToken)).status === 409);
+check('53.10 — removed sources can be re-added as a new active relationship',
+  (await memberCall('POST', `/api/cgm/collections/${classCollectionId}/sources`, { kind: 'class', sourceId: classBId }, phantomToken)).status === 201
+  && q1("SELECT COUNT(*) c FROM cgm_collection_classes WHERE collection_id = ? AND class_id = ? AND status = 'removed'", classCollectionId, classBId)?.c === 1);
+await memberCall('POST', `/api/cgm/collections/${classCollectionId}/submit`, {}, phantomToken);
+await memberCall('POST', `/api/cgm/phantom/collections/${classCollectionId}/review`, { decision: 'approve' }, phantomToken);
+
+const groupSourceOptions = await memberCall('GET', '/api/cgm/collections/sources?kind=groups', undefined, phantomToken);
+const groupPreview = await memberCall('POST', '/api/cgm/collections/preview', {
+  kind: 'groups', sourceIds: groupSourceIds,
+}, phantomToken);
+check('53.10a — group source options preserve each original activity and class identity',
+  groupSourceOptions.status === 200
+  && groupSourceIds.every((id) => groupSourceOptions.json?.data?.some((source) => Number(source.id) === id && source.activityName && source.className)));
+check('53.10b — group selection preview counts distinct assigned students',
+  groupPreview.status === 200 && groupPreview.json?.data?.studentCount === 1
+  && groupPreview.json?.data?.sources?.length === 2);
+const groupCollection = await memberCall('POST', '/api/cgm/collections', {
+  kind: 'groups', name: 'Group workspace', sourceIds: groupSourceIds,
+}, phantomToken);
+const groupCollectionId = Number(groupCollection.json?.data?.id);
+check('53.11 — group collection creation validates and stores existing activity groups',
+  groupCollection.status === 201 && q1('SELECT COUNT(*) c FROM cgm_collection_groups WHERE collection_id = ? AND status = \'active\'', groupCollectionId)?.c === 2,
+  `status ${groupCollection.status} ${groupCollection.text?.slice(0, 160)}`);
+check('53.11a — a missing or inactive group cannot be added as a source',
+  (await memberCall('POST', '/api/cgm/collections', { kind: 'groups', name: 'Bad group', sourceIds: [99999999] }, phantomToken)).status === 404);
+await memberCall('POST', `/api/cgm/collections/${groupCollectionId}/submit`, {}, phantomToken);
+await memberCall('POST', `/api/cgm/phantom/collections/${groupCollectionId}/review`, { decision: 'approve' }, phantomToken);
+const groupResolved = await memberCall('GET', `/api/cgm/collections/${groupCollectionId}`, undefined, phantomToken);
+const groupStudent = (groupResolved.json?.data?.students || []).find((student) => Number(student.studentId) === Number(collectionStudent.id));
+check('53.12 — overlapping assignments deduplicate by student and preserve group provenance',
+  Boolean(groupStudent) && groupStudent.sources.length === 2
+  && groupStudent.sources.every((source) => Number.isInteger(source.groupId)), JSON.stringify(groupStudent?.sources || []));
+check('53.13 — duplicate group sources are rejected',
+  (await memberCall('POST', `/api/cgm/collections/${groupCollectionId}/sources`, { kind: 'group', sourceId: groupSourceIds[0] }, phantomToken)).status === 409);
+const collectionStudentSession = randomBytes(32).toString('hex');
+sqlite.prepare(
+  'INSERT INTO cgm_student_sessions (student_id, token_hash, expires_at) VALUES (?, ?, datetime(\'now\', \'+30 days\'))'
+).run(Number(collectionStudent.id), createHash('sha256').update(`code-rx:cgm-student-session:v1:${collectionStudentSession}`).digest('hex'));
+const unrelatedCollectionStudent = q1(
+  `SELECT s.id FROM cgm_students s WHERE s.id <> ?
+   AND NOT EXISTS (SELECT 1 FROM cgm_class_members cm WHERE cm.student_id = s.id AND cm.class_id IN (?, ?) AND cm.status = 'active')
+   AND NOT EXISTS (SELECT 1 FROM cgm_group_assignments ga WHERE ga.student_id = s.id AND ga.group_id IN (?, ?) AND ga.status = 'active')
+   ORDER BY s.id LIMIT 1`,
+  Number(collectionStudent.id), Number(classAId), Number(classBId), Number(groupSourceIds[0]), Number(groupSourceIds[1]),
+);
+const unrelatedCollectionSession = randomBytes(32).toString('hex');
+sqlite.prepare(
+  'INSERT INTO cgm_student_sessions (student_id, token_hash, expires_at) VALUES (?, ?, datetime(\'now\', \'+30 days\'))'
+).run(Number(unrelatedCollectionStudent.id), createHash('sha256').update(`code-rx:cgm-student-session:v1:${unrelatedCollectionSession}`).digest('hex'));
+const unrelatedClassAccess = await studentCall('GET', `/api/cgm/student/collections/${classCollectionId}`, undefined, unrelatedCollectionSession);
+const unrelatedGroupAccess = await studentCall('GET', `/api/cgm/student/collections/${groupCollectionId}`, undefined, unrelatedCollectionSession);
+const unrelatedCollectionList = await studentCall('GET', '/api/cgm/student/collections', undefined, unrelatedCollectionSession);
+check('53.13a — a valid account with no qualifying source membership cannot enumerate or open either workspace',
+  unrelatedCollectionStudent?.id && unrelatedClassAccess.status === 404 && unrelatedGroupAccess.status === 404
+  && !(unrelatedCollectionList.json?.data || []).some((collection) => [classCollectionId, groupCollectionId].includes(Number(collection.id))));
+const studentCollectionsResponse = await studentCall('GET', '/api/cgm/student/collections', undefined, collectionStudentSession);
+const studentCollectionRows = studentCollectionsResponse.json?.data || [];
+const studentClassCollection = studentCollectionRows.find((collection) => Number(collection.id) === classCollectionId);
+const studentGroupCollection = studentCollectionRows.find((collection) => Number(collection.id) === groupCollectionId);
+const studentClassWorkspace = await studentCall('GET', `/api/cgm/student/collections/${classCollectionId}`, undefined, collectionStudentSession);
+const studentGroupWorkspace = await studentCall('GET', `/api/cgm/student/collections/${groupCollectionId}`, undefined, collectionStudentSession);
+check('53.14 — students see only active collections they currently belong to through the existing session',
+  studentCollectionsResponse.status === 200 && studentClassCollection && studentGroupCollection
+  && studentClassWorkspace.status === 200 && studentGroupWorkspace.status === 200,
+  `list=${studentCollectionsResponse.status} ${studentCollectionsResponse.text?.slice(0, 200)}; class=${studentClassWorkspace.status} ${studentClassWorkspace.text?.slice(0, 200)}; group=${studentGroupWorkspace.status} ${studentGroupWorkspace.text?.slice(0, 200)}`);
+check('53.14b — shared workspace includes live source-aware activities and announcements without expanding into new activity spaces',
+  Array.isArray(studentClassWorkspace.json?.data?.activities)
+  && Array.isArray(studentClassWorkspace.json?.data?.announcements)
+  && studentClassWorkspace.json?.data?.activities?.every((activity) => activity.classId && activity.sourceLabel)
+  && studentClassWorkspace.json?.data?.announcements?.every((announcement) => announcement.classId && announcement.sourceLabel));
+check('53.14c — collection directory deduplicates students and retains original source labels without contact or credential fields',
+  studentClassWorkspace.json?.data?.students?.length === studentClassWorkspace.json?.data?.studentCount
+  && studentClassWorkspace.json?.data?.students?.filter((student) => Number(student.studentId) === Number(collectionStudent.id)).length === 1
+  && studentClassWorkspace.json?.data?.students?.find((student) => Number(student.studentId) === Number(collectionStudent.id))?.originalSources?.length === 2
+  && !Object.keys(studentClassWorkspace.json?.data?.students?.[0] || {}).some((key) => /phone|email|passkey|index/i.test(key)));
+check('53.14d — existing student passkey session opens a group workspace and preserves both original group paths',
+  studentGroupWorkspace.status === 200
+  && studentGroupWorkspace.json?.data?.students?.find((student) => Number(student.studentId) === Number(collectionStudent.id))?.originalSources?.length === 2);
+
+// Phase 5 — cross-class activities use a deduplicated collection roster,
+// retain every source path, and write assignments only into their own activity.
+const sharedOriginalAssignmentCount = q1("SELECT COUNT(*) c FROM cgm_group_assignments WHERE student_id = ? AND status = 'active'", Number(collectionStudent.id))?.c || 0;
+const sharedPreview = await memberCall('POST', `/api/cgm/collections/${classCollectionId}/participants/preview`, {}, phantomToken);
+const previewedSharedStudent = (sharedPreview.json?.data?.students || []).find((row) => Number(row.studentId) === Number(collectionStudent.id));
+const unauthorizedSharedPreview = await memberCall('POST', `/api/cgm/collections/${classCollectionId}/participants/preview`, {}, amaToken);
+const unauthorizedSharedCreate = await memberCall('POST', `/api/cgm/collections/${classCollectionId}/activities`, {
+  name: 'Unauthorized collection activity', strategy: 'balanced', groupCount: 3, participantIds: [Number(collectionStudent.id)],
+}, amaToken);
+check('54.1 — eligible collection roster deduplicates a student shared by classes, retains both original source paths, and rejects organizers without source authority',
+  sharedPreview.status === 200 && previewedSharedStudent?.sources?.length === 2
+  && unauthorizedSharedPreview.status === 403 && unauthorizedSharedCreate.status === 403);
+const groupSharedPreview = await memberCall('POST', `/api/cgm/collections/${groupCollectionId}/participants/preview`, {}, phantomToken);
+const groupPreviewStudent = (groupSharedPreview.json?.data?.students || []).find((row) => Number(row.studentId) === Number(collectionStudent.id));
+const groupScopedActivity = await memberCall('POST', `/api/cgm/collections/${groupCollectionId}/activities`, {
+  name: 'Cross-group activity', strategy: 'balanced', groupCount: 2, participantIds: [Number(collectionStudent.id)],
+}, phantomToken);
+check('54.1b — group collections resolve currently assigned participants across multiple original groups without copying those assignments',
+  groupSharedPreview.status === 200 && groupPreviewStudent?.sources?.length === 2
+  && groupScopedActivity.status === 201
+  && q1('SELECT COUNT(*) c FROM cgm_activity_participant_sources WHERE activity_id = ? AND student_id = ?', Number(groupScopedActivity.json?.data?.activityId), Number(collectionStudent.id))?.c === 2
+  && q1("SELECT COUNT(*) c FROM cgm_group_assignments WHERE student_id = ? AND group_id IN (?, ?) AND status = 'active'", Number(collectionStudent.id), Number(groupSourceIds[0]), Number(groupSourceIds[1]))?.c === 2);
+const sharedParticipantIds = [...new Set([Number(collectionStudent.id), ...(sharedPreview.json?.data?.students || []).map((row) => Number(row.studentId))])];
+const balancedParticipantIds = sharedParticipantIds.slice(0, 10);
+const randomizedParticipantIds = sharedParticipantIds.slice(0, 10);
+const makeCollectionActivity = async (strategy, name, participantIds = [Number(collectionStudent.id)], attendanceEnabled = false) => {
+  const response = await memberCall('POST', `/api/cgm/collections/${classCollectionId}/activities`, {
+    name, type: 'shared-learning', strategy, groupCount: 3, attendanceEnabled,
+    participantIds,
+  }, phantomToken);
+  return response;
+};
+const balancedSharedCreate = await makeCollectionActivity('balanced', 'Cross-class balanced', balancedParticipantIds);
+const balancedSharedId = Number(balancedSharedCreate.json?.data?.activityId || 0);
+check('54.2 — shared activity creation stores collection scope, host class compatibility, participant source paths, and an explicit strategy',
+  balancedSharedCreate.status === 201 && balancedSharedId > 0
+  && q1('SELECT scope_kind, collection_id, assignment_strategy FROM cgm_activities WHERE id = ?', balancedSharedId)?.scope_kind === 'collection'
+  && Number(q1('SELECT collection_id FROM cgm_activities WHERE id = ?', balancedSharedId)?.collection_id) === classCollectionId
+  && q1('SELECT COUNT(*) c FROM cgm_activity_participant_sources WHERE activity_id = ? AND student_id = ?', balancedSharedId, Number(collectionStudent.id))?.c === 2
+  && q1('SELECT COUNT(*) c FROM cgm_activity_eligible WHERE activity_id = ? AND student_id = ?', balancedSharedId, Number(collectionStudent.id))?.c === 1);
+const balancedGroups = await memberCall('POST', `/api/cgm/activities/${balancedSharedId}/groups`, { count: 3 }, phantomToken);
+const balancedGenerate = await memberCall('POST', `/api/cgm/activities/${balancedSharedId}/generate`, {}, phantomToken);
+check('54.3 — balanced shared generation uses the existing activity-scoped group infrastructure',
+  balancedGroups.status === 200 && balancedGenerate.status === 200 && Number(balancedGenerate.json?.data?.placed) === balancedParticipantIds.length
+  && q1("SELECT COUNT(*) c FROM cgm_group_assignments WHERE activity_id = ? AND student_id = ? AND status = 'active'", balancedSharedId, Number(collectionStudent.id))?.c === 1
+  && (() => { const sizes = q("SELECT COUNT(*) AS c FROM cgm_group_assignments WHERE activity_id = ? AND status = 'active' GROUP BY group_id", balancedSharedId).map((row) => Number(row.c)); return Math.max(...sizes) - Math.min(...sizes) <= 1; })());
+const manualShared = await makeCollectionActivity('manual', 'Cross-class manual');
+const manualSharedId = Number(manualShared.json?.data?.activityId || 0);
+await memberCall('POST', `/api/cgm/activities/${manualSharedId}/groups`, { count: 3 }, phantomToken);
+const manualGenerate = await memberCall('POST', `/api/cgm/activities/${manualSharedId}/generate`, {}, phantomToken);
+check('54.4 — manual mode is explicit and automatic generation does not silently place participants',
+  manualShared.status === 201 && manualGenerate.status === 200 && Number(manualGenerate.json?.data?.placed) === 0
+  && q1("SELECT COUNT(*) c FROM cgm_group_assignments WHERE activity_id = ? AND status = 'active'", manualSharedId)?.c === 0);
+const randomizedShared = await makeCollectionActivity('randomized', 'Cross-class randomized', randomizedParticipantIds);
+const randomizedSharedId = Number(randomizedShared.json?.data?.activityId || 0);
+await memberCall('POST', `/api/cgm/activities/${randomizedSharedId}/groups`, { count: 3 }, phantomToken);
+const randomizedGenerate = await memberCall('POST', `/api/cgm/activities/${randomizedSharedId}/generate`, {}, phantomToken);
+check('54.5 — randomized mode is persisted and places through the separate randomized planner',
+  randomizedShared.status === 201 && randomizedGenerate.status === 200
+  && q1('SELECT assignment_strategy FROM cgm_activities WHERE id = ?', randomizedSharedId)?.assignment_strategy === 'randomized'
+  && q1("SELECT COUNT(*) c FROM cgm_group_assignments WHERE activity_id = ? AND student_id = ? AND status = 'active'", randomizedSharedId, Number(collectionStudent.id))?.c === 1
+  && q1("SELECT COUNT(*) c FROM cgm_group_assignments WHERE activity_id = ? AND status = 'active'", randomizedSharedId)?.c === randomizedParticipantIds.length);
+const equalShared = await makeCollectionActivity('equal_probability', 'Cross-class equal probability');
+const equalSharedId = Number(equalShared.json?.data?.activityId || 0);
+await memberCall('POST', `/api/cgm/activities/${equalSharedId}/groups`, { count: 3 }, phantomToken);
+const openEqual = await memberCall('POST', `/api/cgm/activities/${equalSharedId}/lifecycle`, { action: 'open' }, phantomToken);
+const equalList = await studentCall('GET', `/api/cgm/student/collections/${classCollectionId}`, undefined, collectionStudentSession);
+const listedEqualActivity = (equalList.json?.data?.sharedActivities || []).some((row) => Number(row.id) === equalSharedId);
+const equalDraws = await Promise.all([
+  studentCall('POST', `/api/cgm/student/activities/${equalSharedId}/random-draw`, {}, collectionStudentSession),
+  studentCall('POST', `/api/cgm/student/activities/${equalSharedId}/random-draw`, {}, collectionStudentSession),
+]);
+check('54.6 — equal-probability shared activity is exposed to its eligible student and concurrent draws produce one activity assignment',
+  equalShared.status === 201 && openEqual.status === 200 && listedEqualActivity
+  && equalDraws.filter((response) => response.status === 200).length === 1
+  && q1("SELECT COUNT(*) c FROM cgm_group_assignments WHERE activity_id = ? AND student_id = ? AND status = 'active'", equalSharedId, Number(collectionStudent.id))?.c === 1);
+const sharedAssignmentCountNow = q1("SELECT COUNT(*) c FROM cgm_group_assignments WHERE student_id = ? AND status = 'active'", Number(collectionStudent.id))?.c || 0;
+check('54.7 — students can hold multiple collection activity assignments while original group assignments remain untouched',
+  sharedAssignmentCountNow >= sharedOriginalAssignmentCount + 3
+  && q1("SELECT COUNT(*) c FROM cgm_group_assignments WHERE activity_id IN (?, ?, ?, ?) AND student_id = ? AND status = 'active'", balancedSharedId, manualSharedId, randomizedSharedId, equalSharedId, Number(collectionStudent.id))?.c === 3
+  && q1("SELECT COUNT(*) c FROM cgm_group_assignments WHERE activity_id NOT IN (?, ?, ?, ?) AND student_id = ? AND status = 'active'", balancedSharedId, manualSharedId, randomizedSharedId, equalSharedId, Number(collectionStudent.id))?.c === sharedOriginalAssignmentCount);
+const sharedLifecycleClose = await memberCall('POST', `/api/cgm/activities/${equalSharedId}/lifecycle`, { action: 'complete' }, phantomToken);
+const sharedStudentAfterClose = await studentCall('GET', `/api/cgm/student/activities/${equalSharedId}`, undefined, collectionStudentSession);
+check('54.8 — shared activity lifecycle closes through existing CGM without exposing it after completion',
+  sharedLifecycleClose.status === 200 && sharedStudentAfterClose.status === 200
+  && sharedStudentAfterClose.json?.data?.activity?.status === 'completed');
+
+// Phase 6 operational behavior: collection-only phase6Announcement audience snapshots,
+// activity attendance sessions, source-aware audit history and deduplicated totals.
+const phase6Announcement = await memberCall('POST', `/api/cgm/collections/${classCollectionId}/announcements`, {
+  title: 'Shared workspace update', body: 'Meet in the shared lab.', audience: { kind: 'collection' },
+}, phantomToken);
+const phase6AnnouncementId = Number(phase6Announcement.json?.data?.announcementId || 0);
+const studentAnnouncements = await studentCall('GET', `/api/cgm/student/collections/${classCollectionId}/announcements`, undefined, collectionStudentSession);
+check('55.1 — collection announcement targets each overlapping student once and is visible to eligible students only',
+  phase6Announcement.status === 201 && phase6Announcement.json?.data?.recipientCount === (classResolved.json?.data?.studentCount || 0)
+  && q1('SELECT COUNT(*) c FROM cgm_collection_announcement_recipients WHERE announcement_id = ?', phase6AnnouncementId)?.c === phase6Announcement.json?.data?.recipientCount
+  && studentAnnouncements.status === 200 && (studentAnnouncements.json?.data || []).some((row) => Number(row.id) === phase6AnnouncementId));
+const phase6InvalidAudience = await memberCall('POST', `/api/cgm/collections/${classCollectionId}/announcements`, {
+  title: 'IDOR attempt', body: 'Should not save', audience: { kind: 'participants', participantIds: [Number(unrelatedCollectionStudent.id)] },
+}, phantomToken);
+check('55.1a — guessed/out-of-collection participant IDs are rejected without creating an announcement',
+  phase6InvalidAudience.status === 403 && !q1("SELECT id FROM cgm_collection_announcements WHERE title = 'IDOR attempt'"));
+const unauthorizedAnnouncement = await memberCall('POST', `/api/cgm/collections/${classCollectionId}/announcements`, {
+  title: 'Cross-class authority attempt', body: 'Should not broadcast.', audience: { kind: 'collection' },
+}, amaToken);
+check('55.1b — an organizer lacking authority in any source class cannot broadcast into the shared workspace',
+  unauthorizedAnnouncement.status === 403 && !q1("SELECT id FROM cgm_collection_announcements WHERE title = 'Cross-class authority attempt'"));
+const reportActivity = await makeCollectionActivity('balanced', 'Phase 6 attendance activity', [Number(collectionStudent.id)], true);
+const reportActivityId = Number(reportActivity.json?.data?.activityId || 0);
+sqlite.prepare("UPDATE cgm_activities SET status = 'open' WHERE id = ?").run(reportActivityId);
+check('55.1c — attendance enablement is explicit in the shared activity configuration',
+  JSON.parse(q1('SELECT config_json FROM cgm_activities WHERE id = ?', reportActivityId)?.config_json || '{}').attendanceEnabled === true);
+const phase6AttendanceSession = await memberCall('POST', `/api/cgm/activities/${reportActivityId}/collection-attendance-sessions`, {
+  title: 'Shared session', sessionDate: '2026-12-16',
+}, phantomToken);
+const phase6CollectionAttendanceId = Number(phase6AttendanceSession.json?.data?.sessionId || 0);
+const phase6AttendanceRoster = await memberCall('GET', `/api/cgm/attendance-sessions/${phase6CollectionAttendanceId}/collection`, undefined, phantomToken);
+const phase6AttendanceWrite = await memberCall('POST', `/api/cgm/attendance-sessions/${phase6CollectionAttendanceId}/collection-records`, {
+  records: [
+    { studentId: Number(collectionStudent.id), status: 'present' },
+    { studentId: Number(collectionStudent.id), status: 'absent' },
+    { studentId: Number(unrelatedCollectionStudent.id), status: 'present' },
+  ],
+}, phantomToken);
+check('55.2 — attendance snapshots only eligible students and prevents duplicate or guessed-student records',
+  phase6AttendanceSession.status === 201 && phase6AttendanceRoster.status === 200
+  && phase6AttendanceRoster.json?.data?.students?.length === 1
+  && Number(phase6AttendanceRoster.json?.data?.students?.[0]?.studentId) === Number(collectionStudent.id)
+  && phase6AttendanceWrite.status === 200 && phase6AttendanceWrite.json?.data?.saved === 1
+  && q1('SELECT COUNT(*) c FROM cgm_attendance_records WHERE session_id = ?', phase6CollectionAttendanceId)?.c === 1,
+  `session=${phase6AttendanceSession.status} ${phase6AttendanceSession.text?.slice(0,180)}; roster=${phase6AttendanceRoster.status} ${phase6AttendanceRoster.text?.slice(0,180)}; write=${phase6AttendanceWrite.status} ${phase6AttendanceWrite.text?.slice(0,180)}`);
+const phase6AttendanceRecordId = Number(q1('SELECT id FROM cgm_attendance_records WHERE session_id = ?', phase6CollectionAttendanceId)?.id || 0);
+const unauthorizedAttendanceRead = await memberCall('GET', `/api/cgm/attendance-sessions/${phase6CollectionAttendanceId}/collection`, undefined, amaToken);
+check('55.2a — a guessed session ID does not bypass source-class organizer permissions', unauthorizedAttendanceRead.status === 403);
+const missingCorrectionReason = await memberCall('POST', `/api/cgm/attendance/records/${phase6AttendanceRecordId}/collection-correct`, {
+  status: 'late', reason: '',
+}, phantomToken);
+check('55.2b — attendance corrections without an audit reason are rejected', missingCorrectionReason.status === 400
+  && q1('SELECT status FROM cgm_attendance_records WHERE id = ?', phase6AttendanceRecordId)?.status === 'present');
+const phase6AttendanceCorrection = await memberCall('POST', `/api/cgm/attendance/records/${phase6AttendanceRecordId}/collection-correct`, {
+  status: 'late', reason: 'Arrival confirmed at the desk.',
+}, phantomToken);
+const phase6AttendanceHistory = await memberCall('GET', `/api/cgm/attendance-sessions/${phase6CollectionAttendanceId}/collection`, undefined, phantomToken);
+check('55.3 — collection attendance corrections require a reason and persist attributed audit history',
+  phase6AttendanceCorrection.status === 200 && phase6AttendanceHistory.status === 200
+  && phase6AttendanceHistory.json?.data?.history?.length === 2
+  && phase6AttendanceHistory.json?.data?.history?.some((event) => event.action === 'corrected' && event.reason === 'Arrival confirmed at the desk.')
+  && q1('SELECT original_status, status FROM cgm_attendance_records WHERE id = ?', phase6AttendanceRecordId)?.original_status === 'present'
+  && q1('SELECT status FROM cgm_attendance_records WHERE id = ?', phase6AttendanceRecordId)?.status === 'late',
+  `correct=${phase6AttendanceCorrection.status} ${phase6AttendanceCorrection.text?.slice(0,180)}; history=${phase6AttendanceHistory.status} ${phase6AttendanceHistory.text?.slice(0,300)}`);
+const phase6OriginalAttendance = await studentCall('GET', '/api/cgm/student/attendance', undefined, collectionStudentSession);
+const phase6OriginalCalendar = await studentCall('GET', '/api/cgm/student/calendar', undefined, collectionStudentSession);
+const phase6OriginalExport = await studentCall('GET', '/api/cgm/student/records/export', undefined, collectionStudentSession);
+check('55.3a — collection session never bleeds into the original class attendance feed, calendar or CSV export',
+  !(phase6OriginalAttendance.json?.data || []).some((row) => row.title === 'Shared session')
+  && !(phase6OriginalCalendar.json?.data || []).some((row) => row.title === 'Attendance — Shared session')
+  && !phase6OriginalExport.text?.includes('Shared session'));
+const phase6CollectionReport = await memberCall('GET', `/api/cgm/collections/${classCollectionId}/reports?activityId=${reportActivityId}`, undefined, phantomToken);
+check('55.4 — consolidated collection reports use distinct participants and distinguish attendance source attribution',
+  phase6CollectionReport.status === 200 && phase6CollectionReport.json?.data?.scope === 'collection'
+  && phase6CollectionReport.json?.data?.eligibleStudents === 1
+  && phase6CollectionReport.json?.data?.attendance?.late === 1
+  && phase6CollectionReport.json?.data?.attendance?.rateDefinition?.includes('present plus late'),
+  `report=${phase6CollectionReport.status} ${phase6CollectionReport.text?.slice(0,500)}`);
+const phase6LeakedReport = await memberCall('GET', `/api/cgm/collections/${classCollectionId + 900000}/reports`, undefined, phantomToken);
+check('55.5 — guessed collection IDs cannot retrieve reports', phase6LeakedReport.status === 404);
+
+const classMembershipA = q1('SELECT id FROM cgm_class_members WHERE class_id = ? AND student_id = ? AND status = \'active\' ORDER BY id LIMIT 1', classAId, Number(collectionStudent.id));
+const classMembershipB = q1('SELECT id FROM cgm_class_members WHERE class_id = ? AND student_id = ? AND status = \'active\' ORDER BY id LIMIT 1', classBId, Number(collectionStudent.id));
+sqlite.prepare("UPDATE cgm_class_members SET status = 'removed' WHERE id = ?").run(Number(classMembershipB.id));
+const afterOneClassMembershipRemoved = await studentCall('GET', `/api/cgm/student/collections/${classCollectionId}`, undefined, collectionStudentSession);
+check('53.14e — losing one included class membership preserves access through the other live class',
+  afterOneClassMembershipRemoved.status === 200
+  && afterOneClassMembershipRemoved.json?.data?.accessSources?.length === 1
+  && afterOneClassMembershipRemoved.json?.data?.accessSources?.[0]?.classId === Number(classAId)
+  && (await studentCall('GET', `/api/cgm/student/activities/${equalSharedId}`, undefined, collectionStudentSession)).status === 200);
+sqlite.prepare("UPDATE cgm_class_members SET status = 'removed' WHERE id = ?").run(Number(classMembershipA.id));
+const afterAllClassMembershipsRemoved = await studentCall('GET', `/api/cgm/student/collections/${classCollectionId}`, undefined, collectionStudentSession);
+const listAfterAllClassMembershipsRemoved = await studentCall('GET', '/api/cgm/student/collections', undefined, collectionStudentSession);
+check('53.14f — losing every qualifying class membership immediately hides and denies the collection',
+  afterAllClassMembershipsRemoved.status === 404
+  && !(listAfterAllClassMembershipsRemoved.json?.data || []).some((collection) => Number(collection.id) === classCollectionId)
+  && (await studentCall('GET', `/api/cgm/student/activities/${equalSharedId}`, undefined, collectionStudentSession)).status === 404
+  && (await studentCall('GET', `/api/cgm/student/collections/${classCollectionId}/announcements`, undefined, collectionStudentSession)).status === 404);
+sqlite.prepare("UPDATE cgm_class_members SET status = 'active' WHERE id IN (?, ?)").run(Number(classMembershipA.id), Number(classMembershipB.id));
+
+const groupAssignmentA = q1('SELECT id FROM cgm_group_assignments WHERE group_id = ? AND student_id = ? AND status = \'active\' ORDER BY id LIMIT 1', groupSourceIds[0], Number(collectionStudent.id));
+const groupAssignmentB = q1('SELECT id FROM cgm_group_assignments WHERE group_id = ? AND student_id = ? AND status = \'active\' ORDER BY id LIMIT 1', groupSourceIds[1], Number(collectionStudent.id));
+sqlite.prepare("UPDATE cgm_group_assignments SET status = 'removed' WHERE id = ?").run(Number(groupAssignmentA.id));
+const afterOneGroupAssignmentRemoved = await studentCall('GET', `/api/cgm/student/collections/${groupCollectionId}`, undefined, collectionStudentSession);
+check('53.14g — a group collection remains available while one included original group assignment is still active',
+  afterOneGroupAssignmentRemoved.status === 200
+  && afterOneGroupAssignmentRemoved.json?.data?.accessSources?.length === 1);
+sqlite.prepare("UPDATE cgm_group_assignments SET status = 'removed' WHERE id = ?").run(Number(groupAssignmentB.id));
+const afterAllGroupAssignmentsRemoved = await studentCall('GET', `/api/cgm/student/collections/${groupCollectionId}`, undefined, collectionStudentSession);
+const listAfterAllGroupAssignmentsRemoved = await studentCall('GET', '/api/cgm/student/collections', undefined, collectionStudentSession);
+check('53.14h — losing all qualifying original group assignments revokes the collection without removing the student account',
+  afterAllGroupAssignmentsRemoved.status === 404
+  && !(listAfterAllGroupAssignmentsRemoved.json?.data || []).some((collection) => Number(collection.id) === groupCollectionId)
+  && q1('SELECT id FROM cgm_students WHERE id = ?', Number(collectionStudent.id))?.id === Number(collectionStudent.id));
+sqlite.prepare("UPDATE cgm_group_assignments SET status = 'active' WHERE id IN (?, ?)").run(Number(groupAssignmentA.id), Number(groupAssignmentB.id));
+const metadataUpdate = await memberCall('PATCH', `/api/cgm/collections/${groupCollectionId}`, { name: 'Renamed group workspace' }, phantomToken);
+check('53.14a — metadata edits are audited and require renewed approval',
+  metadataUpdate.status === 200 && metadataUpdate.json?.data?.status === 'draft'
+  && metadataUpdate.json?.data?.name === 'Renamed group workspace'
+  && q1("SELECT COUNT(*) c FROM cgm_collection_audit WHERE collection_id = ? AND action = 'cgm.collection.updated'", groupCollectionId)?.c === 1);
+await memberCall('POST', `/api/cgm/collections/${groupCollectionId}/submit`, {}, phantomToken);
+await memberCall('POST', `/api/cgm/phantom/collections/${groupCollectionId}/review`, { decision: 'approve' }, phantomToken);
+
+const archiveResponse = await memberCall('POST', `/api/cgm/collections/${classCollectionId}/archive`, {}, phantomToken);
+check('53.15 — archive retains sources and source classes while removing effective membership',
+  archiveResponse.status === 200 && archiveResponse.json?.data?.status === 'archived'
+  && q1("SELECT COUNT(*) c FROM cgm_collection_classes WHERE collection_id = ?", classCollectionId)?.c === 3
+  && q1('SELECT status FROM cgm_classes WHERE id = ?', classAId)?.status === 'active'
+  && (await memberCall('GET', `/api/cgm/collections/${classCollectionId}`, undefined, phantomToken)).json?.data?.students?.length === 0);
+const restoreResponse = await memberCall('POST', `/api/cgm/collections/${classCollectionId}/restore`, {}, phantomToken);
+check('53.16 — permitted restoration returns to pending review, not directly to active',
+  restoreResponse.status === 200 && restoreResponse.json?.data?.status === 'pending');
+await memberCall('POST', `/api/cgm/phantom/collections/${classCollectionId}/review`, { decision: 'approve' }, phantomToken);
+check('53.17 — archived and restored operations are both audited',
+  q1("SELECT COUNT(*) c FROM cgm_collection_audit WHERE collection_id = ? AND action IN ('cgm.collection.archived','cgm.collection.restored')", classCollectionId)?.c === 2
+  && q1("SELECT COUNT(*) c FROM cgm_collection_audit WHERE collection_id = ?", classCollectionId)?.c >= 8);
+
+let collectionConstraintRejected = false;
+try { sqlite.prepare("INSERT INTO cgm_collections (public_id, name, kind) VALUES ('bad-kind', 'Bad', 'students')").run(); }
+catch { collectionConstraintRejected = true; }
+check('53.18 — database CHECK constraints reject invalid collection kinds', collectionConstraintRejected);
+let collectionForeignKeyRejected = false;
+try { sqlite.prepare("INSERT INTO cgm_collection_classes (collection_id, class_id) VALUES (?, ?)").run(classCollectionId, 99999999); }
+catch { collectionForeignKeyRejected = true; }
+check('53.19 — database foreign keys reject missing source classes', collectionForeignKeyRejected);
+const badSourceCollection = sqlite.prepare(
+  "INSERT INTO cgm_collections (public_id, name, kind) VALUES ('collection-source-integrity-test', 'Source integrity test', 'groups')"
+).run();
+const badSourceActivity = q1('SELECT activity_id FROM cgm_groups WHERE id = ?', groupSourceIds[0])?.activity_id;
+let mismatchedGroupClassRejected = false;
+try {
+  sqlite.prepare(
+    "INSERT INTO cgm_collection_groups (collection_id, group_id, source_activity_id, source_class_id) VALUES (?, ?, ?, ?)"
+  ).run(Number(badSourceCollection.lastInsertRowid), groupSourceIds[0], badSourceActivity, Number(classBId));
+} catch { mismatchedGroupClassRejected = true; }
+check('53.20 — composite database foreign keys reject a group mapped to the wrong class', mismatchedGroupClassRejected);
+let activeDuplicateRejected = false;
+try { sqlite.prepare("INSERT INTO cgm_collection_classes (collection_id, class_id, status) VALUES (?, ?, 'active')").run(classCollectionId, classAId); }
+catch { activeDuplicateRejected = true; }
+check('53.21 — a partial unique index prevents duplicate active source rows', activeDuplicateRejected);
+check('53.22 — both source records remain active; no permanent student membership was copied',
+  q1('SELECT status FROM cgm_classes WHERE id = ?', classAId)?.status === 'active'
+  && q1('SELECT COUNT(*) c FROM cgm_class_members WHERE student_id = ?', Number(collectionStudent.id))?.c === membershipRowsAfterFixture);
 
 // ---------------------------------------------------------------------------
 

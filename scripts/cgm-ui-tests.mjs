@@ -37,6 +37,9 @@ const pushLib = src('functions/lib/cgm/push.ts');
 const manifestSrc = src('public/manifest.webmanifest');
 const pkg = src('package.json');
 const reportsPanel = src('src/components/ClassGroups/ReportsArea.tsx');
+const collectionsPanel = src('src/components/ClassGroups/CollectionsArea.tsx');
+const collectionRoutes = src('functions/lib/cgm/routes-collections.ts');
+const collectionEngine = src('functions/lib/cgm/collections.ts');
 const serviceWorker = src('public/sw.js');
 const leaderRoutesSrc = src('functions/lib/cgm/routes-leader.ts');
 const leaderCoreSrc = src('functions/lib/cgm/leader.ts');
@@ -95,6 +98,51 @@ check('areas are permission-gated, not hidden by CSS alone',
   && /can\('manage_elections'\)/.test(workspace) && /can\('manage_class_settings'\)/.test(workspace));
 check('PHANTOM and primary organizers see everything; assistants only their grants',
   /activeClass.role === 'phantom'/.test(workspace) && /activeClass.role === 'primary'/.test(workspace));
+
+section('3b. Shared Collections lives inside the organizer workspace');
+check('Collections is a hash-addressable workspace area beside My Classes, not a separate app',
+  /'collections', 'Collections', FolderOpen/.test(workspace)
+  && /area === 'collections' && canManageAnyCollection && <CollectionsArea \/>/.test(workspace)
+  && /CollectionsArea/.test(workspace) && !/window\.location\.hash = '#collections'/.test(collectionsPanel));
+check('collection navigation is shown only when PHANTOM or a source-class manager has collection authority',
+  /canManageAnyCollection/.test(workspace) && /manage_collections/.test(workspace)
+  && /if \(key === 'collections'\) return canManageAnyCollection/.test(workspace));
+check('the collection screen offers separate Class Collections and Group Collections creation paths',
+  /Create Class Collection/.test(collectionsPanel) && /Create Group Collection/.test(collectionsPanel)
+  && /Class Collection/.test(collectionsPanel) && /Group Collection/.test(collectionsPanel));
+check('creation previews source student counts and a server-deduplicated combined total before confirmation',
+  /previewCollectionSources/.test(collectionsPanel) && /Unique students across chosen sources/.test(collectionsPanel)
+  && /Review selection/.test(collectionsPanel) && /Confirm and create/.test(collectionsPanel));
+check('class and group selectors identify their original class/activity and active-student count',
+  /Original \{detailKind === 'classes' \? 'class' : 'group'\}/.test(collectionsPanel)
+  && /activityName/.test(collectionsPanel) && /classCode/.test(collectionsPanel)
+  && /active students/.test(collectionsPanel));
+check('collection detail supports rename, description, add/remove sources, source breakdown and distinct count',
+  /updateCollection/.test(collectionsPanel) && /addCollectionSource/.test(collectionsPanel)
+  && /removeCollectionSource/.test(collectionsPanel) && /sourceBreakdown/.test(collectionsPanel)
+  && /studentCount/.test(collectionsPanel));
+check('archive and restore use an accessible in-app confirmation dialog and preserve original source records',
+  /role="dialog" aria-modal="true"/.test(collectionsPanel)
+  && /Archive this collection\?/.test(collectionsPanel) && /Restore this collection\?/.test(collectionsPanel)
+  && /original CGM records remain untouched/i.test(collectionsPanel));
+check('empty, loading, retry/error, and responsive mobile states are present',
+  /collections-empty/.test(collectionsPanel) && /collections-loading/.test(collectionsPanel)
+  && /role="alert"/.test(collectionsPanel) && /Retry/.test(collectionsPanel)
+  && /grid-cols-2/.test(collectionsPanel) && /lg:grid-cols/.test(collectionsPanel)
+  && /sm:flex-row/.test(collectionsPanel) && /flex-col-reverse/.test(collectionsPanel));
+check('organizer Collections remains focused on aggregate organizer management, while student access is implemented in the existing portal',
+  !/cgmStudent|StudentPortal/.test(collectionsPanel)
+  && /studentCount/.test(collectionsPanel) && !/\.map\(\(student\)/.test(collectionsPanel)
+  && /StudentCollectionsView/.test(studentPortal));
+check('the collection API client exposes list, eligible source options, preview and lifecycle mutations',
+  /collections: \(/.test(client) && /collectionSources:/.test(client)
+  && /previewCollectionSources:/.test(client) && /createCollection:/.test(client)
+  && /archiveCollection:/.test(client) && /restoreCollection:/.test(client));
+check('the source-options and preview endpoints reauthorize at the backend and return source counts',
+  /api\/cgm\/collections\/sources/.test(collectionRoutes)
+  && /api\/cgm\/collections\/preview/.test(collectionRoutes)
+  && /assertCollectionAuthority/.test(collectionEngine)
+  && /studentCount: Number\(source\.student_count/.test(collectionEngine));
 
 section('4. Student portal');
 check('registration asks for class code, index number and shared entry password',
@@ -1116,7 +1164,7 @@ check('a re-choose request, a sensitive change and a dispute each raise a PHANTO
   && /source: 'cgm_report'/.test(src('functions/lib/cgm/routes-student.ts')));
 check('the class & group table count is pinned for the attention watermark',
   /cgm_phantom_attention/.test(src('functions/lib/cgm/schema.ts'))
-  && /code-rx29-phantom-attention/.test(src('functions/lib/schema.ts')));
+  && /2026-12-16-cgm-collections-v1/.test(src('functions/lib/schema.ts')));
 
 section("27. Moves & swaps: PHANTOM decides, and a decision stays visible");
 
@@ -2133,6 +2181,67 @@ check('there is a command that proves it, not just a command that hopes',
   && /process\.exit\(1\)/.test(src('scripts/check-push-setup.mjs'))
   && /"vapid:status"/.test(pkg)
   && /The keys are missing, or were set on a different Pages project|different Pages project/.test(src('scripts/check-push-setup.mjs')));
+
+// ===========================================================================
+section('54. Student access to shared workspaces through the existing portal');
+// ===========================================================================
+check('student navigation groups original Classes and Original Groups separately from Shared Workspaces',
+  /type Section = [^;]*'class-collections'[^;]*'group-collections'/.test(studentPortal)
+  && /My Classes/.test(studentPortal) && /Original Groups/.test(studentPortal)
+  && /Shared Workspaces/.test(studentPortal) && /Class Collections/.test(studentPortal)
+  && /Group Collections/.test(studentPortal));
+check('the existing signed-in StudentPortal mounts both student collection views without adding an auth screen',
+  /section === 'class-collections' \|\| section === 'group-collections'/.test(studentPortal)
+  && /<StudentCollectionsView/.test(studentPortal)
+  && /const \[session, setSession\] = useState<CgmStudentSession \| null>\(\(\) => studentSession\.read\(\)\)/.test(studentPortal));
+check('student collection reads use the existing student session client and backend-derived list/detail endpoints',
+  /collections: \(\) => studentCall<any\[]>\('\/api\/cgm\/student\/collections'\)/.test(cgmClient)
+  && /collection: \(collectionId: number\) => studentCall<any>\(`\/api\/cgm\/student\/collections\/\$\{collectionId\}`\)/.test(cgmClient)
+  && /cgmStudent\.collections\(\)/.test(studentPortal) && /cgmStudent\.collection\(id\)/.test(studentPortal));
+check('workspace overview explains current membership, source identity, distinct count, activities, announcements and deduplicated directory',
+  /Why you can access this/.test(studentPortal) && /active source/.test(studentPortal)
+  && /Combined students/.test(studentPortal) && /Available activities/.test(studentPortal)
+  && /Announcements/.test(studentPortal) && /Deduplicated directory/.test(studentPortal)
+  && /originalSources/.test(studentPortal) && /counted once each/.test(studentPortal));
+check('source workspace content and attachment paths carry original class/group labels',
+  /sourceLabel/.test(collectionEngine) && /attachmentUrl: row\.attachment_name/.test(collectionEngine)
+  && /Original activity feeds/.test(studentPortal) && /Original source/.test(studentPortal));
+check('student collection API calculates access from active class membership or active included-group assignment, and recomputes on every request',
+  /resolveCollectionStudents\(db, Number\(collection\.id\)\)/.test(collectionEngine)
+  && /const current = students\.find\(\(student\) => student\.studentId === studentId\)/.test(collectionEngine)
+  && /if \(!current\) throw new CollectionError\('Collection not found\.', 404\)/.test(collectionEngine)
+  && /cgm_class_members cm ON cm\.class_id = cc\.class_id AND cm\.status = 'active'/.test(collectionEngine)
+  && /cgm_group_assignments ga ON ga\.group_id = g\.id AND ga\.activity_id = a\.id AND ga\.status = 'active'/.test(collectionEngine));
+check('workspace access does not confer group leadership, create accounts, copy identities or add collection passwords',
+  /class or group leader does not gain collection-wide authority/.test(studentPortal)
+  && !/collection.{0,30}(leadership|leader role|passkey)/i.test(studentPortal)
+  && /does not create a new class, group, leader role, or student account/.test(studentPortal));
+check('shared workspace pages include mobile-responsive layouts, accessible loading/error feedback and empty states',
+  /sm:flex-row/.test(studentPortal) && /sm:grid-cols-2/.test(studentPortal)
+  && /2xl:grid-cols-3/.test(studentPortal) && /aria-busy="true"/.test(studentPortal)
+  && /role="alert"/.test(studentPortal) && /No \{kind === 'classes' \? 'class' : 'group'\} collections available yet/.test(studentPortal));
+check('organizers can preview a unique source-aware roster and choose one of the four explicit shared assignment strategies',
+  /Preview eligible roster/.test(collectionsPanel) && /activityPreview\.students/.test(collectionsPanel)
+  && /value="manual"/.test(collectionsPanel) && /value="balanced"/.test(collectionsPanel)
+  && /value="randomized"/.test(collectionsPanel) && /value="equal_probability"/.test(collectionsPanel)
+  && /Original memberships and assignments were not changed/.test(collectionsPanel));
+check('collection activity APIs stay on the authenticated organizer client and student collection workspaces surface eligible shared activities',
+  /collectionActivities: \(id: number\) => memberCall/.test(cgmClient)
+  && /previewCollectionActivityParticipants/.test(cgmClient) && /createCollectionActivity/.test(cgmClient)
+  && /student-shared-activity/.test(studentPortal) && /Open shared activity/.test(studentPortal)
+  && /shared-activity-manager/.test(collectionsPanel) && /assignActivityStudent/.test(collectionsPanel));
+check('Phase 6 organizer UI authors collection-only notices, opens eligible attendance rosters, and views consolidated reports',
+  /collection-phase6-operations/.test(collectionsPanel) && /createCollectionAnnouncement/.test(collectionsPanel)
+  && /collectionReport\(Number\(detail\.id\)\)/.test(collectionsPanel)
+  && /createCollectionAttendanceSession/.test(collectionsPanel) && /recordCollectionAttendance/.test(collectionsPanel)
+  && /Close session/.test(collectionsPanel) && /Enable separate collection attendance/.test(collectionsPanel)
+  && /correctCollectionAttendance/.test(collectionsPanel) && /Attendance audit history/.test(collectionsPanel)
+  && /original class feeds were not changed/.test(collectionsPanel));
+check('Phase 6 student notices use the existing student-session namespace and visibly identify collection announcements',
+  /collectionAnnouncements: \(collectionId: number\) => studentCall/.test(cgmClient)
+  && /cgmStudent\.collectionAnnouncements\(id\)/.test(studentPortal)
+  && /student-collection-announcement/.test(studentPortal)
+  && /Collection announcement/.test(studentPortal));
 
 console.log(`\nCGM UI TESTS: ${passed} passed, ${failures.length} failed`);
 if (failures.length) {
