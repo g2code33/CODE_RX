@@ -760,10 +760,10 @@ const main = async () => {
   const lifecycleSql = db.query("SELECT sql FROM sqlite_master WHERE name = 'client_documents'")[0].sql;
   check('document lifecycle is constrained to the six named states',
     lifecycleSql.includes('published') && lifecycleSql.includes('in_review') && lifecycleSql.includes('unpublished'));
-  // The marker moves whenever a new additive migration lands. 2026-11-05
-  // (rx26) adds the FORCE GET request / item / designation tables.
+  // The marker moves whenever a new additive migration lands. The current
+  // marker includes the Phase 6 collection schema addition.
   check('schema version marker was advanced',
-    db.query("SELECT setting_value FROM system_settings WHERE setting_key = 'vault_schema_version'")[0].setting_value.includes('2026-11-05-code-rx29-phantom-attention'));
+    db.query("SELECT setting_value FROM system_settings WHERE setting_key = 'vault_schema_version'")[0].setting_value.includes('2026-12-16-cgm-collections-v1'));
   // Phase 20 adds the review section's own table: one row per answer, so a
   // client who changes their mind leaves a trail instead of overwriting.
   // Phase 20 adds the review table, the signature table and the message table:
@@ -786,6 +786,8 @@ const main = async () => {
   // 2026-11-17 adds the two leader-console tables (cgm_group_meetings and
   // cgm_group_leader_requests): a leader's own meetings, and the requests a
   // leader raises with the organizer (54th and 55th CGM tables).
+  // Phase 5 collections/shared activities and Phase 6 operation histories add
+  // nine CGM tables, bringing the CGM table set counted here to 64.
   // 2026-10-31 adds the Sampling game tables (games, teams, draws, events): the
   // multi-team number-drawing game, additive and prefixed `sampling_`.
   // 2026-11-17 adds `founder_profiles`: the six founding seats' public pages,
@@ -804,8 +806,8 @@ const main = async () => {
     "SELECT COUNT(*) AS c FROM sqlite_master WHERE type='table' AND name LIKE 'business%'",
   )[0].c;
   check('the 63 pre-existing tables are untouched and the later modules were added',
-    allTables.length === 63 + 11 + 3 + 55 + 4 + 1 + 1 + Number(businessTableCount),
-    `${allTables.length} user tables (63 base + 11 client + 3 inbox + 55 CGM + 4 sampling + 1 founders + 1 diagnostics + ${businessTableCount} business)`);
+    allTables.length === 63 + 11 + 3 + 64 + 4 + 1 + 1 + Number(businessTableCount),
+    `${allTables.length} user tables (63 base + 11 client + 3 inbox + 64 CGM + 4 sampling + 1 founders + 1 diagnostics + ${businessTableCount} business)`);
   check('the self-test has a table of its own to write to', allTables.includes('diagnostic_heartbeats'));
   check('the signature table hangs off the document, the client and the project',
     db.query('PRAGMA foreign_key_list(client_document_signatures)').length === 3);

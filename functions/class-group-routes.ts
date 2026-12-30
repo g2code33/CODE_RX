@@ -17,6 +17,9 @@ import { registerCgmStudentRoutes } from './lib/cgm/routes-student';
 import { registerCgmOrganizerRoutes } from './lib/cgm/routes-organizer';
 import { registerCgmActivityRoutes } from './lib/cgm/routes-activities';
 import { registerCgmPasskeyRoutes } from './lib/cgm/routes-passkeys';
+import { registerCgmCollectionRoutes } from './lib/cgm/routes-collections';
+import { registerCgmCollectionActivityRoutes } from './lib/cgm/routes-collection-activities';
+import { registerCgmCollectionOperationRoutes } from './lib/cgm/routes-collection-operations';
 import { registerCgmLeaderRoutes } from './lib/cgm/routes-leader';
 import { registerSamplingRoutes } from './lib/sampling/routes';
 
@@ -29,6 +32,9 @@ export const registerClassGroupRoutes = (app: Hono<any>) => {
   registerCgmLeaderRoutes(app);
   // The passkey desk (organizer) and the one-time self-service links (public).
   registerCgmPasskeyRoutes(app);
+  registerCgmCollectionRoutes(app);
+  registerCgmCollectionActivityRoutes(app);
+  registerCgmCollectionOperationRoutes(app);
   // Sampling — the multi-team, turn-based number drawing game. Its own module,
   // its own tables, its own routes: it shares the member session and nothing else.
   registerSamplingRoutes(app);

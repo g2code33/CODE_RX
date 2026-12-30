@@ -287,6 +287,7 @@ export const CLASS_PERMISSIONS = [
   'manage_invitations',
   'view_sensitive_profiles',
   'manage_class_settings',
+  'manage_collections',
 ] as const;
 
 export type ClassPermission = (typeof CLASS_PERMISSIONS)[number];
@@ -335,6 +336,7 @@ export const CLASS_PERMISSION_LABELS: Record<ClassPermission, string> = {
   manage_invitations: 'Manage invitations',
   view_sensitive_profiles: 'View sensitive student data',
   manage_class_settings: 'Manage class settings',
+  manage_collections: 'Manage shared collections',
 };
 
 /**

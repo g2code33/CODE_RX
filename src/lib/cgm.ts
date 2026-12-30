@@ -471,6 +471,36 @@ export const cgm = {
   createClass: (body: Record<string, unknown>) => memberCall('/api/cgm/classes', { method: 'POST', body }),
   myClasses: () => memberCall('/api/cgm/organizer/classes'),
   classDetail: (classId: number) => memberCall(`/api/cgm/classes/${classId}`),
+  // Shared Collections stay inside the organizer workspace and are authorized
+  // per-source by the server, not inferred from the currently selected class.
+  collections: (includeArchived = false) => memberCall(`/api/cgm/collections${includeArchived ? '?includeArchived=1' : ''}`),
+  collectionSources: (kind: 'classes' | 'groups') =>
+    memberCall(`/api/cgm/collections/sources?kind=${encodeURIComponent(kind)}`),
+  previewCollectionSources: (kind: 'classes' | 'groups', sourceIds: number[]) =>
+    memberCall('/api/cgm/collections/preview', { method: 'POST', body: { kind, sourceIds } }),
+  collection: (id: number) => memberCall(`/api/cgm/collections/${id}`),
+  createCollection: (body: { kind: 'classes' | 'groups'; name: string; description?: string; sourceIds: number[] }) =>
+    memberCall('/api/cgm/collections', { method: 'POST', body }),
+  updateCollection: (id: number, body: { name?: string; description?: string }) =>
+    memberCall(`/api/cgm/collections/${id}`, { method: 'PATCH', body }),
+  addCollectionSource: (id: number, kind: 'class' | 'group', sourceId: number) =>
+    memberCall(`/api/cgm/collections/${id}/sources`, { method: 'POST', body: { kind, sourceId } }),
+  removeCollectionSource: (id: number, kind: 'class' | 'group', sourceId: number) =>
+    memberCall(`/api/cgm/collections/${id}/sources/${kind}/${sourceId}`, { method: 'DELETE' }),
+  submitCollection: (id: number) => memberCall(`/api/cgm/collections/${id}/submit`, { method: 'POST', body: {} }),
+  archiveCollection: (id: number) => memberCall(`/api/cgm/collections/${id}/archive`, { method: 'POST', body: {} }),
+  restoreCollection: (id: number) => memberCall(`/api/cgm/collections/${id}/restore`, { method: 'POST', body: {} }),
+  collectionActivities: (id: number) => memberCall(`/api/cgm/collections/${id}/activities`),
+  previewCollectionActivityParticipants: (id: number) => memberCall(`/api/cgm/collections/${id}/participants/preview`, { method: 'POST', body: {} }),
+  createCollectionActivity: (id: number, body: Record<string, unknown>) => memberCall(`/api/cgm/collections/${id}/activities`, { method: 'POST', body }),
+  collectionAnnouncements: (id: number) => memberCall(`/api/cgm/collections/${id}/announcements`),
+  createCollectionAnnouncement: (id: number, body: Record<string, unknown>) => memberCall(`/api/cgm/collections/${id}/announcements`, { method: 'POST', body }),
+  collectionReport: (id: number, activityId?: number) => memberCall(`/api/cgm/collections/${id}/reports${activityId ? `?activityId=${activityId}` : ''}`),
+  createCollectionAttendanceSession: (activityId: number, body: { title: string; sessionDate: string }) => memberCall(`/api/cgm/activities/${activityId}/collection-attendance-sessions`, { method: 'POST', body }),
+  collectionAttendanceSession: (sessionId: number) => memberCall(`/api/cgm/attendance-sessions/${sessionId}/collection`),
+  recordCollectionAttendance: (sessionId: number, records: Array<Record<string, unknown>>) => memberCall(`/api/cgm/attendance-sessions/${sessionId}/collection-records`, { method: 'POST', body: { records } }),
+  correctCollectionAttendance: (recordId: number, status: string, reason: string) => memberCall(`/api/cgm/attendance/records/${recordId}/collection-correct`, { method: 'POST', body: { status, reason } }),
+  closeCollectionAttendance: (sessionId: number) => memberCall(`/api/cgm/attendance-sessions/${sessionId}/collection-close`, { method: 'POST', body: {} }),
   updateClass: (classId: number, body: Record<string, unknown>) =>
     memberCall(`/api/cgm/classes/${classId}`, { method: 'PATCH', body }),
   submitClass: (classId: number) => memberCall(`/api/cgm/classes/${classId}/submit`, { method: 'POST', body: {} }),
@@ -582,6 +612,8 @@ export const cgm = {
     memberCall(`/api/cgm/activities/${activityId}/groups`, { method: 'POST', body }),
   generateGroups: (activityId: number, body: Record<string, unknown>) =>
     memberCall(`/api/cgm/activities/${activityId}/generate`, { method: 'POST', body }),
+  assignActivityStudent: (activityId: number, studentId: number, groupId: number) =>
+    memberCall(`/api/cgm/activities/${activityId}/assign-student`, { method: 'POST', body: { studentId, groupId } }),
   assignRemaining: (activityId: number) =>
     memberCall(`/api/cgm/activities/${activityId}/assign-remaining`, { method: 'POST', body: {} }),
   // FORCE GET (organizer side). Submitting never moves anybody: the request
@@ -800,6 +832,11 @@ export const cgmStudent = {
   },
   me: () => studentCall('/api/cgm/student/me'),
   myClasses: () => studentCall('/api/cgm/student/classes'),
+  collections: () => studentCall<any[]>('/api/cgm/student/collections'),
+  collection: (collectionId: number) => studentCall<any>(`/api/cgm/student/collections/${collectionId}`),
+  collectionAnnouncements: (collectionId: number) => studentCall<any[]>(`/api/cgm/student/collections/${collectionId}/announcements`),
+  downloadAnnouncementAttachment: (announcementId: number, fileName?: string | null) =>
+    downloadStudentAnnouncementAttachment(announcementId, fileName),
   classDashboard: (classId: number) => studentCall(`/api/cgm/student/classes/${classId}`),
   activity: (activityId: number) => studentCall(`/api/cgm/student/activities/${activityId}`),
   selfAssign: (activityId: number, groupId?: number) =>
@@ -908,6 +945,29 @@ export async function downloadMyRecords() {
   const anchor = document.createElement('a');
   anchor.href = url;
   anchor.download = 'code-rx-my-records.csv';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
+/** Download through the existing student session header so the source-class
+ * authorization on the announcement attachment endpoint remains effective. */
+export async function downloadStudentAnnouncementAttachment(announcementId: number, fileName?: string | null) {
+  const headers = new Headers({ Accept: '*/*' });
+  const session = studentSession.read();
+  if (session?.token) headers.set(STUDENT_SESSION_HEADER, session.token);
+  const response = await cgmFetch(`${API_BASE}/api/cgm/announcements/${announcementId}/attachment`, { headers, credentials: 'omit' }, CGM_DOWNLOAD_TIMEOUT_MS);
+  if (!response.ok) {
+    let message = 'This attachment is not available through your active source membership.';
+    try { message = String((await response.json())?.error || message); } catch { /* non-JSON response */ }
+    throw new CgmError(message, response.status);
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = String(fileName || `code-rx-announcement-${announcementId}`).replace(/[^\w.-]+/g, '_');
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();

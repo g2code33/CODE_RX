@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity, Archive, ArrowLeft, Bell, CalendarDays, ChevronRight, ClipboardList, GraduationCap, KeyRound, Layers, Link2, ListChecks,
+  Activity, Archive, ArrowLeft, Bell, CalendarDays, ChevronRight, ClipboardList, FolderOpen, GraduationCap, KeyRound, Layers, Link2, ListChecks,
   Dices, Megaphone, Plus, Recycle, RefreshCw, Search, Settings, ShieldCheck, Target, UserCheck, Users, Vote, FileText, X, LogOut,
   Printer, FileDown, ImageDown, Compass,
 } from 'lucide-react';
@@ -23,6 +23,7 @@ import { AuditArea } from './AuditArea';
 import { ReportsArea } from './ReportsArea';
 import { TemplatesArea } from './TemplatesArea';
 import { ForceGetWorkspace } from './ForceGetWorkspace';
+import { CollectionsArea } from './CollectionsArea';
 
 /**
  * CODE Rx — Class & Group Management (organizer workspace).
@@ -33,13 +34,14 @@ import { ForceGetWorkspace } from './ForceGetWorkspace';
  */
 
 type Area =
-  | 'overview' | 'classes' | 'students' | 'invitations' | 'activities' | 'groups' | 'elections'
+  | 'overview' | 'classes' | 'collections' | 'students' | 'invitations' | 'activities' | 'groups' | 'elections'
   | 'leadership' | 'attendance' | 'calendar' | 'announcements' | 'notifications' | 'reports'
   | 'audit' | 'templates' | 'approvals' | 'permissions' | 'archives' | 'recycle' | 'settings' | 'passkeys';
 
 const AREAS: Array<[Area, string, any]> = [
   ['overview', 'Overview', Activity],
   ['classes', 'My Classes', GraduationCap],
+  ['collections', 'Collections', FolderOpen],
   ['students', 'Students', Users],
   ['passkeys', 'Passkeys', KeyRound],
   ['invitations', 'Class Invitations', KeyRound],
@@ -181,9 +183,13 @@ export const ClassGroupsWorkspace = ({ onExit }: { onExit: () => void }) => {
   const can = (permission: string) => !activeClass || activeClass.role === 'primary' || activeClass.role === 'phantom' || permissions.has(permission);
   // Registration approvals also open for members PHANTOM delegated to this class.
   const canApprovals = can('approve_registrations') || can('approve_memberships') || can('review_profile_changes') || delegated;
+  const currentMember = memberAuth.getUser();
+  const canManageAnyCollection = Boolean(currentMember?.isPhantom || currentMember?.role === 'phantom'
+    || classes.some((entry) => entry.role === 'primary' || entry.role === 'phantom' || (entry.permissions || []).includes('manage_collections')));
 
   const visibleAreas = useMemo(() => AREAS.filter(([key]) => {
     if (['overview', 'classes', 'templates', 'notifications'].includes(key)) return true;
+    if (key === 'collections') return canManageAnyCollection;
     if (!activeClass) return false;
     switch (key) {
       case 'students': return can('view_roster');
@@ -206,14 +212,14 @@ export const ClassGroupsWorkspace = ({ onExit }: { onExit: () => void }) => {
       case 'settings': return can('manage_class_settings');
       default: return true;
     }
-  }), [activeClassId, activeClass]);
+  }), [activeClassId, activeClass, canManageAnyCollection]);
 
   if (loading) {
     return <div className="cgm-auth-wrap"><div className={card}><p className="text-sm font-semibold text-slate-400">Loading Class &amp; Group Management…</p></div></div>;
   }
 
   const application = status?.application;
-  const showApplication = !classes.length && (!application || !['approved'].includes(String(application.status)));
+  const showApplication = !canManageAnyCollection && !classes.length && (!application || !['approved'].includes(String(application.status)));
 
   return (
     <div className="cgm-shell">
@@ -238,12 +244,12 @@ export const ClassGroupsWorkspace = ({ onExit }: { onExit: () => void }) => {
           <div>
             <p className="text-sm font-black text-slate-900">CODE Rx — Class &amp; Group Management</p>
             <p className="text-[11px] font-semibold text-slate-400">
-              {activeClass ? `${activeClass.name} · ${activeClass.code}` : 'Organizer workspace'}
+              {area === 'collections' ? 'Shared workspaces · permissioned by original source' : activeClass ? `${activeClass.name} · ${activeClass.code}` : 'Organizer workspace'}
             </p>
           </div>
         </div>
         <div className="flex items-center gap-2">
-          {activeClass && (
+          {activeClass && area !== 'collections' && (
             <select
               className="mini-button max-w-44 truncate"
               value={activeClassId ?? ''}
@@ -346,13 +352,17 @@ export const ClassGroupsWorkspace = ({ onExit }: { onExit: () => void }) => {
               ? <ClassesArea classes={classes} activeClassId={activeClassId} onSwitch={setActiveClassId} onCreated={() => void refresh()} />
               : <NoClassView classes={classes} onCreated={() => void refresh()} />
           )}
-          {!activeClass && !showApplication && area !== 'overview' && area !== 'classes' && (
+          {!activeClass && !showApplication && area !== 'overview' && area !== 'classes' && area !== 'collections' && (
             <NoClassPane area={area} onOverview={() => setArea('overview')} />
           )}
           {showApplication && <OrganizerApplication status={status} embedded onDone={() => void refresh()} />}
 
           {activeClass && area === 'overview' && <OverviewArea classEntry={activeClass} onGo={setArea} />}
           {activeClass && area === 'classes' && <ClassesArea classes={classes} activeClassId={activeClassId} onSwitch={setActiveClassId} onCreated={() => void refresh()} />}
+          {area === 'collections' && canManageAnyCollection && <CollectionsArea />}
+          {area === 'collections' && !canManageAnyCollection && (
+            <div className={card} role="alert"><p className="text-sm font-black text-slate-800">Collections are not available for this account.</p><p className="mt-1 text-xs leading-5 text-slate-500">An organizer must hold the collection permission on at least one source class. Direct links never bypass the server-side check.</p><button type="button" className="mini-button mt-3" onClick={() => setArea('overview')}>Return to overview</button></div>
+          )}
           {activeClass && area === 'students' && can('view_roster') && <StudentsArea classId={Number(activeClass.id)} canEdit={can('edit_roster')} canImport={can('import_roster')} sensitive={activeClass.role === 'primary' || activeClass.role === 'phantom' || permissions.has('view_sensitive_profiles')} onChanged={() => void refresh()} />}
           {activeClass && area === 'passkeys' && can('view_roster') && <PasskeysArea classId={Number(activeClass.id)} canEdit={can('edit_roster')} className={String(activeClass.name || 'Class')} onChanged={() => void refresh()} />}
           {activeClass && area === 'invitations' && can('manage_invitations') && <InvitationsArea classId={Number(activeClass.id)} className={String(activeClass.name || 'Class')} classCode={activeClass.code ? String(activeClass.code) : null} />}

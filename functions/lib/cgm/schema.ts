@@ -264,6 +264,9 @@ CREATE TABLE IF NOT EXISTS cgm_invitations (
 CREATE TABLE IF NOT EXISTS cgm_activities (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   class_id INTEGER NOT NULL,
+  scope_kind TEXT NOT NULL DEFAULT 'class' CHECK (scope_kind IN ('class','collection')),
+  collection_id INTEGER REFERENCES cgm_collections(id),
+  assignment_strategy TEXT NOT NULL DEFAULT 'balanced' CHECK (assignment_strategy IN ('manual','balanced','randomized','equal_probability')),
   name TEXT NOT NULL,
   type TEXT NOT NULL DEFAULT 'custom',
   description TEXT,
@@ -288,6 +291,22 @@ CREATE TABLE IF NOT EXISTS cgm_activity_eligible (
   PRIMARY KEY(activity_id, student_id),
   FOREIGN KEY(activity_id) REFERENCES cgm_activities(id),
   FOREIGN KEY(student_id) REFERENCES cgm_students(id)
+);
+
+-- Collection-scoped participants keep each original membership path while
+-- the existing activity_eligible key provides one row per identity/activity.
+CREATE TABLE IF NOT EXISTS cgm_activity_participant_sources (
+  activity_id INTEGER NOT NULL,
+  student_id INTEGER NOT NULL,
+  source_kind TEXT NOT NULL CHECK (source_kind IN ('class','group')),
+  source_id INTEGER NOT NULL,
+  source_class_id INTEGER NOT NULL,
+  source_group_id INTEGER,
+  PRIMARY KEY(activity_id, student_id, source_kind, source_id),
+  FOREIGN KEY(activity_id) REFERENCES cgm_activities(id),
+  FOREIGN KEY(student_id) REFERENCES cgm_students(id),
+  FOREIGN KEY(source_class_id) REFERENCES cgm_classes(id),
+  FOREIGN KEY(source_group_id) REFERENCES cgm_groups(id)
 );
 
 CREATE TABLE IF NOT EXISTS cgm_groups (
@@ -874,6 +893,125 @@ CREATE TABLE IF NOT EXISTS cgm_student_notifications (
 );
 
 
+-- COLLECTIONS ---------------------------------------------------------------
+-- A shared workspace references its existing classes or activity-specific
+-- groups. It never copies students, memberships, assignments or leadership.
+CREATE TABLE IF NOT EXISTS cgm_collections (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  public_id TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL CHECK (kind IN ('classes','groups')),
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','pending','active','rejected','suspended','archived')),
+  created_by_profile_id INTEGER,
+  created_by_label TEXT NOT NULL DEFAULT '',
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  archived_at DATETIME
+);
+
+CREATE TABLE IF NOT EXISTS cgm_collection_classes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  collection_id INTEGER NOT NULL,
+  class_id INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','removed')),
+  added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  added_by_profile_id INTEGER,
+  removed_at DATETIME,
+  removed_by_profile_id INTEGER,
+  FOREIGN KEY(collection_id) REFERENCES cgm_collections(id),
+  FOREIGN KEY(class_id) REFERENCES cgm_classes(id)
+);
+
+CREATE TABLE IF NOT EXISTS cgm_collection_groups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  collection_id INTEGER NOT NULL,
+  group_id INTEGER NOT NULL,
+  source_activity_id INTEGER NOT NULL,
+  source_class_id INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','removed')),
+  added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  added_by_profile_id INTEGER,
+  removed_at DATETIME,
+  removed_by_profile_id INTEGER,
+  FOREIGN KEY(collection_id) REFERENCES cgm_collections(id),
+  FOREIGN KEY(group_id) REFERENCES cgm_groups(id),
+  FOREIGN KEY(source_class_id) REFERENCES cgm_classes(id),
+  FOREIGN KEY(group_id, source_activity_id) REFERENCES cgm_groups(id, activity_id),
+  FOREIGN KEY(source_activity_id, source_class_id) REFERENCES cgm_activities(id, class_id)
+);
+
+CREATE TABLE IF NOT EXISTS cgm_collection_audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  collection_id INTEGER NOT NULL,
+  actor_type TEXT NOT NULL DEFAULT 'system' CHECK (actor_type IN ('phantom','organizer','system')),
+  actor_profile_id INTEGER,
+  actor_label TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL,
+  entity_type TEXT NOT NULL DEFAULT 'collection',
+  entity_id TEXT,
+  source_class_id INTEGER,
+  source_group_id INTEGER,
+  context_json TEXT NOT NULL DEFAULT '{}',
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(collection_id) REFERENCES cgm_collections(id),
+  FOREIGN KEY(source_class_id) REFERENCES cgm_classes(id),
+  FOREIGN KEY(source_group_id) REFERENCES cgm_groups(id)
+);
+
+-- PHASE 6: operational records are collection-scoped and retain their own
+-- audience/source snapshots. They never create or rewrite class announcements
+-- or original class attendance rows.
+CREATE TABLE IF NOT EXISTS cgm_collection_announcements (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  collection_id INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  audience_kind TEXT NOT NULL CHECK (audience_kind IN ('collection','classes','groups','participants')),
+  audience_json TEXT NOT NULL DEFAULT '{}',
+  created_by_profile_id INTEGER,
+  created_by_label TEXT NOT NULL DEFAULT '',
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(collection_id) REFERENCES cgm_collections(id)
+);
+CREATE TABLE IF NOT EXISTS cgm_collection_announcement_recipients (
+  announcement_id INTEGER NOT NULL,
+  student_id INTEGER NOT NULL,
+  source_paths_json TEXT NOT NULL DEFAULT '[]',
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY(announcement_id, student_id),
+  FOREIGN KEY(announcement_id) REFERENCES cgm_collection_announcements(id),
+  FOREIGN KEY(student_id) REFERENCES cgm_students(id)
+);
+CREATE TABLE IF NOT EXISTS cgm_collection_attendance_sources (
+  attendance_session_id INTEGER NOT NULL,
+  student_id INTEGER NOT NULL,
+  source_kind TEXT NOT NULL CHECK (source_kind IN ('class','group')),
+  source_id INTEGER NOT NULL,
+  source_class_id INTEGER NOT NULL,
+  source_group_id INTEGER,
+  PRIMARY KEY(attendance_session_id, student_id, source_kind, source_id),
+  FOREIGN KEY(attendance_session_id) REFERENCES cgm_attendance_sessions(id),
+  FOREIGN KEY(student_id) REFERENCES cgm_students(id),
+  FOREIGN KEY(source_class_id) REFERENCES cgm_classes(id),
+  FOREIGN KEY(source_group_id) REFERENCES cgm_groups(id)
+);
+CREATE TABLE IF NOT EXISTS cgm_collection_attendance_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  attendance_session_id INTEGER NOT NULL,
+  student_id INTEGER NOT NULL,
+  source_paths_json TEXT NOT NULL DEFAULT '[]',
+  action TEXT NOT NULL CHECK (action IN ('recorded','corrected')),
+  old_status TEXT,
+  new_status TEXT NOT NULL CHECK (new_status IN ('present','absent','late','excused')),
+  reason TEXT,
+  actor_profile_id INTEGER,
+  actor_label TEXT NOT NULL DEFAULT '',
+  occurred_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(attendance_session_id) REFERENCES cgm_attendance_sessions(id),
+  FOREIGN KEY(student_id) REFERENCES cgm_students(id)
+);
+
 -- §30: module-wide policy switches. PHANTOM decides per process whether the
 -- normal approval flow applies, whether it happens automatically, or whether
 -- the process is closed entirely. Defaults always preserve the spec flow.
@@ -969,6 +1107,32 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_cgm_class_organizers_unique ON cgm_class_o
 CREATE INDEX IF NOT EXISTS idx_cgm_class_organizers_class ON cgm_class_organizers(class_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_cgm_class_members_unique ON cgm_class_members(class_id, student_id);
 CREATE INDEX IF NOT EXISTS idx_cgm_class_members_student ON cgm_class_members(student_id);
+CREATE INDEX IF NOT EXISTS idx_cgm_collections_status ON cgm_collections(status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cgm_collections_creator ON cgm_collections(created_by_profile_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cgm_collection_classes_active
+  ON cgm_collection_classes(collection_id, class_id) WHERE status = 'active';
+CREATE INDEX IF NOT EXISTS idx_cgm_collection_classes_class
+  ON cgm_collection_classes(class_id, status, collection_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cgm_collection_groups_active
+  ON cgm_collection_groups(collection_id, group_id) WHERE status = 'active';
+CREATE INDEX IF NOT EXISTS idx_cgm_collection_groups_group
+  ON cgm_collection_groups(group_id, status, collection_id);
+CREATE INDEX IF NOT EXISTS idx_cgm_collection_groups_source_class
+  ON cgm_collection_groups(source_class_id, status, collection_id);
+CREATE INDEX IF NOT EXISTS idx_cgm_collection_audit_history
+  ON cgm_collection_audit(collection_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_cgm_collection_audit_action
+  ON cgm_collection_audit(action, id DESC);
+CREATE INDEX IF NOT EXISTS idx_cgm_collection_announcements
+  ON cgm_collection_announcements(collection_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_cgm_collection_announcement_recipients_student
+  ON cgm_collection_announcement_recipients(student_id, announcement_id);
+CREATE INDEX IF NOT EXISTS idx_cgm_collection_attendance_sources_student
+  ON cgm_collection_attendance_sources(student_id, attendance_session_id);
+CREATE INDEX IF NOT EXISTS idx_cgm_collection_attendance_sources_class
+  ON cgm_collection_attendance_sources(source_class_id, attendance_session_id);
+CREATE INDEX IF NOT EXISTS idx_cgm_collection_attendance_events_history
+  ON cgm_collection_attendance_events(attendance_session_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_cgm_roster_class ON cgm_roster_entries(class_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_cgm_roster_unique ON cgm_roster_entries(class_id, index_number_key);
 CREATE INDEX IF NOT EXISTS idx_cgm_roster_student ON cgm_roster_entries(student_id);
@@ -978,6 +1142,8 @@ CREATE INDEX IF NOT EXISTS idx_cgm_memreq_class ON cgm_membership_requests(class
 CREATE UNIQUE INDEX IF NOT EXISTS idx_cgm_memreq_pending ON cgm_membership_requests(class_id, student_id) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS idx_cgm_invitations_class ON cgm_invitations(class_id);
 CREATE INDEX IF NOT EXISTS idx_cgm_activities_class ON cgm_activities(class_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cgm_activities_id_class ON cgm_activities(id, class_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cgm_groups_id_activity ON cgm_groups(id, activity_id);
 CREATE INDEX IF NOT EXISTS idx_cgm_eligible_student ON cgm_activity_eligible(student_id);
 CREATE INDEX IF NOT EXISTS idx_cgm_groups_activity ON cgm_groups(activity_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_cgm_groups_position ON cgm_groups(activity_id, position);
