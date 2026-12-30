@@ -309,8 +309,10 @@ const switchClass = async (page, classId, timeoutMs = 20_000) => {
 
   const boardBefore = (await api('GET', '/api/cgm/phantom/attention', undefined, phantomToken)).json?.data || {};
   const classesTabBefore = (boardBefore.tabs || []).find((tab) => tab.key === 'classes') || {};
-  check('the attention board lists every section with a number',
-    (boardBefore.tabs || []).length === 12 && (boardBefore.tabs || []).every((tab) => Number.isInteger(tab.unseen)),
+  check('the attention board lists every section with a number, including collection approvals',
+    (boardBefore.tabs || []).length === 13
+      && (boardBefore.tabs || []).some((tab) => tab.key === 'collections' && tab.queue === true && Number.isInteger(tab.pending))
+      && (boardBefore.tabs || []).every((tab) => Number.isInteger(tab.unseen)),
     JSON.stringify((boardBefore.tabs || []).map((tab) => tab.key)));
   check('the new submission is counted as unseen work on the Class approvals tab',
     Number(classesTabBefore.unseen) >= 1 && Number(classesTabBefore.pending) >= 1, JSON.stringify(classesTabBefore));
@@ -326,6 +328,11 @@ const switchClass = async (page, classId, timeoutMs = 20_000) => {
   check('the Class approvals tab itself carries that number',
     Boolean(badgeEl) && Number(String(badgeEl.textContent).trim()) === Number(classesTabBefore.unseen),
     `badge=${badgeEl ? badgeEl.textContent : 'missing'} api=${classesTabBefore.unseen}`);
+
+  const collectionApprovalsTab = await page.waitForElement(() => page.buttonByText('Collection approvals'));
+  collectionApprovalsTab && collectionApprovalsTab.click();
+  check('the browser PHANTOM panel opens the collection approvals tab',
+    Boolean(collectionApprovalsTab) && await page.waitForFor('No shared workspaces await review.', 20_000));
 
   const approvalsTab = await page.waitForElement(() => page.buttonByText('Class approvals'));
   approvalsTab && approvalsTab.click();
