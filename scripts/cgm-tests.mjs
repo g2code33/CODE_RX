@@ -3646,6 +3646,36 @@ const rejectionSamplerCalls = [];
 const rejectionDraw = secureUniformIndex(5, () => { rejectionSamplerCalls.push(1); return rejectionSamplerCalls.length === 1 ? 0xffffffff : 1; });
 check('words above the largest multiple of n are rejected, never wrapped (no modulo bias)',
   rejectionDraw === 1 && rejectionSamplerCalls.length === 2 && (0xffffffff % 5) !== 1);
+const { filterUniformDrawCandidates } = worker;
+const deterministicCandidateBuckets = [2, 3, 5].map((size) =>
+  Array.from({ length: size }, (_, value) => secureUniformIndex(size, () => value)));
+check('deterministic index boundaries reach every bucket for 2, 3 and 5 eligible groups exactly once',
+  typeof filterUniformDrawCandidates === 'function'
+  && deterministicCandidateBuckets.every((buckets, index) =>
+    JSON.stringify(buckets) === JSON.stringify(Array.from({ length: [2, 3, 5][index] }, (_, value) => value))));
+const variableCapacityGroups = [
+  { id: 101, capacity: 1, size: 0 },
+  { id: 102, capacity: 10, size: 0 },
+  { id: 103, capacity: 4, size: 0 }, // empty group is still an eligible choice
+  { id: 104, capacity: 2, size: 2 }, // full group is excluded
+  { id: 105, capacity: 5, size: 1 }, // reservations consume the remaining seats
+];
+const variableCapacityCandidates = filterUniformDrawCandidates(
+  variableCapacityGroups, new Map([[105, 4]]), new Map(), false,
+);
+const deterministicVariableCapacityPicks = [0, 1, 2].map((value) =>
+  variableCapacityCandidates[secureUniformIndex(variableCapacityCandidates.length, () => value)].id);
+const incompatiblePoolCandidates = filterUniformDrawCandidates(
+  [{ id: 106, capacity: 3, size: 0 }], new Map(), new Map([[106, 'female']]), true, 'male',
+);
+check('unequal capacities and empty groups give one uniform candidate per open group, not per seat; full/reserved groups drop out',
+  JSON.stringify(variableCapacityCandidates.map((group) => group.id)) === JSON.stringify([101, 102, 103])
+  && JSON.stringify(deterministicVariableCapacityPicks) === JSON.stringify([101, 102, 103])
+  && incompatiblePoolCandidates.length === 0);
+check('a single eligible group is deterministic and an exhausted candidate list remains empty',
+  filterUniformDrawCandidates([{ id: 107, capacity: 2, size: 1 }], new Map(), new Map(), false).length === 1
+  && secureUniformIndex(1, () => { throw new Error('one candidate must not draw entropy'); }) === 0
+  && filterUniformDrawCandidates([{ id: 108, capacity: 1, size: 1 }], new Map(), new Map(), false).length === 0);
 // Statistical uniformity with real crypto randomness: 4000 draws over 4
 // buckets (expected 1000 each, sigma ~27) — bounds are 5+ sigma wide.
 const buckets = [0, 0, 0, 0];

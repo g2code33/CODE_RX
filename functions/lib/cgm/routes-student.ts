@@ -34,6 +34,7 @@ import type { Hono } from 'hono';
 import {
   LOGIN_IDENTIFIER_KEYS,
   allocateStudentPasskey,
+  filterUniformDrawCandidates,
   secureUniformIndex,
   sequenceForSuffix,
   lookupKey,
@@ -1241,10 +1242,7 @@ export const registerCgmStudentRoutes = (app: CgmApp) => {
       // genderRule = 'separate': the draw only ever picks a group the student's
       // own pool may join (empty, or already that pool).
       const drawPools = separated ? await groupGenderPools(c.env.DB, Number(activity.id)) : new Map<number, string>();
-      return rows.filter((group) => (group.capacity === null
-        || Number(group.size) + (reservedSeats.get(Number(group.id)) || 0) < Number(group.capacity))
-        && (!separated || !drawPools.get(Number(group.id))
-          || (drawPools.get(Number(group.id)) !== 'mixed' && drawPools.get(Number(group.id)) === myGender)));
+      return filterUniformDrawCandidates(rows, reservedSeats, drawPools, separated, myGender);
     };
 
     // Exactly-equal chance for every eligible group, then the guarded atomic
