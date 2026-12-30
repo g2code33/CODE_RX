@@ -244,6 +244,29 @@ export const secureUniformIndex = (
   return value % size;
 };
 
+export interface UniformDrawGroupCandidate {
+  id: number;
+  capacity: number | null;
+  size: number;
+}
+
+/**
+ * Filter to one candidate per group that has at least one unreserved seat and,
+ * where separation is enabled, is compatible with the student's pool. Free
+ * seat count never duplicates or weights a group: the later uniform index is
+ * drawn over these group rows, not over seat slots.
+ */
+export const filterUniformDrawCandidates = <T extends UniformDrawGroupCandidate>(
+  groups: T[],
+  reservedSeats: ReadonlyMap<number, number>,
+  groupPools: ReadonlyMap<number, string>,
+  separated: boolean,
+  studentGender?: string,
+): T[] => groups.filter((group) => (group.capacity === null
+    || Number(group.size) + (reservedSeats.get(Number(group.id)) || 0) < Number(group.capacity))
+    && (!separated || !groupPools.get(Number(group.id))
+      || (groupPools.get(Number(group.id)) !== 'mixed' && groupPools.get(Number(group.id)) === studentGender)));
+
 /** Phone lookup key: digits only, Ghana local/00 forms raised to 233. */
 export const phoneKey = (value: unknown): string | null => {
   let digits = String(value || '').replace(/\D/g, '');
