@@ -1,0 +1,1 @@
+{"event":"refund.processed","data":{"status":"processed","transaction_reference":"SYN-OTHER-TRANSACTION","refund_reference":"SYN-OTHER-REFUND","amount":"25000","currency":"GHS","domain":"test"}}

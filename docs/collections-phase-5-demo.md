@@ -20,7 +20,7 @@ The Phase 5 block in `scripts/cgm-tests.mjs` creates a class collection containi
 1. Preview returns that identity once with both live source paths; an organizer without source permissions cannot preview or create.
 2. The collection activity keeps `class_id` populated as a compatibility host while storing collection scope and the selected strategy separately.
 3. Balanced assignment distributes a 10-person fixture across three activity groups with sizes differing by at most one.
-4. Manual mode does not silently assign; randomized mode uses its own randomized planner; equal-probability mode uses the independent secure draw route. The student draw selects uniformly among eligible activity groups with at least one unreserved open seat, not among seat slots, so unequal-capacity open groups have equal group-level odds; full, reserved-out, ineligible and gender-incompatible groups are excluded.
+4. Manual mode does not silently assign; randomized mode uses its own randomized planner; equal-probability mode uses the independent secure draw route.
 5. Two concurrent draw requests persist at most one active assignment for that student in that activity.
 6. The same student can hold assignments in multiple collection activities while original group assignments remain intact.
 7. Existing student sessions see only eligible collection activities, and losing the final active source membership revokes activity access immediately.

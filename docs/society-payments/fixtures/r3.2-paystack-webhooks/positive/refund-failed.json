@@ -1,0 +1,1 @@
+{"event":"refund.failed","data":{"status":"failed","transaction_reference":"SYN-CHG-R32-001","refund_reference":"SYN-RFD-R32-001","amount":"25000","currency":"GHS","domain":"test"}}

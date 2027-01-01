@@ -38,6 +38,7 @@ const manifestSrc = src('public/manifest.webmanifest');
 const pkg = src('package.json');
 const reportsPanel = src('src/components/ClassGroups/ReportsArea.tsx');
 const collectionsPanel = src('src/components/ClassGroups/CollectionsArea.tsx');
+const approvedCollections = src('src/components/ClassGroups/ApprovedCollectionsInClasses.tsx');
 const collectionRoutes = src('functions/lib/cgm/routes-collections.ts');
 const collectionEngine = src('functions/lib/cgm/collections.ts');
 const serviceWorker = src('public/sw.js');
@@ -102,7 +103,7 @@ check('PHANTOM and primary organizers see everything; assistants only their gran
 section('3b. Shared Collections lives inside the organizer workspace');
 check('Collections is a hash-addressable workspace area beside My Classes, not a separate app',
   /'collections', 'Collections', FolderOpen/.test(workspace)
-  && /area === 'collections' && canManageAnyCollection && <CollectionsArea \/>/.test(workspace)
+  && /area === 'collections' && canManageAnyCollection && <CollectionsArea initialCollectionId=/.test(workspace)
   && /CollectionsArea/.test(workspace) && !/window\.location\.hash = '#collections'/.test(collectionsPanel));
 check('collection navigation is shown only when PHANTOM or a source-class manager has collection authority',
   /canManageAnyCollection/.test(workspace) && /manage_collections/.test(workspace)
@@ -143,6 +144,22 @@ check('the source-options and preview endpoints reauthorize at the backend and r
   && /api\/cgm\/collections\/preview/.test(collectionRoutes)
   && /assertCollectionAuthority/.test(collectionEngine)
   && /studentCount: Number\(source\.student_count/.test(collectionEngine));
+check('PHANTOM-approved collections appear as shared-workspace cards in My Classes with their live name and student count',
+  /ApprovedCollectionsInClasses/.test(workspace) && /cgm\.collections\(\)/.test(approvedCollections)
+  && /row\.status === 'active'/.test(approvedCollections) && /collections\.map/.test(approvedCollections)
+  && /PHANTOM approved/.test(approvedCollections) && /collection\.name/.test(approvedCollections)
+  && /collection\.studentCount/.test(approvedCollections));
+check('opening an approved collection card opens its existing Collections detail and shared operations',
+  /onOpen\(Number\(collection\.id\)\)/.test(approvedCollections)
+  && /setOpenSharedCollectionId\(id\)/.test(workspace)
+  && /initialCollectionId=\{openSharedCollectionId\}/.test(workspace)
+  && /loadDetail\(Number\(initialCollectionId\)\)/.test(collectionsPanel)
+  && /collection-operations-heading/.test(collectionsPanel));
+check('collection name, description and source edits stay in the canonical collection record and require review before reactivation',
+  /updateCollection\(Number\(detail\.id\), \{ name: nameDraft, description: descriptionDraft \}\)/.test(collectionsPanel)
+  && /Changes to an approved collection return it to draft/.test(collectionsPanel)
+  && /its approved name, description and live student count are reflected on the My Classes cards/i.test(collectionsPanel)
+  && /linked to the original spaces—not a duplicate class/.test(collectionsPanel));
 
 section('4. Student portal');
 check('registration asks for class code, index number and shared entry password',
@@ -511,8 +528,10 @@ check('the register form no longer claims every registration waits for a person'
 check('the workspace reads the classes list as the unwrapped array the client returns (My Classes never blank)',
   /Array\.isArray\(myClasses\) \? myClasses : \(myClasses\?\.classes \|\| \[\]\)/.test(workspace)
   && !/setClasses\(myClasses\.classes/.test(workspace));
-check('My Classes with zero classes opens the create-first-class guidance instead of an empty pane',
-  (workspace.match(/<NoClassView/g) || []).length === 2 && /classes\.length\s*\n?\s*\?\s*<ClassesArea/.test(workspace));
+check('My Classes renders the class-list surface even when there are no original classes, and shows empty guidance after approved collections load',
+  /area === 'classes'[\s\S]{0,500}<ClassesArea/.test(workspace)
+  && /No active classes or approved shared collections yet/.test(approvedCollections)
+  && /showEmpty=\{!classes\.length\}/.test(workspace));
 
 check('verification tokens are gated: production responses never carry one',
   /CGM_DEV_PREVIEW_TOKENS/.test(organizerRoutesSrc) && /\.\.\.\(devPreview \? \{ verifyToken: token \} : \{\}\)/.test(organizerRoutesSrc));

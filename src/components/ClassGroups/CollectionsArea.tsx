@@ -87,7 +87,13 @@ const ConfirmDialog = ({
   </div>
 );
 
-export const CollectionsArea = () => {
+export const CollectionsArea = ({
+  initialCollectionId = null,
+  onInitialCollectionOpened,
+}: {
+  initialCollectionId?: number | null;
+  onInitialCollectionOpened?: () => void;
+}) => {
   const [view, setView] = useState<View>('overview');
   const [kindFilter, setKindFilter] = useState<'all' | CollectionKind>('all');
   const [includeArchived, setIncludeArchived] = useState(false);
@@ -176,6 +182,13 @@ export const CollectionsArea = () => {
   }, []);
 
   useEffect(() => { void loadCollections(); }, [loadCollections]);
+  useEffect(() => {
+    if (!initialCollectionId) return;
+    setView('detail');
+    setDetail(null);
+    void loadDetail(Number(initialCollectionId));
+    onInitialCollectionOpened?.();
+  }, [initialCollectionId, loadDetail, onInitialCollectionOpened]);
   useEffect(() => {
     if (view === 'create') void loadOptions(kind);
     if (view === 'detail' && detail?.kind) void loadOptions(detail.kind);
@@ -695,7 +708,7 @@ export const CollectionsArea = () => {
                   <section className={card} aria-labelledby="collection-settings-heading">
                     <p className={label}>Management</p>
                     <h2 id="collection-settings-heading" className="mt-1 text-lg font-black text-slate-900">Collection details</h2>
-                    <p className="mt-1 text-xs leading-5 text-slate-500">This workspace is a relationship over original spaces—not a new class or group.</p>
+                    <p className="mt-1 text-xs leading-5 text-slate-500">Edit the collection here. Its approved name, description and live student count are reflected on the My Classes cards. It remains linked to the original spaces—not a duplicate class. Changes to an approved collection return it to draft and require PHANTOM approval again.</p>
                     <div className="mt-4 space-y-3">
                       <div><label className={label} htmlFor="collection-edit-name">Name</label><input id="collection-edit-name" className={`${inputClass} mt-1`} maxLength={120} value={nameDraft} onChange={(event) => setNameDraft(event.target.value)} disabled={detail.status === 'archived' || detail.status === 'suspended'} /></div>
                       <div><label className={label} htmlFor="collection-edit-description">Description</label><textarea id="collection-edit-description" className={`${inputClass} mt-1 min-h-20 resize-y`} maxLength={2000} value={descriptionDraft} onChange={(event) => setDescriptionDraft(event.target.value)} disabled={detail.status === 'archived' || detail.status === 'suspended'} /></div>

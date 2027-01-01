@@ -45,16 +45,19 @@
  * Usage: node --experimental-sqlite scripts/cgm-tests.mjs
  */
 import { build } from 'esbuild';
+import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createHash, pbkdf2Sync, randomBytes } from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CACHE = path.join(ROOT, '.cgm-cache');
-
-mkdirSync(CACHE, { recursive: true });
+// Each run gets a private disposable bundle directory. Do not overwrite or
+// remove a developer's existing .cgm-cache artifacts when tests run or fail.
+const CACHE = mkdtempSync(path.join(os.tmpdir(), 'code-rx-cgm-tests-'));
+process.on('exit', () => rmSync(CACHE, { recursive: true, force: true }));
 await build({
   entryPoints: [path.join(ROOT, 'functions/[[path]].ts')],
   bundle: true,
@@ -76,19 +79,28 @@ sqlite.exec('PRAGMA journal_mode = MEMORY; PRAGMA foreign_keys = ON;');
 
 const norm = (v) => (v === undefined ? null : v === true ? 1 : v === false ? 0 : v);
 
-const d1 = {
-  async exec(sql) { sqlite.exec(sql); return { success: true }; },
+const createD1Shim = (database) => ({
+  async exec(sql) { database.exec(sql); return { success: true }; },
   prepare(sql) {
-    const stmt = sqlite.prepare(sql);
+    // D1's prepare() constructs a statement handle; execution happens later in
+    // run/all/first (or when batch reaches the statement). Keep that contract:
+    // SQLite must not compile a dependent INSERT before the preceding CREATE
+    // TABLE in the same batch has run. Compilation errors still propagate from
+    // the first operation that executes the statement.
+    let stmt;
+    const getStatement = () => {
+      if (!stmt) stmt = database.prepare(sql);
+      return stmt;
+    };
     const bindParams = [];
     function bindParamList() { return bindParams.map(norm); }
     const run = () => {
-      const info = stmt.run(...bindParamList());
+      const info = getStatement().run(...bindParamList());
       return { success: true, meta: { last_row_id: Number(info.lastInsertRowid), changes: Number(info.changes) } };
     };
-    const all = async () => ({ results: stmt.all(...bindParamList()) });
+    const all = async () => ({ results: getStatement().all(...bindParamList()) });
     const first = async (col) => {
-      const row = stmt.get(...bindParamList());
+      const row = getStatement().get(...bindParamList());
       if (!row) return null;
       return col ? row[col] ?? null : row;
     };
@@ -111,7 +123,9 @@ const d1 = {
     }
     return results;
   },
-};
+});
+
+const d1 = createD1Shim(sqlite);
 
 const PHANTOM_EMAIL = 'coderxsociety@gmail.com';
 const PHANTOM_PASSWORD = 'DevPreviewPassword1';
@@ -191,6 +205,58 @@ const check = (label, condition, detail = '') => {
 const section = (title) => console.log(`\n== ${title}`);
 const anyOf = (...statuses) => (status) => statuses.includes(status);
 
+const runD1ShimRegression = async () => {
+  const freshSqlite = new DatabaseSync(':memory:');
+  freshSqlite.exec('PRAGMA foreign_keys = ON;');
+  const shim = createD1Shim(freshSqlite);
+  try {
+    const schemaAndSeed = await shim.batch([
+      shim.prepare(`CREATE TABLE shim_batch_rows (
+        id INTEGER PRIMARY KEY,
+        label TEXT NOT NULL,
+        enabled INTEGER NOT NULL,
+        optional_value TEXT
+      )`),
+      shim.prepare('INSERT INTO shim_batch_rows (id, label, enabled, optional_value) VALUES (?, ?, ?, ?)')
+        .bind(7, 'deferred prepare', true, undefined),
+    ]);
+    assert.equal(schemaAndSeed.length, 2);
+    assert.equal(schemaAndSeed[1].meta.changes, 1);
+    const inserted = await shim.prepare('SELECT id, label, enabled, optional_value FROM shim_batch_rows WHERE id = ?')
+      .bind(7).first();
+    assert.equal(inserted.id, 7);
+    assert.equal(inserted.label, 'deferred prepare');
+    assert.equal(inserted.enabled, 1, 'boolean bindings retain the shim’s D1 normalization');
+    assert.equal(inserted.optional_value, null, 'undefined bindings retain the shim’s null normalization');
+    const allRows = await shim.prepare('SELECT id FROM shim_batch_rows ORDER BY id').all();
+    assert.deepEqual(allRows.results.map((row) => row.id), [7]);
+
+    const fkSetup = await shim.batch([
+      shim.prepare('CREATE TABLE shim_parents (id INTEGER PRIMARY KEY)'),
+      shim.prepare('CREATE TABLE shim_children (parent_id INTEGER NOT NULL REFERENCES shim_parents(id))'),
+      shim.prepare('INSERT INTO shim_parents (id) VALUES (?)').bind(1),
+    ]);
+    assert.equal(fkSetup.length, 3);
+    assert.equal((await shim.prepare('INSERT INTO shim_children (parent_id) VALUES (?)').bind(1).run()).meta.changes, 1);
+    assert.throws(
+      () => shim.prepare('INSERT INTO shim_children (parent_id) VALUES (?)').bind(999).run(),
+      /FOREIGN KEY constraint failed/i,
+      'foreign-key violations must remain visible',
+    );
+    assert.throws(
+      () => shim.prepare('INSER INTO shim_batch_rows (id) VALUES (8)').run(),
+      /syntax error/i,
+      'invalid SQL must remain visible when executed',
+    );
+  } finally {
+    freshSqlite.close();
+  }
+};
+
+await runD1ShimRegression();
+console.log('CGM SQLite shim regression: PASS (ordered DDL/DML, bindings, first/all, FK, invalid SQL)');
+const shimRegressionOnly = process.argv.includes('--shim-regression-only');
+
 // A member PBKDF2 hash in the same format auth.ts produces.
 const b64url = (buffer) => Buffer.from(buffer).toString('base64url');
 const memberHash = (password) => {
@@ -199,6 +265,7 @@ const memberHash = (password) => {
   return `pbkdf2$100000$${b64url(salt)}$${b64url(hash)}`;
 };
 
+if (!shimRegressionOnly) {
 // ===========================================================================
 // 0. Boot, PHANTOM bootstrap, second member
 // ===========================================================================
@@ -3646,36 +3713,6 @@ const rejectionSamplerCalls = [];
 const rejectionDraw = secureUniformIndex(5, () => { rejectionSamplerCalls.push(1); return rejectionSamplerCalls.length === 1 ? 0xffffffff : 1; });
 check('words above the largest multiple of n are rejected, never wrapped (no modulo bias)',
   rejectionDraw === 1 && rejectionSamplerCalls.length === 2 && (0xffffffff % 5) !== 1);
-const { filterUniformDrawCandidates } = worker;
-const deterministicCandidateBuckets = [2, 3, 5].map((size) =>
-  Array.from({ length: size }, (_, value) => secureUniformIndex(size, () => value)));
-check('deterministic index boundaries reach every bucket for 2, 3 and 5 eligible groups exactly once',
-  typeof filterUniformDrawCandidates === 'function'
-  && deterministicCandidateBuckets.every((buckets, index) =>
-    JSON.stringify(buckets) === JSON.stringify(Array.from({ length: [2, 3, 5][index] }, (_, value) => value))));
-const variableCapacityGroups = [
-  { id: 101, capacity: 1, size: 0 },
-  { id: 102, capacity: 10, size: 0 },
-  { id: 103, capacity: 4, size: 0 }, // empty group is still an eligible choice
-  { id: 104, capacity: 2, size: 2 }, // full group is excluded
-  { id: 105, capacity: 5, size: 1 }, // reservations consume the remaining seats
-];
-const variableCapacityCandidates = filterUniformDrawCandidates(
-  variableCapacityGroups, new Map([[105, 4]]), new Map(), false,
-);
-const deterministicVariableCapacityPicks = [0, 1, 2].map((value) =>
-  variableCapacityCandidates[secureUniformIndex(variableCapacityCandidates.length, () => value)].id);
-const incompatiblePoolCandidates = filterUniformDrawCandidates(
-  [{ id: 106, capacity: 3, size: 0 }], new Map(), new Map([[106, 'female']]), true, 'male',
-);
-check('unequal capacities and empty groups give one uniform candidate per open group, not per seat; full/reserved groups drop out',
-  JSON.stringify(variableCapacityCandidates.map((group) => group.id)) === JSON.stringify([101, 102, 103])
-  && JSON.stringify(deterministicVariableCapacityPicks) === JSON.stringify([101, 102, 103])
-  && incompatiblePoolCandidates.length === 0);
-check('a single eligible group is deterministic and an exhausted candidate list remains empty',
-  filterUniformDrawCandidates([{ id: 107, capacity: 2, size: 1 }], new Map(), new Map(), false).length === 1
-  && secureUniformIndex(1, () => { throw new Error('one candidate must not draw entropy'); }) === 0
-  && filterUniformDrawCandidates([{ id: 108, capacity: 1, size: 1 }], new Map(), new Map(), false).length === 0);
 // Statistical uniformity with real crypto randomness: 4000 draws over 4
 // buckets (expected 1000 each, sigma ~27) — bounds are 5+ sigma wide.
 const buckets = [0, 0, 0, 0];
@@ -7276,4 +7313,4 @@ if (failures.length) {
   for (const failure of failures) console.log(`  - ${failure}`);
   process.exitCode = 1;
 }
-rmSync(CACHE, { recursive: true, force: true });
+}

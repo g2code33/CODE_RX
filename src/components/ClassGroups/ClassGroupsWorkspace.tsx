@@ -24,6 +24,7 @@ import { ReportsArea } from './ReportsArea';
 import { TemplatesArea } from './TemplatesArea';
 import { ForceGetWorkspace } from './ForceGetWorkspace';
 import { CollectionsArea } from './CollectionsArea';
+import { ApprovedCollectionsInClasses } from './ApprovedCollectionsInClasses';
 
 /**
  * CODE Rx — Class & Group Management (organizer workspace).
@@ -94,6 +95,7 @@ export const ClassGroupsWorkspace = ({ onExit }: { onExit: () => void }) => {
   // group counts and target sizes live ONLY in the activity editor, so every
   // change happens there and reflects uniformly here.
   const [editActivityRequest, setEditActivityRequest] = useState<number | null>(null);
+  const [openSharedCollectionId, setOpenSharedCollectionId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [navOpen, setNavOpen] = useState(false);
   // The main nav (Overview, My Classes, …) is a collapsible hamburger on
@@ -161,6 +163,7 @@ export const ClassGroupsWorkspace = ({ onExit }: { onExit: () => void }) => {
     setActivityId(null);
     rememberWorkspaceNav({ area: next, classId: activeClassId, activityId: null });
   };
+  const openSharedCollection = (id: number) => { setOpenSharedCollectionId(id); setArea('collections'); };
   const pickActivity = (next: number | null) => {
     setActivityId(next);
     rememberWorkspaceNav({ area, classId: activeClassId, activityId: next });
@@ -347,19 +350,15 @@ export const ClassGroupsWorkspace = ({ onExit }: { onExit: () => void }) => {
           {!activeClass && !showApplication && area === 'overview' && (
             <NoClassView classes={classes} onCreated={() => void refresh()} />
           )}
-          {!activeClass && !showApplication && area === 'classes' && (
-            classes.length
-              ? <ClassesArea classes={classes} activeClassId={activeClassId} onSwitch={setActiveClassId} onCreated={() => void refresh()} />
-              : <NoClassView classes={classes} onCreated={() => void refresh()} />
-          )}
+          {!activeClass && !showApplication && area === 'classes' && <ClassesArea classes={classes} activeClassId={activeClassId} onSwitch={setActiveClassId} onCreated={() => void refresh()} onOpenCollection={openSharedCollection} />}
           {!activeClass && !showApplication && area !== 'overview' && area !== 'classes' && area !== 'collections' && (
             <NoClassPane area={area} onOverview={() => setArea('overview')} />
           )}
           {showApplication && <OrganizerApplication status={status} embedded onDone={() => void refresh()} />}
 
           {activeClass && area === 'overview' && <OverviewArea classEntry={activeClass} onGo={setArea} />}
-          {activeClass && area === 'classes' && <ClassesArea classes={classes} activeClassId={activeClassId} onSwitch={setActiveClassId} onCreated={() => void refresh()} />}
-          {area === 'collections' && canManageAnyCollection && <CollectionsArea />}
+          {activeClass && area === 'classes' && <ClassesArea classes={classes} activeClassId={activeClassId} onSwitch={setActiveClassId} onCreated={() => void refresh()} onOpenCollection={openSharedCollection} />}
+          {area === 'collections' && canManageAnyCollection && <CollectionsArea initialCollectionId={openSharedCollectionId} onInitialCollectionOpened={() => setOpenSharedCollectionId(null)} />}
           {area === 'collections' && !canManageAnyCollection && (
             <div className={card} role="alert"><p className="text-sm font-black text-slate-800">Collections are not available for this account.</p><p className="mt-1 text-xs leading-5 text-slate-500">An organizer must hold the collection permission on at least one source class. Direct links never bypass the server-side check.</p><button type="button" className="mini-button mt-3" onClick={() => setArea('overview')}>Return to overview</button></div>
           )}
@@ -607,27 +606,34 @@ const OverviewArea = ({ classEntry, onGo }: { classEntry: any; onGo: (area: Area
   </div>
 );
 
-const ClassesArea = ({ classes, activeClassId, onSwitch, onCreated }: { classes: any[]; activeClassId: number | null; onSwitch: (id: number) => void; onCreated: () => void }) => {
+const ClassesArea = ({ classes, activeClassId, onSwitch, onCreated, onOpenCollection }: { classes: any[]; activeClassId: number | null; onSwitch: (id: number) => void; onCreated: () => void; onOpenCollection: (id: number) => void }) => {
   const [detail, setDetail] = useState<any>(null);
   useEffect(() => {
-    if (activeClassId) void cgm.classDetail(activeClassId).then(setDetail).catch(() => setDetail(null));
+    if (!activeClassId) { setDetail(null); return; }
+    let live = true;
+    void cgm.classDetail(activeClassId).then((result) => { if (live) setDetail(result); }).catch(() => { if (live) setDetail(null); });
+    return () => { live = false; };
   }, [activeClassId]);
   const [creating, setCreating] = useState(false);
   return (
-    <div className="space-y-5">
+    <div className="space-y-5" data-testid="cgm-my-classes">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className={label}>My classes — tap a card to open it</p>
+        <div>
+          <p className={label}>My classes — tap a card to open it</p>
+          <p className="mt-1 text-xs font-medium text-slate-500">PHANTOM-approved shared collections appear here too. Manage their name, description and source links in Collections; this list always reflects the approved collection record.</p>
+        </div>
         {!creating && <button type="button" className="mini-button" onClick={() => setCreating(true)}><Plus className="mr-1 inline h-3.5 w-3.5" />New class</button>}
       </div>
       {creating && <CreateClassForm onCreated={() => { setCreating(false); onCreated(); }} idPrefix="cgm-new-2" defaultOpen />}
       <div className="grid gap-3 sm:grid-cols-2">
         {classes.map((entry) => (
-          <button key={entry.id} type="button" onClick={() => onSwitch(Number(entry.id))} className={`${card} text-left transition ${Number(entry.id) === activeClassId ? 'border-emerald-400' : 'hover:border-emerald-300'}`}>
+          <button key={`class-${entry.id}`} type="button" onClick={() => onSwitch(Number(entry.id))} className={`${card} text-left transition ${Number(entry.id) === activeClassId ? 'border-emerald-400' : 'hover:border-emerald-300'}`}>
             <p className="font-black text-slate-900">{entry.name}</p>
             <p className="mt-0.5 text-xs font-semibold text-slate-500">{entry.code} · {entry.status}</p>
             <p className="mt-2 text-[11px] font-bold uppercase tracking-wider text-emerald-600">{entry.memberCount} members · {entry.activeActivities} live activities</p>
           </button>
         ))}
+        <ApprovedCollectionsInClasses onOpen={onOpenCollection} showEmpty={!classes.length} />
       </div>
       {detail && (
         <div className={card}>

@@ -36,6 +36,7 @@ import { registerClassGroupRoutes } from './class-group-routes';
 import { registerFounderRoutes } from './founder-routes';
 import { registerBusinessRoutes } from './business-routes';
 import { registerDiagnosticRoutes } from './diagnostic-routes';
+import { registerSocietyPaymentRoutes } from './lib/society-payments/routes';
 import { moveToRecycleBin } from './lib/recycle';
 import { CLIENT_ARTIFACT_PREFIX } from './lib/client-document-delivery';
 import {
@@ -1185,6 +1186,7 @@ registerClientRoutes(app);
 registerClassGroupRoutes(app);
 registerFounderRoutes(app);
 registerBusinessRoutes(app);
+registerSocietyPaymentRoutes(app);
 // The self-test. Registered before everything else so it answers even when the
 // rest of the API is unwell — that is the whole point of it.
 registerDiagnosticRoutes(app);

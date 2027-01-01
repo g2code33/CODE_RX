@@ -26,6 +26,16 @@ export interface Env {
    * functions/lib/cgm/invite-crypto.ts and CLASS_GROUP_MANAGEMENT_REPORT.md.
    */
   CGM_INVITATION_KEYS?: string;
+  /** Official Society receiving-account identifiers are sealed with this key ring. */
+  SOCIETY_PAYMENT_ACCOUNT_KEYS?: string;
+  /** JSON map of allowlisted test-only provider binding references to runtime secret values. */
+  SOCIETY_PAYMENT_TEST_SECRET_BINDINGS?: string;
+  /** JSON map of allowlisted live-only provider binding references to runtime secret values. */
+  SOCIETY_PAYMENT_LIVE_SECRET_BINDINGS?: string;
+  /** Independently retained monotonic restore epoch; must be advanced after any DB restore. */
+  SOCIETY_PAYMENT_RESTORE_EPOCH?: string;
+  /** Explicit external clearance `clear:<epoch>` after outstanding intents are reconciled. */
+  SOCIETY_PAYMENT_RESTORE_CLEARANCE?: string;
   TELEGRAM_LINK: string;
   /**
    * Optional. A webhook URL (Slack/Discord/Telegram-bot style: it receives

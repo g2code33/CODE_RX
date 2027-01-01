@@ -1,0 +1,1 @@
+{"event":"refund.needs-attention","data":{"status":"needs-attention","transaction_reference":"SYN-CHG-R32-001","refund_reference":"SYN-RFD-R32-001","amount":5306,"currency":"GHS","domain":"test"}}

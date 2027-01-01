@@ -1,0 +1,1 @@
+{"event":"refund.processed","data":{"status":"processed","transaction_reference":18446744073709551615,"refund_reference":"SYN-RFD-R32-001","amount":"25000","currency":"GHS","domain":"test"}}

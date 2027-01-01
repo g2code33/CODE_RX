@@ -9,6 +9,13 @@ import { DEFAULT_CAL_LEVELS, SCORE_RULE_SEEDS, readCalLevels, resolveCalcitoninL
 import { CGM_INDEXES, CGM_SCHEMA } from './cgm/schema';
 import { SAMPLING_INDEXES, SAMPLING_SCHEMA } from './sampling/schema';
 import { BUSINESS_SCHEMA } from './business/schema';
+import {
+  applySocietyPaymentAdditiveMigrations,
+  replaceSocietyPaymentIntegrityTriggers,
+  SOCIETY_PAYMENT_SCHEMA,
+  SOCIETY_PAYMENT_SCHEMA_VERSION,
+} from './society-payments/schema';
+import { SOCIETY_PAYMENT_TRIGGERS } from './society-payments/triggers';
 
 /**
  * The business division's tables are appended here, exactly as
@@ -25,7 +32,7 @@ import { BUSINESS_SCHEMA } from './business/schema';
  * The DDL is deliberately the same constant the catalogue seeds from, so there is one
  * definition of the business schema rather than two that could drift.
  */
-const SCHEMA = `${CGM_SCHEMA}${SAMPLING_SCHEMA}${BUSINESS_SCHEMA}
+const SCHEMA = `${CGM_SCHEMA}${SAMPLING_SCHEMA}${BUSINESS_SCHEMA}${SOCIETY_PAYMENT_SCHEMA}
 CREATE TABLE IF NOT EXISTS applications (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
@@ -1414,6 +1421,12 @@ const runSchemaStatements = async (
   return refused;
 };
 
+/** Install or atomically replace the complete security-critical payment trigger set. */
+export const installSocietyPaymentIntegrityTriggers = async (db: D1Database): Promise<boolean> => {
+  if (!SOCIETY_PAYMENT_TRIGGERS.length) return false;
+  return replaceSocietyPaymentIntegrityTriggers(db);
+};
+
 // Phone keys are used only as a login lookup. They remove punctuation and
 // normalize common Ghanaian local/00 forms without storing a password or
 // creating any additional account identity.
@@ -1980,6 +1993,25 @@ export async function ensureSchema(env: Env): Promise<void> {
     const indexStatements = statements.filter(isIndexStatement);
     const schemaStatements = statements.filter((statement) => !isIndexStatement(statement));
     await runSchemaStatements(db, schemaStatements.map((statement) => db.prepare(statement)), 'schema');
+    const societyPaymentMigrationsReady = await applySocietyPaymentAdditiveMigrations(db);
+    if (societyPaymentMigrationsReady) {
+      const societyPaymentIndexes = indexStatements.filter((statement) => statement.includes('idx_sp_'));
+      const refusedPaymentIndexes = await runSchemaStatements(db, societyPaymentIndexes.map((statement) => db.prepare(statement)), 'Society payment indexes');
+      const societyPaymentTriggersReady = await installSocietyPaymentIntegrityTriggers(db);
+      if (!refusedPaymentIndexes.length && societyPaymentTriggersReady) {
+        try {
+          await db.prepare(`INSERT INTO society_payment_schema_version (id, version) VALUES (1, ?)
+            ON CONFLICT(id) DO UPDATE SET version = excluded.version, updated_at = CURRENT_TIMESTAMP`)
+            .bind(SOCIETY_PAYMENT_SCHEMA_VERSION).run();
+        } catch (error: any) {
+          console.warn('[code-rx] Society payment schema marker unavailable; payment readiness will fail closed:', error?.message || error);
+        }
+      } else {
+        console.warn('[code-rx] Society payment schema marker not advanced because required indexes or triggers were refused.');
+      }
+    } else {
+      console.warn('[code-rx] Society payment schema marker not advanced because an additive migration was refused.');
+    }
     await db.prepare('INSERT OR IGNORE INTO site_content (id, data, updated_at) VALUES (1, ?, CURRENT_TIMESTAMP)').bind('{}').run();
     await db.prepare('INSERT OR IGNORE INTO member_sequences (id, next_value) VALUES (1, 1)').run();
     await db.prepare('INSERT OR IGNORE INTO vault_document_sequences (id, next_value) VALUES (1, 1)').run();

@@ -1,0 +1,1 @@
+{"event":"refund.processing","data":{"status":"processing","transaction_reference":"SYN-CHG-R32-001","refund_reference":null,"amount":"25000","currency":"GHS","domain":"test"}}
