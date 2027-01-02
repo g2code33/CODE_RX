@@ -1376,6 +1376,11 @@ const SAFE_MIGRATIONS = [
     column: 'spin_policy',
     sql: `ALTER TABLE sampling_games ADD COLUMN spin_policy TEXT NOT NULL DEFAULT '{"version":1,"anytime":false,"maxSpins":null,"conditionMode":"all","conditions":[]}'`,
   },
+  // SAMPLING M15 follow-up — class students become SAMPLING actors with their
+  // own identity reference. Two nullable columns and two indexes; no existing
+  // row changes, and every member-owned or Society-owned game keeps its owner.
+  { table: 'sampling_games', column: 'owner_student_id', sql: 'ALTER TABLE sampling_games ADD COLUMN owner_student_id INTEGER' },
+  { table: 'sampling_participants', column: 'student_id', sql: 'ALTER TABLE sampling_participants ADD COLUMN student_id INTEGER' },
 ] as const;
 
 // Bumped so the additive client-portal tables, indexes and feature flags above
@@ -1396,7 +1401,11 @@ const SAFE_MIGRATIONS = [
 // registry (`storage_objects`, quotas, settings, cleanup, alerts, audit,
 // snapshots). Additive only — no existing table, column or row is altered, and
 // nothing is deleted by the migration.
-const VAULT_SCHEMA_VERSION = '2027-01-06-sampling-splash-and-storage-v1';
+// 2027-01-07: SAMPLING M15 follow-up. Adds `sampling_games.owner_student_id` and
+// `sampling_participants.student_id` (both nullable) plus their indexes, so a
+// class student can own a game and take a place in one without ever being
+// written into a member column. Additive only.
+const VAULT_SCHEMA_VERSION = '2027-01-07-sampling-student-actors-v1';
 
 
 // Role codes stay stable for member history and permissions. Their visible

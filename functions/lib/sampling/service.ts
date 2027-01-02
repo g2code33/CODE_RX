@@ -102,6 +102,8 @@ export interface GameRow {
   version: number;
   owner_user_id: number | null;
   owner_profile_id: number | null;
+  /** M15 follow-up — set only when the owner is a class student (see canManage). */
+  owner_student_id: number | null;
   organizer_label: string;
   started_at: string | null;
   paused_at: string | null;
@@ -239,7 +241,13 @@ export const gameModeOf = (game: GameRow): 'competitive' | 'fair_selection' =>
 // ---------------------------------------------------------------------------
 
 export type SamplingActor =
-  | { type: 'organizer'; label: string; userId: number | null; profileId: number | null }
+  // M15 follow-up — a class student's action is recorded as the organizer of
+  // their own game, but it carries `studentId` and never a member id. The
+  // shipped `sampling_events.actor_type` CHECK cannot be widened without
+  // rebuilding a live table, so the actor class travels in the event's detail
+  // (`actorKind: 'student'`) instead of inventing a value production would
+  // reject. A student is never recorded with a userId.
+  | { type: 'organizer'; label: string; userId: number | null; profileId: number | null; studentId?: number | null }
   | { type: 'team'; label: string; teamId: number }
   | { type: 'phantom'; label: string; userId: number | null; profileId: number | null }
   | { type: 'system'; label: string };
@@ -253,6 +261,10 @@ export const recordEvent = async (
   detail: Record<string, unknown> = {},
 ): Promise<void> => {
   try {
+    const actorKind = 'studentId' in actor && actor.studentId ? 'student' : null;
+    const payload = actorKind
+      ? { ...detail, actorKind, actorStudentId: Number((actor as any).studentId) }
+      : detail;
     await db.prepare(
       `INSERT INTO sampling_events (game_id, actor_type, actor_label, action, detail_json)
        VALUES (?, ?, ?, ?, ?)`,
@@ -261,7 +273,7 @@ export const recordEvent = async (
       actor.type,
       String(actor.label || '').slice(0, 160),
       action.slice(0, 80),
-      JSON.stringify(detail).slice(0, 8_000),
+      JSON.stringify(payload).slice(0, 8_000),
     ).run();
   } catch (error) {
     console.error('[sampling] event write failed:', error);
@@ -271,19 +283,24 @@ export const recordEvent = async (
 /** The platform's audit trail — organizer-level actions also reach PHANTOM. */
 export const auditOrganizer = async (
   c: Context<{ Bindings: Env }>,
-  actor: { userId: number | null; profileId: number | null },
+  actor: { userId: number | null; profileId: number | null; studentId?: number | null },
   action: string,
   gameId: number | null,
   details: Record<string, unknown> = {},
 ): Promise<void> => {
   try {
+    // PHANTOM oversight reads this trail. A student action is recorded with the
+    // student reference in the detail, never laundered through a member id.
+    const payload = actor.studentId
+      ? { ...details, actorStudentId: Number(actor.studentId) }
+      : details;
     await platformAudit(
       c.env.DB,
       actor.userId ? { userId: actor.userId, profileId: actor.profileId } as any : null,
       `sampling.${action}`,
       'sampling_game',
       gameId,
-      details,
+      payload,
     );
   } catch (error) {
     console.error('[sampling] platform audit failed:', error);
@@ -294,36 +311,112 @@ export const auditOrganizer = async (
 // Organizer identity + ownership
 // ---------------------------------------------------------------------------
 
+/**
+ * Who is acting inside Sampling.
+ *
+ * There are exactly two authenticated actor types, and they are deliberately
+ * NOT interchangeable:
+ *
+ *   member   — a Society member (or PHANTOM) holding the member JWT. Owns games
+ *              through `owner_user_id` / `owner_profile_id`.
+ *   student  — a signed-in Class & Group Management student. Owns games through
+ *              `owner_student_id` and can never be represented in a member
+ *              column, never receives member privileges, and is never PHANTOM.
+ *
+ * Guests are not actors here: they hold a link credential and reach only the
+ * link surfaces. Students are never converted into members and members are
+ * never converted into students.
+ */
+export type SamplingActorKind = 'member' | 'student';
+
 export interface SamplingOrganizer {
+  kind: SamplingActorKind;
   userId: number | null;
   profileId: number | null;
+  studentId: number | null;
   name: string;
   email: string;
   isPhantom: boolean;
 }
 
 /**
- * Sampling reuses the Society's existing member session — there is no second
- * authentication system. Only an active member (or PHANTOM) may open it.
+ * Sampling reuses the two sessions the platform already has — there is no
+ * second authentication system of any kind.
+ *
+ * A member JWT wins when both credentials are present (a member who also has a
+ * class account acts as themselves), and the student session is verified with
+ * the existing CGM session check, which enforces expiry, revocation and student
+ * status in SQL on every request.
  */
 export const samplingOrganizer = async (c: Context<{ Bindings: Env }>): Promise<SamplingOrganizer | null> => {
-  const { memberFromRequest } = await import('../cgm/service');
+  const { memberFromRequest, studentFromRequest } = await import('../cgm/service');
+
   const member = await memberFromRequest(c).catch(() => null);
-  if (!member) return null;
-  const isActive = member.memberStatus === 'active';
-  if (!isActive && !member.isPhantom) return null;
-  return {
-    userId: member.userId ?? null,
-    profileId: member.profileId ?? null,
-    name: member.name || member.email,
-    email: member.email,
-    isPhantom: Boolean(member.isPhantom),
-  };
+  if (member) {
+    const isActive = member.memberStatus === 'active';
+    if (isActive || member.isPhantom) {
+      return {
+        kind: 'member',
+        userId: member.userId ?? null,
+        profileId: member.profileId ?? null,
+        studentId: null,
+        name: member.name || member.email,
+        email: member.email,
+        isPhantom: Boolean(member.isPhantom),
+      };
+    }
+    // A member record that is not active falls through to the student session
+    // only if one exists — it never borrows member powers from a stale profile.
+  }
+
+  const student = await studentFromRequest(c).catch(() => null);
+  if (student) {
+    return {
+      kind: 'student',
+      userId: null,
+      profileId: null,
+      studentId: Number(student.id),
+      name: student.full_name,
+      email: student.email || '',
+      isPhantom: false,
+    };
+  }
+
+  return null;
 };
 
-/** A game belongs to the organizer who created it; PHANTOM may inspect any. */
+/**
+ * A game belongs to the one actor who created it; PHANTOM may inspect any.
+ *
+ * The ownership columns are mutually exclusive by construction: creation writes
+ * exactly one of `owner_user_id` / `owner_student_id`. A student therefore
+ * cannot reach a member's game, another student's game, or a Society game, and
+ * a member cannot reach a student's game.
+ */
+export const isOwnGame = (game: GameRow, organizer: SamplingOrganizer): boolean => {
+  if (organizer.kind === 'student') {
+    return organizer.studentId !== null
+      && organizer.userId === null
+      && game.owner_student_id !== null
+      && Number(game.owner_student_id) === Number(organizer.studentId)
+      && !game.owner_user_id;
+  }
+  return organizer.userId !== null
+    && organizer.studentId === null
+    && game.owner_user_id !== null
+    && Number(game.owner_user_id) === Number(organizer.userId)
+    && !game.owner_student_id;
+};
+
 export const canManage = (game: GameRow, organizer: SamplingOrganizer): boolean =>
-  organizer.isPhantom || (game.owner_user_id !== null && Number(game.owner_user_id) === Number(organizer.userId));
+  organizer.isPhantom || isOwnGame(game, organizer);
+
+/** What kind of ownership a game row carries — the one authoritative owner. */
+export const ownershipOf = (game: GameRow): 'society' | 'member' | 'student' => {
+  if (game.owner_student_id) return 'student';
+  if (game.owner_user_id) return 'member';
+  return 'society';
+};
 
 /**
  * Per-IP throttle for token lookups. The shared rate limiter buckets by
@@ -1188,24 +1281,30 @@ export const createGame = async (
 ): Promise<CreatedGame> => {
   const db = env.DB;
   // M9 — every game has exactly one accountable owner, and it is the identity
-  // the server authenticated. A null here would silently produce a
-  // Society-owned game, so creation refuses instead of guessing.
-  const ownerUserId = Number(input.owner.userId);
-  if (!Number.isInteger(ownerUserId) || ownerUserId <= 0) {
-    throw new Error('A game needs an authenticated owner.');
+  // the server authenticated. M15 follow-up — that identity may be a Society
+  // member OR a class student, and it is written to its OWN column: a student is
+  // never recorded as a member owner. A request with neither is refused rather
+  // than guessed into a Society-owned game.
+  const ownerUserId = input.owner.kind === 'member' ? Number(input.owner.userId) : 0;
+  const ownerStudentId = input.owner.kind === 'student' ? Number(input.owner.studentId) : 0;
+  const memberOwner = Number.isInteger(ownerUserId) && ownerUserId > 0;
+  const studentOwner = Number.isInteger(ownerStudentId) && ownerStudentId > 0;
+  if (memberOwner === studentOwner) {
+    throw new Error('A game needs exactly one authenticated owner.');
   }
   const insert = await db.prepare(
     `INSERT INTO sampling_games
-       (public_id, title, instructions, total_numbers, team_count, status, owner_user_id, owner_profile_id, organizer_label, current_turn, current_team_id)
-     VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?, 0, NULL)`,
+       (public_id, title, instructions, total_numbers, team_count, status, owner_user_id, owner_profile_id, owner_student_id, organizer_label, current_turn, current_team_id)
+     VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, 0, NULL)`,
   ).bind(
     input.publicId,
     input.title,
     input.instructions,
     input.totalNumbers,
     input.teamNames.length,
-    ownerUserId,
-    input.owner.profileId,
+    memberOwner ? ownerUserId : null,
+    memberOwner ? input.owner.profileId : null,
+    studentOwner ? ownerStudentId : null,
     input.owner.name.slice(0, 160),
   ).run();
   const gameId = Number(insert.meta?.last_row_id);

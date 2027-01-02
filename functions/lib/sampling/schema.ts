@@ -33,6 +33,10 @@ CREATE TABLE IF NOT EXISTS sampling_games (
   version INTEGER NOT NULL DEFAULT 0,
   owner_user_id INTEGER,
   owner_profile_id INTEGER,
+  -- M15 follow-up — a class student (CGM) may own a game. Student ownership is
+  -- its own reference and NEVER a member one: a game has at most one owner, and
+  -- the actor type is decided by which of these columns is set.
+  owner_student_id INTEGER,
   organizer_label TEXT NOT NULL DEFAULT '',
   started_at DATETIME,
   paused_at DATETIME,
@@ -216,6 +220,11 @@ CREATE TABLE IF NOT EXISTS sampling_participants (
   kind TEXT NOT NULL DEFAULT 'guest' CHECK (kind IN ('member','guest')),
   user_id INTEGER,
   profile_id INTEGER,
+  -- M15 follow-up — the class student behind this place, when a student (not a
+  -- Society member, not a guest) joined. The kind column keeps its shipped
+  -- CHECK, so the stored value stays 'guest'; read projections derive 'student'
+  -- from this column instead of rebuilding a live table to widen a CHECK.
+  student_id INTEGER,
   display_name TEXT NOT NULL,
   contact_email TEXT,
   contact_phone TEXT,
@@ -301,6 +310,10 @@ CREATE INDEX IF NOT EXISTS idx_sampling_participant_game ON sampling_participant
 CREATE INDEX IF NOT EXISTS idx_sampling_participant_team ON sampling_participants(game_id, team_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sampling_participant_member
   ON sampling_participants(game_id, user_id) WHERE user_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sampling_participant_student
+  ON sampling_participants(game_id, student_id) WHERE student_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_sampling_game_owner_student
+  ON sampling_games(owner_student_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_sampling_invitation_game ON sampling_invitations(game_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_sampling_game_registration ON sampling_games(registration_mode, id DESC);
 CREATE INDEX IF NOT EXISTS idx_sampling_spin_approval_team

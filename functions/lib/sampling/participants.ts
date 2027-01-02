@@ -384,6 +384,8 @@ export interface ParticipantRowLike {
   team_id: number | null;
   kind: 'member' | 'guest';
   user_id: number | null;
+  /** M15 follow-up — the class student behind this place, when there is one. */
+  student_id?: number | null;
   display_name: string;
   contact_email: string | null;
   contact_phone: string | null;
@@ -396,10 +398,21 @@ export interface ParticipantRowLike {
   erased_at?: string | null;
 }
 
+/**
+ * The actor a participant row really represents.
+ *
+ * The stored `kind` keeps its shipped CHECK values ('member' | 'guest'); a
+ * signed-in class student is stored as a guest row carrying `student_id`, so the
+ * distinction is derived here — never by widening a live table's constraint.
+ */
+export type ParticipantActorKind = 'member' | 'student' | 'guest';
+export const participantActorKind = (row: Pick<ParticipantRowLike, 'kind' | 'student_id'>): ParticipantActorKind =>
+  row.student_id ? 'student' : row.kind;
+
 /** What an organiser may see: identity state and contact only when it was asked for. */
 export const organizerParticipantView = (row: ParticipantRowLike, teamName: string | null) => ({
   id: Number(row.id),
-  kind: row.kind,
+  kind: participantActorKind(row),
   displayName: row.display_name,
   teamId: row.team_id === null ? null : Number(row.team_id),
   teamName,
@@ -416,7 +429,7 @@ export const organizerParticipantView = (row: ParticipantRowLike, teamName: stri
 /** What a participant may see about themselves. Never another participant. */
 export const participantSelfView = (row: ParticipantRowLike, teamName: string | null) => ({
   id: Number(row.id),
-  kind: row.kind,
+  kind: participantActorKind(row),
   displayName: row.display_name,
   teamId: row.team_id === null ? null : Number(row.team_id),
   teamName,

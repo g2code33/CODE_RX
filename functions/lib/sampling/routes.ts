@@ -31,6 +31,8 @@ import {
   getDraws,
   canManage,
   createGame,
+  isOwnGame,
+  ownershipOf,
   drawNumber,
   endGame,
   gamePublicState,
@@ -65,6 +67,8 @@ import {
   updateGameSettings,
   updateSpinPolicy,
   type GameRow,
+  type SamplingActor,
+  type SamplingOrganizer,
   type TeamRow,
 } from './service';
 import {
@@ -90,7 +94,7 @@ import {
   getParticipant,
   invitationView,
   joinGame,
-  memberParticipations,
+  actorParticipations,
   participantBundle,
   participantForCredential,
   participantCounts,
@@ -128,13 +132,19 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
   /** The workspace home: active games and previous games, nothing else. */
   app.get('/api/sampling/games', async (c: any) => {
     const organizer = await samplingOrganizer(c);
-    if (!organizer) return fail(c, 'Sign in as a Society member to open Sampling.', 401);
+    if (!organizer) return fail(c, 'Sign in to open Sampling.', 401);
     if (!checkRateLimit(c, 240, 60)) return fail(c, 'Too many requests. Give it a second.', 429);
 
     // PHANTOM oversight may inspect every game; an organizer sees their own.
+    // PHANTOM oversight sees every game; everyone else sees the games they own.
+    // A class student owns games through `owner_student_id` only — the member
+    // column is never consulted for them, so a student can never list a member's
+    // games and a member can never list a student's.
     const statement: D1PreparedStatement = organizer.isPhantom
       ? c.env.DB.prepare('SELECT * FROM sampling_games ORDER BY id DESC LIMIT 100')
-      : c.env.DB.prepare('SELECT * FROM sampling_games WHERE owner_user_id = ? ORDER BY id DESC LIMIT 100').bind(organizer.userId);
+      : organizer.kind === 'student'
+        ? c.env.DB.prepare('SELECT * FROM sampling_games WHERE owner_student_id = ? ORDER BY id DESC LIMIT 100').bind(organizer.studentId)
+        : c.env.DB.prepare('SELECT * FROM sampling_games WHERE owner_user_id = ? ORDER BY id DESC LIMIT 100').bind(organizer.userId);
     const rows = (await statement.all<GameRow>()).results || [];
 
     // M15 — how many people are actually in each game. One grouped query for
@@ -155,7 +165,7 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
       // M9: every game says which class of ownership it carries, and whether it
       // is this viewer's own. The owner's *identity* is never serialised here —
       // only the label the game itself already published.
-      ownership: 'society' | 'member';
+      ownership: 'society' | 'member' | 'student';
       isMine: boolean;
       // M15 — the organiser's own share code and live participant count. These
       // are only ever attached to games this viewer owns (or PHANTOM oversight
@@ -168,14 +178,14 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
       games.push({
         ...gamePublicState(row, teams, draws),
         organizer: row.organizer_label,
-        ownership: row.owner_user_id === null ? 'society' : 'member',
-        isMine: row.owner_user_id !== null && Number(row.owner_user_id) === Number(organizer.userId),
+        ownership: ownershipOf(row),
+        isMine: isOwnGame(row, organizer),
         code: String(row.public_id),
         participants: seatedByGame.get(Number(row.id)) || 0,
       });
     }
     const myGames = games.filter((game) => game.isMine);
-    const joined = organizer.userId ? await memberParticipations(c.env, Number(organizer.userId)) : [];
+    const joined = await actorParticipations(c.env, organizer);
     return ok(c, {
       games,
       myGames,
@@ -183,6 +193,7 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
       previous: myGames.filter((game) => ['completed', 'ended'].includes(String(game.status))),
       joined,
       organizer: organizer.name,
+      actorKind: organizer.kind,
       isPhantom: organizer.isPhantom,
       canCreate: true,
     });
@@ -191,7 +202,7 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
   /** Create a game: validated configuration, one secure link per team. */
   app.post('/api/sampling/games', async (c: any) => {
     const organizer = await samplingOrganizer(c);
-    if (!organizer) return fail(c, 'Sign in as a Society member to open Sampling.', 401);
+    if (!organizer) return fail(c, 'Sign in to open Sampling.', 401);
     if (!checkRateLimit(c, 30, 3600)) return fail(c, 'That is a lot of games. Try again in a little while.', 429);
 
     const body = await readJson(c);
@@ -226,12 +237,11 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
       return fail(c, 'The game could not be created. Please try again.', 500);
     }
 
-    await recordEvent(c.env.DB, Number(created.game.id), 'game_created', {
-      type: organizer.isPhantom ? 'phantom' : 'organizer',
-      label: organizer.name,
-      userId: organizer.userId,
-      profileId: organizer.profileId,
-    }, { totalNumbers: parsed.totalNumbers, teamCount: parsed.teamNames.length, title: parsed.title });
+    await recordEvent(c.env.DB, Number(created.game.id), 'game_created', actorEventFor(organizer), {
+      totalNumbers: parsed.totalNumbers,
+      teamCount: parsed.teamNames.length,
+      title: parsed.title,
+    });
 
     const teams = await getTeams(c.env.DB, Number(created.game.id));
     await Promise.all(teams.map((team) => setTeamStatus(c.env.DB, team, 'active')));
@@ -241,12 +251,10 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
       const saved = await updateSpinPolicy(c.env.DB, game, requestedPolicy);
       if (!saved.ok) return fail(c, saved.message, saved.status);
       game = saved.game;
-      await recordEvent(c.env.DB, Number(game.id), 'spin_policy_updated', {
-        type: organizer.isPhantom ? 'phantom' : 'organizer',
-        label: organizer.name,
-        userId: organizer.userId,
-        profileId: organizer.profileId,
-      }, { policy: JSON.parse(JSON.stringify(requestedPolicy)), atCreation: true });
+      await recordEvent(c.env.DB, Number(game.id), 'spin_policy_updated', actorEventFor(organizer), {
+        policy: JSON.parse(JSON.stringify(requestedPolicy)),
+        atCreation: true,
+      });
     }
     const bundle = await organizerBundle(c.env, game, origin, { canManage: true });
     // Newly generated links are shown once here as well as in the link desk.
@@ -260,7 +268,7 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
   /** The organizer's live view of one game. */
   app.get('/api/sampling/games/:id', async (c: any) => {
     const organizer = await samplingOrganizer(c);
-    if (!organizer) return fail(c, 'Sign in as a Society member to open Sampling.', 401);
+    if (!organizer) return fail(c, 'Sign in to open Sampling.', 401);
     if (!checkRateLimit(c, 240, 60)) return fail(c, 'Too many requests. Give it a second.', 429);
     const game = await getGame(c.env.DB, gameIdFrom(c));
     if (!game) return fail(c, 'That game could not be found.', 404);
@@ -268,30 +276,40 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     const origin = linkOrigin(c.req.raw, c.env);
     return ok(c, {
       ...(await organizerBundle(c.env, game, origin, { canManage: true })),
-      ownerUserId: game.owner_user_id === null ? null : Number(game.owner_user_id),
+      // The owner's *identity* stays server-side: the portal only needs to know
+      // which class of owner it is, and whether this viewer is that owner.
+      ownership: ownershipOf(game),
+      isMine: isOwnGame(game, organizer),
+      actorKind: organizer.kind,
       organizerName: organizer.name,
     });
   });
 
   const withManagedGame = async (c: any) => {
     const organizer = await samplingOrganizer(c);
-    if (!organizer) return { error: fail(c, 'Sign in as a Society member to open Sampling.', 401) };
+    if (!organizer) return { error: fail(c, 'Sign in to open Sampling.', 401) };
     const game = await getGame(c.env.DB, gameIdFrom(c));
     if (!game) return { error: fail(c, 'That game could not be found.', 404) };
     if (!canManage(game, organizer)) return { error: fail(c, 'This game belongs to another organizer.', 403) };
     return { organizer, game };
   };
 
+  /**
+   * The actor a game's own history records.
+   *
+   * A student's action carries their student reference in the event detail and
+   * no member id at all; PHANTOM remains the only oversight identity.
+   */
+  const actorEventFor = (actor: SamplingOrganizer): SamplingActor =>
+    actor.isPhantom
+      ? { type: 'phantom', label: actor.name, userId: actor.userId, profileId: actor.profileId }
+      : { type: 'organizer', label: actor.name, userId: actor.userId, profileId: actor.profileId, studentId: actor.studentId };
+
   const finish = async (c: any, game: GameRow, action: string, organizer: any, detail: Record<string, unknown> = {}) => {
     // PHANTOM's audit trail sees every organizer move, alongside the game's own
     // history — a skip is never a private action.
-    await auditOrganizer(c, { userId: organizer.userId, profileId: organizer.profileId }, action, Number(game.id), detail);
-    await recordEvent(c.env.DB, Number(game.id), action, {
-      type: organizer.isPhantom ? 'phantom' : 'organizer',
-      label: organizer.name,
-      userId: organizer.userId,
-      profileId: organizer.profileId,
-    }, detail);
+    await auditOrganizer(c, organizer, action, Number(game.id), detail);
+    await recordEvent(c.env.DB, Number(game.id), action, actorEventFor(organizer), detail);
     const origin = linkOrigin(c.req.raw, c.env);
     return ok(c, await organizerBundle(c.env, game, origin, { canManage: true }));
   };
@@ -369,12 +387,7 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     const token = newTeamToken();
     const result = await regenerateTeamToken(c.env, team, token);
     const origin = linkOrigin(c.req.raw, c.env);
-    await recordEvent(c.env.DB, Number(managed.game.id), 'team_link_regenerated', {
-      type: managed.organizer.isPhantom ? 'phantom' : 'organizer',
-      label: managed.organizer.name,
-      userId: managed.organizer.userId,
-      profileId: managed.organizer.profileId,
-    }, { teamId: Number(team.id), teamName: team.name });
+    await recordEvent(c.env.DB, Number(managed.game.id), 'team_link_regenerated', actorEventFor(managed.organizer), { teamId: Number(team.id), teamName: team.name });
     return ok(c, {
       teamId: Number(team.id),
       teamName: team.name,
@@ -392,12 +405,7 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     const body = await readJson(c);
     if (body.confirm !== true) return fail(c, 'Confirm the revoke — that team can no longer open its link.', 400);
     await setTeamStatus(c.env.DB, team, 'revoked');
-    await recordEvent(c.env.DB, Number(managed.game.id), 'team_link_revoked', {
-      type: managed.organizer.isPhantom ? 'phantom' : 'organizer',
-      label: managed.organizer.name,
-      userId: managed.organizer.userId,
-      profileId: managed.organizer.profileId,
-    }, { teamId: Number(team.id), teamName: team.name });
+    await recordEvent(c.env.DB, Number(managed.game.id), 'team_link_revoked', actorEventFor(managed.organizer), { teamId: Number(team.id), teamName: team.name });
     const origin = linkOrigin(c.req.raw, c.env);
     return ok(c, await organizerBundle(c.env, managed.game, origin, { canManage: true }));
   });
@@ -411,12 +419,7 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     const token = newTeamToken();
     await regenerateTeamToken(c.env, team, token);
     const origin = linkOrigin(c.req.raw, c.env);
-    await recordEvent(c.env.DB, Number(managed.game.id), 'team_link_restored', {
-      type: managed.organizer.isPhantom ? 'phantom' : 'organizer',
-      label: managed.organizer.name,
-      userId: managed.organizer.userId,
-      profileId: managed.organizer.profileId,
-    }, { teamId: Number(team.id), teamName: team.name });
+    await recordEvent(c.env.DB, Number(managed.game.id), 'team_link_restored', actorEventFor(managed.organizer), { teamId: Number(team.id), teamName: team.name });
     const fresh = await getGame(c.env.DB, Number(managed.game.id));
     return ok(c, {
       teamId: Number(team.id),
@@ -521,12 +524,7 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     const result = await updateSpinPolicy(c.env.DB, managed.game, raw);
     if (!result.ok) return fail(c, result.message, result.status);
 
-    await recordEvent(c.env.DB, Number(result.game.id), 'spin_policy_updated', {
-      type: managed.organizer.isPhantom ? 'phantom' : 'organizer',
-      label: managed.organizer.name,
-      userId: managed.organizer.userId,
-      profileId: managed.organizer.profileId,
-    }, {
+    await recordEvent(c.env.DB, Number(result.game.id), 'spin_policy_updated', actorEventFor(managed.organizer), {
       policy: JSON.parse(JSON.stringify(result.policy)),
       summary: describeSpinPolicy(result.policy),
     });
@@ -559,12 +557,7 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     if (!result.ok) return fail(c, result.message, result.status);
 
     if (result.created) {
-      await recordEvent(c.env.DB, Number(managed.game.id), 'spin_approval_granted', {
-        type: managed.organizer.isPhantom ? 'phantom' : 'organizer',
-        label: managed.organizer.name,
-        userId: managed.organizer.userId,
-        profileId: managed.organizer.profileId,
-      }, {
+      await recordEvent(c.env.DB, Number(managed.game.id), 'spin_approval_granted', actorEventFor(managed.organizer), {
         teamId: Number(team.id),
         teamName: team.name,
         approvalId: Number(result.approval.id),
@@ -593,12 +586,7 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     const team = await teamOf(c, Number(managed.game.id));
     if (!team) return fail(c, 'That team could not be found.', 404);
     const changed = await revokeSpinApproval(c.env.DB, Number(managed.game.id), Number(team.id));
-    await recordEvent(c.env.DB, Number(managed.game.id), 'spin_approval_revoked', {
-      type: managed.organizer.isPhantom ? 'phantom' : 'organizer',
-      label: managed.organizer.name,
-      userId: managed.organizer.userId,
-      profileId: managed.organizer.profileId,
-    }, { teamId: Number(team.id), teamName: team.name, approvals: changed });
+    await recordEvent(c.env.DB, Number(managed.game.id), 'spin_approval_revoked', actorEventFor(managed.organizer), { teamId: Number(team.id), teamName: team.name, approvals: changed });
     const origin = linkOrigin(c.req.raw, c.env);
     return ok(c, {
       revoked: changed,
@@ -966,12 +954,7 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     const parsed = parseRegistrationInput(body, registrationSettingsOf(managed.game));
     if (!parsed.ok) return fail(c, parsed.error, 400);
     await saveRegistrationSettings(c.env.DB, managed.game, parsed.settings);
-    await recordEvent(c.env.DB, Number(managed.game.id), 'registration_policy_updated', {
-      type: managed.organizer.isPhantom ? 'phantom' : 'organizer',
-      label: managed.organizer.name,
-      userId: managed.organizer.userId,
-      profileId: managed.organizer.profileId,
-    }, {
+    await recordEvent(c.env.DB, Number(managed.game.id), 'registration_policy_updated', actorEventFor(managed.organizer), {
       mode: parsed.settings.mode,
       maxParticipants: parsed.settings.maxParticipants,
       requiresApproval: parsed.settings.requiresApproval,
@@ -1104,12 +1087,19 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     return ok(c, {
       ...(await shareDescriptor(c.env, resolved.game, resolved.invitation)),
       viewer: organizer
-        ? { kind: 'member' as const, name: organizer.name }
+        ? { kind: organizer.kind, name: organizer.name }
         : { kind: 'guest' as const, name: null },
-      alreadyJoined: organizer?.userId
+      // "Already joined" is asked of the verified actor only, in the column that
+      // actor really occupies.
+      alreadyJoined: organizer && (organizer.userId || organizer.studentId)
         ? Boolean(await c.env.DB.prepare(
-          'SELECT 1 FROM sampling_participants WHERE game_id = ? AND user_id = ?',
-        ).bind(Number(resolved.game.id), Number(organizer.userId)).first())
+          organizer.kind === 'student'
+            ? 'SELECT 1 FROM sampling_participants WHERE game_id = ? AND student_id = ?'
+            : 'SELECT 1 FROM sampling_participants WHERE game_id = ? AND user_id = ?',
+        ).bind(
+          Number(resolved.game.id),
+          organizer.kind === 'student' ? Number(organizer.studentId) : Number(organizer.userId),
+        ).first())
         : false,
     });
   });
@@ -1129,8 +1119,11 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
       game: resolved.game,
       invitation: resolved.invitation,
       identity: identity.identity,
-      kind: organizer ? 'member' : 'guest',
-      member: organizer ? { userId: organizer.userId, profileId: organizer.profileId } : null,
+      // Only a verified session makes somebody a member or a student here; a
+      // student is never written as a member and never loses their student row.
+      kind: organizer?.kind === 'member' ? 'member' : 'guest',
+      member: organizer?.kind === 'member' ? { userId: organizer.userId, profileId: organizer.profileId } : null,
+      student: organizer?.kind === 'student' ? { studentId: Number(organizer.studentId) } : null,
     });
     if (!result.ok) return fail(c, result.error, result.status);
 
@@ -1161,18 +1154,18 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
 
   app.get('/api/sampling/discover', async (c: any) => {
     const organizer = await samplingOrganizer(c);
-    if (!organizer) return fail(c, 'Sign in as a Society member to find games.', 401);
+    if (!organizer) return fail(c, 'Sign in to find games.', 401);
     if (!checkRateLimit(c, 120, 60)) return fail(c, 'Too many requests. Give it a second.', 429);
     return ok(c, {
-      games: await discoverableGames(c.env, Number(organizer.userId || 0)),
-      participations: await memberParticipations(c.env, Number(organizer.userId || 0)),
+      games: await discoverableGames(c.env, organizer),
+      participations: await actorParticipations(c.env, organizer),
     });
   });
 
   /** A signed-in member joins an open or discoverable game, server-side identity. */
   app.post('/api/sampling/games/:id/join', async (c: any) => {
     const organizer = await samplingOrganizer(c);
-    if (!organizer) return fail(c, 'Sign in as a Society member to join a game.', 401);
+    if (!organizer) return fail(c, 'Sign in to join a game.', 401);
     if (!checkRateLimit(c, 60, 60)) return fail(c, 'Steady — try again in a moment.', 429);
     const game = await getGame(c.env.DB, gameIdFrom(c));
     if (!game) return fail(c, 'That game could not be found.', 404);
@@ -1186,8 +1179,9 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     const result = await joinGame(c.env, {
       game,
       identity: identity.identity,
-      kind: 'member',
-      member: { userId: organizer.userId, profileId: organizer.profileId },
+      kind: organizer.kind === 'member' ? 'member' : 'guest',
+      member: organizer.kind === 'member' ? { userId: organizer.userId, profileId: organizer.profileId } : null,
+      student: organizer.kind === 'student' ? { studentId: Number(organizer.studentId) } : null,
     });
     if (!result.ok) return fail(c, result.error, result.status);
     const origin = linkOrigin(c.req.raw, c.env);
@@ -1213,7 +1207,7 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
    */
   app.get('/api/sampling/codes/:code', async (c: any) => {
     const organizer = await samplingOrganizer(c);
-    if (!organizer) return fail(c, 'Sign in with your CodeRx member account to use a game code.', 401);
+    if (!organizer) return fail(c, 'Sign in to use a game code.', 401);
     if (!checkRateLimit(c, 60, 60)) return fail(c, 'Steady — try again in a moment.', 429);
 
     const raw = String(c.req.param('code') || '').trim();
@@ -1239,8 +1233,11 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     const settings = registrationSettingsOf(game);
     const counts = await participantCounts(c.env.DB, Number(game.id));
     const mine = await oneRow<{ status: string }>(
-      c.env.DB.prepare('SELECT status FROM sampling_participants WHERE game_id = ? AND user_id = ? LIMIT 1')
-        .bind(Number(game.id), Number(organizer.userId || 0)),
+      organizer.kind === 'student'
+        ? c.env.DB.prepare('SELECT status FROM sampling_participants WHERE game_id = ? AND student_id = ? LIMIT 1')
+          .bind(Number(game.id), Number(organizer.studentId))
+        : c.env.DB.prepare('SELECT status FROM sampling_participants WHERE game_id = ? AND user_id = ? LIMIT 1')
+          .bind(Number(game.id), Number(organizer.userId || 0)),
     );
 
     const descriptor = {
@@ -1283,9 +1280,10 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
   /** Everything this member takes part in, for the portal overview. */
   app.get('/api/sampling/me', async (c: any) => {
     const organizer = await samplingOrganizer(c);
-    if (!organizer) return fail(c, 'Sign in as a Society member to open Sampling.', 401);
+    if (!organizer) return fail(c, 'Sign in to open Sampling.', 401);
     return ok(c, {
-      participations: organizer.userId ? await memberParticipations(c.env, Number(organizer.userId)) : [],
+      participations: await actorParticipations(c.env, organizer),
+      actorKind: organizer.kind,
       canCreate: true,
     });
   });
