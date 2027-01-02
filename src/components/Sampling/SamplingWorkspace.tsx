@@ -6,12 +6,13 @@ import {
 import { appDialog } from '../AppDialog';
 import {
   copyText, downloadText, goToSampling, sampling, shareLink,
-  type ClaimStatus, type ClaimsSummary, type OrganizerClaimView, type OrganizerGameBundle, type SamplingGameSummary,
-  type SamplingTeamSummary,
+  type ClaimStatus, type ClaimsSummary, type OrganizerClaimView, type OrganizerGameBundle,
+  type OwnedGameSummary, type SamplingTeamSummary,
   type SamplingWorkspace as WorkspaceData,
 } from '../../lib/sampling';
 import { SamplingSetup } from './SamplingSetup';
 import { SamplingConsignments } from './SamplingConsignments';
+import { SamplingSharing } from './SamplingSharing';
 
 /**
  * CODE Rx — SAMPLING workspace.
@@ -89,10 +90,22 @@ const SamplingHeader = ({ organizer, onExit, right }: {
 // Home
 // ---------------------------------------------------------------------------
 
-const GameCard = ({ game, onOpen }: { game: SamplingGameSummary; onOpen: () => void }) => (
-  <button type="button" className="sampling-game-card" onClick={onOpen} data-testid={`sampling-game-${game.id}`} data-status={game.status}>
+const OwnershipBadge = ({ game }: { game: OwnedGameSummary }) => (
+  <span
+    className={`sampling-ownership ${game.ownership === 'society' ? 'sampling-ownership--society' : 'sampling-ownership--member'}`}
+    data-testid={`sampling-ownership-${game.id}`}
+    data-ownership={game.ownership}
+  >
+    {game.ownership === 'society' ? 'Society game' : game.isMine ? 'My game' : 'Member game'}
+  </span>
+);
+
+const GameCard = ({ game, onOpen }: { game: OwnedGameSummary; onOpen: () => void }) => (
+  <button type="button" className="sampling-game-card" onClick={onOpen} data-testid={`sampling-game-${game.id}`}
+    data-status={game.status} data-ownership={game.ownership}>
     <div className="sampling-row">
       <span className="min-w-0">
+        <OwnershipBadge game={game} />
         <span className="block truncate text-sm font-black text-slate-900">{game.title}</span>
         <span className="block text-[11px] font-semibold text-slate-500">
           {game.totalNumbers} numbers · {game.teamCount} team{game.teamCount === 1 ? '' : 's'}
@@ -145,7 +158,7 @@ const HomeView = ({ data, loading, error, onCreate, onOpen, onRetry }: {
       </div>
     )}
 
-    <div className="sampling-section-title"><Play className="h-3.5 w-3.5" /> Active games</div>
+    <div className="sampling-section-title"><Play className="h-3.5 w-3.5" /> My games</div>
     {loading && !data ? (
       <div className="sampling-card text-sm font-semibold text-slate-500">Loading your games…</div>
     ) : (data?.active?.length ? (
@@ -154,10 +167,14 @@ const HomeView = ({ data, loading, error, onCreate, onOpen, onRetry }: {
       </div>
     ) : (
       <div className="sampling-card" data-testid="sampling-empty-active">
-        <p className="text-sm font-black text-slate-800">No game is running.</p>
+        <p className="text-sm font-black text-slate-800">You have not created a game yet.</p>
         <p className="mt-1 text-xs font-semibold text-slate-500">
-          Create a game, hand each team its link, and the turns take care of themselves.
+          Any CodeRx member can create one — no executive or class role needed. Pick the numbers and the teams, then
+          share each team&apos;s link. Society games stay with the Society; this list is yours.
         </p>
+        <button type="button" className="sampling-button sampling-button--gold mt-2" onClick={onCreate} data-testid="sampling-empty-create">
+          <Plus className="h-3.5 w-3.5" /> Create my first game
+        </button>
       </div>
     ))}
 
@@ -169,6 +186,29 @@ const HomeView = ({ data, loading, error, onCreate, onOpen, onRetry }: {
     ) : (
       <div className="sampling-card" data-testid="sampling-empty-previous">
         <p className="text-sm font-semibold text-slate-500">Finished games will be filed here, with their results kept.</p>
+      </div>
+    )}
+
+    <div className="sampling-section-title"><Users className="h-3.5 w-3.5" /> Games you are in</div>
+    {data?.joined?.length ? (
+      <div className="sampling-card" data-testid="sampling-joined">
+        {data.joined.map((entry) => (
+          <div key={entry.game.id} className="sampling-stage-stat" data-testid={`sampling-joined-${entry.game.id}`}>
+            <span className="truncate">
+              <strong>{entry.game.title}</strong>
+              <span className="ml-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                {entry.participant.teamName || 'no team'} · {entry.participant.statusLabel}
+              </span>
+            </span>
+            <b>{entry.game.drawnCount}/{entry.game.totalNumbers}</b>
+          </div>
+        ))}
+      </div>
+    ) : (
+      <div className="sampling-card" data-testid="sampling-empty-joined">
+        <p className="text-sm font-semibold text-slate-500">
+          When you join someone else&apos;s game, your own record appears here — the same one your personal link opens.
+        </p>
       </div>
     )}
   </>
@@ -881,6 +921,11 @@ const GameView = ({ gameId, onBack, onOpenNew }: { gameId: number; onBack: () =>
           )}
         </div>
       </div>
+
+      <div className="sampling-section-title"><Users className="h-3.5 w-3.5" /> Sharing &amp; participants</div>
+      <section className="sampling-card" data-testid="sampling-sharing-entry">
+        <SamplingSharing gameId={game.id} onFlash={flash} />
+      </section>
 
       <div className="sampling-section-title"><Link2 className="h-3.5 w-3.5" /> Team links</div>
       <LinkDesk bundle={bundle} onFlash={flash} onReload={(next) => { if (next) setBundle(next); else void load(true); }} />
