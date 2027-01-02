@@ -2,7 +2,12 @@
 
 **Status:** Discovery complete. Architecture proposed. M1/M2 approved for implementation by the
 product owner in this session ("M0 + M1 + M2", per-number visibility with a hidden default and a
-bulk "set all" control).
+bulk "set all" control). **M3** (two-beat reveal, participant claims, per-link expiry) was approved
+and shipped separately; see `docs/sampling/M3-CLAIMS-AND-EXPIRY.md`.
+
+**Addendum of 2027-01-02:** the product owner's authoritative addendum on member ownership, guest
+participation and portal integration is recorded in §11. It does not change M0–M3; it fixes the
+architecture the later milestones must build to.
 
 **Base commit:** `2193a6c` (`main`), branch `arena/a839a485-code-rx`.
 
@@ -88,7 +93,7 @@ destructive migration this repository forbids.
 | §3 | Five game modes | single implicit "competitive" | M5 |
 | §4.1–4.4 | Consignment model, categories, templates | **absent** | M2 (templates → M6) |
 | §5.1–5.3 | Number config, draw validation, turns | **present and tested** | M1 (hardening only) |
-| §6 | Participant experience, reveal, links | links + reveal present; consignment reveal absent | M3 |
+| §6 | Participant experience, reveal, links | **present** (two-beat reveal, claims, link expiry) | M3 — shipped |
 | §7 | Claim workspace | absent | M4 |
 | §8 | Scoring | absent | M4 |
 | §9–11 | Dashboard, live control, reports | monitor + CSV present; dedicated dashboard/report set partial | M6 |
@@ -284,9 +289,10 @@ once an organizer publishes a game and it is played, its draws remain.
    rows and 2 000 bindings. Acceptable at the platform's scale; the studio paginates the grid.
 3. **Team payload growth.** Public consignments on a huge board would bloat every 2.5 s poll. The
    payload caps the pre-draw public list and sends only *drawn* reveals.
-4. **Claims are out of scope for this milestone.** `claim_policy`, `fulfilment_requirements` and
-   `expires_at` are stored now so M4 adds behaviour, not columns. No claim is created yet, and the
-   UI must not imply one has been.
+4. **Claims were out of scope for M2.** `claim_policy`, `fulfilment_requirements` and `expires_at`
+   were stored so M4 would add behaviour, not columns. *Superseded:* M3 creates one claim per draw
+   in the draw transaction and lets the owning team move it `pending → claimed`; fulfilment,
+   disputes, cancellation and expiry sweeps remain M4.
 5. **Templates (spec §4.4) are M6.** The instance model already supports exporting one game's
    consignments as a template; the storage is not added yet, to avoid unused tables.
 6. **"Participant" granularity does not exist yet.** Phase 1 models teams, not individual
@@ -302,9 +308,127 @@ once an organizer publishes a game and it is played, its draws remain.
 | M0 | This document | **done** |
 | M1 | Lifecycle, publication gate, archive, settings, foundation | **implemented & tested** |
 | M2 | Consignment engine: manual, bulk, visibility, lock, audit | **implemented & tested** |
-| M3 | Animated reveal, participant dashboard, claim creation | server-side projection in place; animation/claims not started |
+| M3 | Animated reveal, participant dashboard, claim creation, link expiry | **implemented & tested** |
 | M4 | Claims, scoring, challenges, questions | not started |
 | M5 | Game modes | `game_mode` column + validation; engines not started |
 | M6 | Dashboard, templates, reports | coverage + existing monitor/CSV only |
 | M7 | Security audit, concurrency, performance | number engine already adversarial-tested |
 | M8 | Final acceptance | not started |
+
+---
+
+## 11. Addendum (2027-01-02): member ownership, guest participation, portal integration
+
+This section records the authoritative addendum so the later milestones are built against one
+architecture rather than three drifting ones. Nothing here is implemented yet; nothing here changes
+M0–M3. It is the contract the next milestones must satisfy.
+
+### 11.1 The acceptance sentence
+
+> A member can create a game, share a link with external friends who have no CODE Rx accounts, have
+> those friends participate securely, and later retrieve the complete game and participation history
+> through the creator's account.
+
+Every decision below exists to make that sentence true, and every later milestone is judged by it.
+
+### 11.2 Ownership model — two game classes, one engine
+
+| Class | Owner column | Who may create | Who may manage |
+| --- | --- | --- | --- |
+| Society-owned | `owner_user_id IS NULL` (society scope) | authorised society organisers | PHANTOM / society admins, per their permissions |
+| Member-owned | `owner_user_id = <authenticated member>` | **any authenticated member** | that member; society admins only through the audit-gated administrative path |
+
+`sampling_games.owner_user_id` already exists and is already the authority in `canManage()`; the
+addendum therefore needs **no new ownership column**, only the removal of the organiser allow-list
+from the *create* path and a visible "my games" surface. Ownership is always derived from the
+authenticated server-side identity — never from a body field, a query string or a link.
+
+Sharing a game never transfers ownership. Transfer, if it is ever added, must be an explicit,
+audited action available only to the current owner.
+
+### 11.3 Three access channels, one central engine
+
+1. **Standalone SAMPLING** — the existing workspace (`#sampling`), unchanged in behaviour.
+2. **Member portal** — the same workspace embedded where members already are, gated by the same
+   session. This is a *route and navigation* addition, not a second implementation.
+3. **External guest** — a tokenised participant surface that needs no account.
+
+Hard rule (addendum §H): one engine, one API, one projection layer. The participant bundle is
+already produced by a single resolver (`teamConsignmentBoard` / `teamClaimViews`); the guest
+channel must consume exactly that, so a policy enforced for members is enforced for guests by
+construction.
+
+### 11.4 Participation methods — both, deliberately
+
+- **Discovery + join:** a member sees eligible *open* games (society-owned published games and
+  member-owned games the creator opened to discovery) and joins one, subject to its registration
+  policy, limits, approval flag and closing date.
+- **Invitation:** a private invitation (named recipient) or a restricted / open link, with expiry,
+  revocation and registration closure.
+
+Both paths converge on the same join service, so limits, approval and closure are enforced once.
+
+### 11.5 Guest identity policy — per game, server-enforced
+
+Each game carries its own `guest_identity_policy`: which fields are `hidden` / `optional` /
+`required`, with **display name as the minimum default**. Phone and email are optional or required
+according to the organiser's choice; nothing else is collected by default (addendum §C).
+
+- Validation happens in the service layer, not the browser. A guest payload that omits a required
+  field is refused with a specific, non-leaky message.
+- The policy is snapshotted onto the participant row at join time, so changing the policy later
+  cannot retroactively invalidate participation that was valid when it happened.
+- Data minimisation is a product rule, not a preference: no date of birth, no address, no
+  government identifiers, and no field that is not needed to run the game.
+
+### 11.6 Persistent guest records and credential scopes
+
+Guest participation is a first-class record, not a session: identity, team membership,
+participation, draws, results, scores, challenges, consignment allocations and claims all hang off
+the game and the guest row (addendum §D).
+
+Two **separate** credential scopes, never one token doing both jobs:
+
+| Credential | Scope | Properties |
+| --- | --- | --- |
+| Invitation / join link | *may join this game* | unguessable, revocable, expirable, shareable, may carry a registration limit |
+| Participant credential | *is this one participant in this game* | unguessable, per-participant, returnable, never revocable by revoking an invitation |
+
+Revoking an invitation stops *future* joins; it must never erase or invalidate the historical
+participation of people who already joined (addendum §F). Guest return access is the participant
+credential alone — no account, no email round-trip required.
+
+### 11.7 Secure sharing controls
+
+Private invitations, restricted links and open links; registration limits; optional approval; start
+and end dates; expiry; revocation; registration closure. Every one of these is a server-side check
+on the join path, and every one produces an audit record. Closed is closed: a revoked or expired
+link returns a specific refusal, never a generic failure and never a silent join.
+
+### 11.8 Permissions, retention and privacy
+
+- Guests may read only their own participation; ownership and membership are resolved from the
+  credential, never from a client-supplied id (the M3 claim path is the model: the query's `WHERE`
+  is the authorisation).
+- Owners can manage their own games and see their own history; society admins act only within their
+  permissions and leave an audit trail.
+- Archival preserves records. Retention, deletion, backup and privacy controls are a *delivery*
+  requirement, not a later tidy-up: a guest's right to have their identity removed must be
+  satisfiable without destroying the organiser's game history (pseudonymise the participant,
+  preserve the draw), and that is decided before guest data is collected, not after.
+
+### 11.9 Milestone proposal (requires separate approval, per addendum §I)
+
+| Milestone | Content | Why in this order |
+| --- | --- | --- |
+| **M4** | Claims workspace: fulfil, dispute, cancel, expire sweeps, evidence — plus scoring | finishes the reward loop M3 opened |
+| **M5** | Game modes (all five) | engine work, no identity surface |
+| **M6** | Dashboard, templates, reports | reads what already exists |
+| **M9** | Member ownership: open creation for every member, "my games", discovery and join | the addendum's foundation; no guest data collected yet |
+| **M10** | Guest identity policies, persistent guest records, participant credentials, return access | needs M9's ownership and the identity decision above |
+| **M11** | Invitations, restricted/open links, limits, approval, dates, revocation, closure | needs M10's credential split |
+| **M12** | Member portal integration of SAMPLING (same engine, same APIs) | last, because it is presentation of a finished engine |
+| **M7/M8** | Security audit, concurrency, performance; final acceptance | re-run over the new identity surface |
+
+M7/M8 keep their numbers so the existing plan is not renumbered; the addendum's work lands as
+M9–M12 and is pulled into the M7 audit before final acceptance.
