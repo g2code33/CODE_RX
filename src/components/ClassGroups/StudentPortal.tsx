@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ArrowLeft, Bell, Calendar, CheckCircle2, ChevronRight, ClipboardList, Clock, Compass, GraduationCap,
+  ArrowLeft, Bell, Calendar, CheckCircle2, ChevronRight, ClipboardList, Clock, Compass, Dices, GraduationCap,
   Eye, EyeOff, KeyRound, LayoutDashboard, Layers, Lightbulb, LogOut, Megaphone, ShieldCheck, User as UserIcon, Users, Vote,
 } from 'lucide-react';
 import { cgmStudent, CgmError, downloadMyRecords, setStudentRemembered, studentSession, type CgmStudentSession } from '../../lib/cgm';
@@ -19,6 +19,8 @@ import { useOutsideDismiss } from '../../lib/useOutsideDismiss';
 import { downloadGroupSheetPdf, downloadGroupSheetPng, printGroupSheet, type GroupSheet } from '../../lib/groupSheet';
 import { RecentItems } from '../RecentItems';
 import { LeaderConsole, LeaderSeatList } from './LeaderConsole';
+import { SamplingPortal } from '../Sampling/SamplingPortal';
+import { getToken as getMemberToken } from '../../lib/cloudflare';
 
 /**
  * CODE Rx — Student Portal.
@@ -30,7 +32,7 @@ import { LeaderConsole, LeaderSeatList } from './LeaderConsole';
  * views. Students never see organizer or PHANTOM controls.
  */
 
-type Section = 'home' | 'classes' | 'groups' | 'class-collections' | 'group-collections' | 'leader' | 'elections' | 'attendance' | 'calendar' | 'notifications' | 'profile' | 'history';
+type Section = 'home' | 'classes' | 'groups' | 'class-collections' | 'group-collections' | 'sampling' | 'leader' | 'elections' | 'attendance' | 'calendar' | 'notifications' | 'profile' | 'history';
 
 const SECTIONS: Array<[Section, string, any]> = [
   ['home', 'Overview', LayoutDashboard],
@@ -38,6 +40,9 @@ const SECTIONS: Array<[Section, string, any]> = [
   ['groups', 'Original Groups', Users],
   ['class-collections', 'Class Collections', GraduationCap],
   ['group-collections', 'Group Collections', Layers],
+  // SAMPLING belongs to My CODE Rx, exactly like it does in the member portal.
+  // It is open to every student: no leader seat, class role or passkey needed.
+  ['sampling', 'Sampling', Dices],
   // Only rendered when the student actually leads a group — see the sidebar.
   ['leader', 'My group (leader)', ShieldCheck],
   ['elections', 'My Elections', Vote],
@@ -1202,7 +1207,9 @@ export const StudentPortal = ({ inviteCode, voteTarget, leaderTarget, onExit }: 
             <div key={key}>
               {key === 'classes' && <p className="px-3 pb-1 pt-3 text-[9px] font-black uppercase tracking-[.18em] text-slate-400">My Classes</p>}
               {key === 'class-collections' && <p className="px-3 pb-1 pt-3 text-[9px] font-black uppercase tracking-[.18em] text-slate-400">Shared Workspaces</p>}
-              {key === 'leader' && <p className="px-3 pb-1 pt-3 text-[9px] font-black uppercase tracking-[.18em] text-slate-400">My CODE Rx</p>}
+              {key === 'sampling' && <p className="px-3 pb-1 pt-3 text-[9px] font-black uppercase tracking-[.18em] text-slate-400">My CODE Rx</p>}
+              {key === 'leader' && Number(leaderSeatCount || 0) <= 0
+                && <p className="px-3 pb-1 pt-3 text-[9px] font-black uppercase tracking-[.18em] text-slate-400">My CODE Rx</p>}
               <button
                 type="button"
                 onClick={() => { setSection(key); setOpenClassId(null); setOpenActivityId(null); setNavOpen(false); }}
@@ -1233,6 +1240,7 @@ export const StudentPortal = ({ inviteCode, voteTarget, leaderTarget, onExit }: 
           {!loading && section === 'classes' && (openClassId
             ? <ClassDetailView classId={openClassId} onBack={() => setOpenClassId(null)} onOpenActivity={(id) => { setOpenActivityId(id); setSection('groups'); }} me={me} onGenderSet={refreshMe} />
             : <MyClassesView me={me} onOpen={(id) => setOpenClassId(id)} onRefresh={refreshMe} inviteCode={inviteCode} />)}
+          {section === 'sampling' && <StudentSampling onExit={onExit} />}
           {!loading && section === 'groups' && <MyGroupsView me={me} openActivityId={openActivityId} onOpenActivity={setOpenActivityId} onChanged={refreshMe} />}
           {!loading && (section === 'class-collections' || section === 'group-collections') && (
             <StudentCollectionsView
@@ -1498,6 +1506,71 @@ const ClassNavCard = ({ entry, onOpen, detail }: { entry: any; onOpen: () => voi
         </span>
       </div>
     </button>
+  );
+};
+
+/**
+ * SAMPLING, as a student sees it.
+ *
+ * The capability is open to every member — no leader seat, class role or
+ * passkey decides it. What a student portal session does NOT carry is a CodeRx
+ * member token, and SAMPLING's organiser API only answers a member token
+ * (or nothing at all, for a guest link). So:
+ *
+ *   - with a member session in this browser: the real portal, inline, exactly
+ *     the same component the member portal renders — never a second portal;
+ *   - without one: the honest explanation and the two routes that really work,
+ *     instead of an error screen that looks like a bug.
+ */
+const StudentSampling = ({ onExit }: { onExit: () => void }) => {
+  const [memberSignedIn] = useState(() => {
+    try { return Boolean(getMemberToken()); } catch { return false; }
+  });
+
+  if (memberSignedIn) {
+    return (
+      <div data-testid="student-sampling" data-mode="member">
+        <SamplingPortal />
+      </div>
+    );
+  }
+
+  return (
+    <section className="space-y-4" data-testid="student-sampling" data-mode="sign-in">
+      <div className={card}>
+        <p className={label}>My CODE Rx</p>
+        <h2 className="mt-1 flex items-center gap-2 text-xl font-black text-slate-900">
+          <Dices className="h-5 w-5 text-emerald-700" /> Sampling
+        </h2>
+        <p className="mt-1 text-sm font-semibold text-slate-600">
+          The multi-team number drawing game. Every CodeRx member can create a game, own it and join other
+          people’s games — this is not a leader or class privilege.
+        </p>
+        <p className="mt-2 rounded-xl bg-emerald-50 px-3 py-2 text-[12px] font-semibold text-emerald-900">
+          You are signed in to this student portal with your class identity. Sampling uses your CodeRx member
+          account, so it needs one sign-in on the main site — the same account you use for the member portal.
+        </p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" className="primary-button" onClick={onExit} data-testid="student-sampling-open">
+            <Compass className="mr-1 inline h-4 w-4" /> Open the member portal to sign in
+          </button>
+        </div>
+      </div>
+
+      <div className={card} data-testid="student-sampling-links">
+        <p className={label}>No account needed</p>
+        <p className="mt-1 text-sm font-semibold text-slate-600">
+          If an organiser sent you a <strong>team link</strong> or an <strong>invitation link</strong>, open it
+          directly: team screens and guest joining work without signing in, and your guest record is yours
+          alone.
+        </p>
+        <p className="mt-2 text-[11px] font-semibold text-slate-500">
+          Those links look like <code className="rounded bg-slate-100 px-1">#sampling/team/…</code> and
+          <code className="ml-1 rounded bg-slate-100 px-1">#sampling/join/…</code>. Ask the organiser for a
+          fresh one if yours has expired or been revoked.
+        </p>
+      </div>
+    </section>
   );
 };
 
