@@ -9,6 +9,7 @@ import {
 } from '../../../lib/sampling';
 import { readQueryParam, writeQueryParam } from '../../../lib/queryParam';
 import { getToken } from '../../../lib/cloudflare';
+import { studentSession } from '../../../lib/cgm';
 import { SamplingSetup } from '../SamplingSetup';
 import { SamplingSignIn } from './SamplingSignIn';
 import { ActivitySection, DiscoverSection, InvitationsSection, JoinSection, MyGamesSection, type SamplingSection } from './SamplingSections';
@@ -18,13 +19,23 @@ import {
 } from './PortalKit';
 
 /**
- * M15 — the SAMPLING dashboard inside the CodeRx member portal.
+ * M15 — the SAMPLING dashboard, shared by the member portal and the Student
+ * Portal.
  *
- * One identity: the member is recognised from the member session they already
- * have (`src/lib/cloudflare.ts` token → `Authorization: Bearer` →
- * `memberFromRequest` on the server). There is no SAMPLING login and no second
- * account. The only sign-in this file can show is the member sign-in for a
- * session that has ended or was never present, and it says so in those words.
+ * One identity per door, and never a second account:
+ *
+ *   member   the member session the portal already has (`getToken()` →
+ *            `Authorization: Bearer` → `memberFromRequest` on the server).
+ *   student  the Class & Group Management session the student already signed in
+ *            with (`studentSession` → `X-Code-Rx-Student-Session` →
+ *            `studentFromRequest` on the server). They sign in once, in CGM, and
+ *            SAMPLING opens directly — no member login, no passkey re-entry, no
+ *            second credential of any kind.
+ *
+ * The server decides what the actor may do; this file only renders the states it
+ * is told about. A student whose session ended is told so plainly and offered a
+ * way back to their own sign-in — never a member sign-in form, never a silent
+ * downgrade to a guest.
  *
  * One engine: every button here calls the same endpoints the standalone
  * workspace calls, and every game screen is reached through `goToSampling()` —
@@ -45,10 +56,26 @@ const isSection = (value: string | null): value is SamplingSection =>
 
 type SessionState = 'loading' | 'ready' | 'signed-out' | 'expired' | 'error';
 
+/** Who is looking at the dashboard. Decided by the caller's verified session. */
+export type SamplingActorView = 'member' | 'student';
+
 const isAuthFailure = (failure: unknown): boolean =>
   failure instanceof SamplingError && failure.status === 401;
 
-export const MemberSamplingDashboard = ({ memberName }: { memberName?: string }) => {
+export const MemberSamplingDashboard = ({
+  memberName,
+  actor = 'member',
+  studentName,
+  onSessionExpired,
+}: {
+  memberName?: string;
+  actor?: SamplingActorView;
+  /** The verified student's own name, from the CGM session — never a raw token. */
+  studentName?: string;
+  /** Returns the student to the existing CGM sign-in; never to a member login. */
+  onSessionExpired?: () => void;
+}) => {
+  const isStudent = actor === 'student';
   const [section, setSection] = useState<SamplingSection>(() => {
     const fromUrl = readQueryParam('sampling');
     return isSection(fromUrl) ? fromUrl : 'overview';
@@ -67,7 +94,10 @@ export const MemberSamplingDashboard = ({ memberName }: { memberName?: string })
   }, []);
 
   const load = useCallback(async () => {
-    if (!getToken()) {
+    // Each door reads its own existing session. A student is never asked for a
+    // member token, and a member is never given a student session.
+    const hasSession = isStudent ? Boolean(studentSession.read()?.token) : Boolean(getToken());
+    if (!hasSession) {
       setSession('signed-out');
       setWorkspace(null);
       setDiscover(null);
@@ -102,7 +132,7 @@ export const MemberSamplingDashboard = ({ memberName }: { memberName?: string })
       setError(reason instanceof Error ? reason.message : 'Discovery could not be loaded.');
     }
     setSession('ready');
-  }, []);
+  }, [isStudent]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -134,6 +164,42 @@ export const MemberSamplingDashboard = ({ memberName }: { memberName?: string })
   const refresh = useCallback(() => { void load(); }, [load]);
 
   if (session === 'signed-out' || session === 'expired') {
+    // A student never sees the member sign-in form, and is never quietly turned
+    // into a guest: the session that ended is named, and the way back is the
+    // Class & Group Management sign-in they already know.
+    if (isStudent) {
+      return (
+        <div
+          className="-mx-1 rounded-3xl border border-amber-200 bg-amber-50/70 p-6"
+          data-testid="sampling-portal"
+          data-state={session}
+          data-actor="student"
+        >
+          <p className="text-[10px] font-black uppercase tracking-[0.2em] text-amber-700">Session ended</p>
+          <h2 className="mt-1 text-lg font-black text-slate-900">
+            {session === 'expired' ? 'Your class session has expired' : 'Sign in to your class account'}
+          </h2>
+          <p className="mt-1.5 max-w-lg text-[13px] font-semibold leading-6 text-slate-700">
+            SAMPLING uses the same Class &amp; Group Management sign-in you use everywhere else. Sign in there and
+            come straight back — nothing else changes, and your games and places are still yours.
+          </p>
+          {onSessionExpired ? (
+            <button
+              type="button"
+              className="mt-4 inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-[12px] font-black uppercase tracking-wider text-white shadow-sm transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+              onClick={onSessionExpired}
+              data-testid="sampling-portal-return-to-signin"
+            >
+              <KeyRound className="h-4 w-4" aria-hidden="true" /> Return to sign in
+            </button>
+          ) : (
+            <p className="mt-3 text-[12px] font-bold text-slate-600">
+              Use the Class &amp; Group Management tab to sign in again.
+            </p>
+          )}
+        </div>
+      );
+    }
     return (
       <div className="-mx-1" data-testid="sampling-portal" data-state={session}>
         <SamplingSignIn
@@ -147,7 +213,9 @@ export const MemberSamplingDashboard = ({ memberName }: { memberName?: string })
   const owned = workspace?.myGames || [];
   const joined = workspace?.joined || [];
   const discovered = discover?.games || [];
-  const displayName = memberName || workspace?.organizer || 'member';
+  const displayName = isStudent
+    ? (studentName || workspace?.organizer || 'student')
+    : (memberName || workspace?.organizer || 'member');
 
   const ownedIds = new Set(owned.map((game) => Number(game.id)));
   const participatingOnly = joined.filter((entry) => !ownedIds.has(Number(entry.game.id)));
@@ -220,15 +288,22 @@ export const MemberSamplingDashboard = ({ memberName }: { memberName?: string })
               </div>
             </div>
             <p className="mt-3 max-w-xl text-[13px] font-semibold leading-6 text-emerald-50/90">
-              Draw numbers across teams, one spin at a time. Create a game and own it end to end, or join one another
-              member has opened — the draws, consignments, claims and results are the same engine everywhere.
+              {isStudent
+                ? 'Draw numbers across teams, one spin at a time. Create a game and run it end to end, or join one your class has opened — the draws, consignments, claims and results are the same engine everywhere.'
+                : 'Draw numbers across teams, one spin at a time. Create a game and own it end to end, or join one another member has opened — the draws, consignments, claims and results are the same engine everywhere.'}
             </p>
             <p className="mt-1.5 max-w-xl text-[11.5px] font-bold text-emerald-100/80">
-              Creating a game is open to every CodeRx member: it is not a class, leader or executive privilege.
+              {isStudent
+                ? 'You are signed in with your class account. Your games are yours alone, and nothing here needs a Society membership.'
+                : 'Creating a game is open to every CodeRx member: it is not a class, leader or executive privilege.'}
             </p>
-            <p className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-[11px] font-black uppercase tracking-wider text-emerald-50 ring-1 ring-white/15">
+            <p
+              className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-[11px] font-black uppercase tracking-wider text-emerald-50 ring-1 ring-white/15"
+              data-testid="sampling-actor-badge"
+              data-actor={actor}
+            >
               <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-              Signed in as {displayName}
+              {isStudent ? `Class student · ${displayName}` : `Signed in as ${displayName}`}
             </p>
           </div>
 

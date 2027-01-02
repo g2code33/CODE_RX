@@ -1007,6 +1007,11 @@ const parseStudentDeepLink = (hash: string): StudentDeepLink => {
 export const StudentPortal = ({ inviteCode, voteTarget, leaderTarget, onExit }: { inviteCode: string | null; voteTarget?: number | null; leaderTarget?: number | null; onExit: () => void }) => {
   useCgmNoZoom();
   const [session, setSession] = useState<CgmStudentSession | null>(() => studentSession.read());
+  // M15 follow-up — when the platform ends a session (expired, revoked, or a
+  // passkey reset), the student is told in one sentence rather than dropped on a
+  // bare form. SAMPLING uses the same session, so this is the message they see
+  // when its calls start being refused.
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [me, setMe] = useState<any>(null);
   // M15 — the section the student is reading is remembered in the query string,
   // so a refresh (or a phone that drops the tab) returns them to the SAMPLING
@@ -1120,7 +1125,11 @@ export const StudentPortal = ({ inviteCode, voteTarget, leaderTarget, onExit }: 
         .then((result: any) => setLeaderSeatCount(Number(result?.total || 0)))
         .catch(() => setLeaderSeatCount(0));
     } catch (failure: any) {
-      if (failure?.status === 401) { studentSession.clear(); setSession(null); }
+      if (failure?.status === 401) {
+        studentSession.clear();
+        setSessionNotice('Your session ended. Sign in again to pick up where you left off — your classes, games and places are still yours.');
+        setSession(null);
+      }
     } finally { setLoading(false); }
   }, []);
 
@@ -1157,7 +1166,25 @@ export const StudentPortal = ({ inviteCode, voteTarget, leaderTarget, onExit }: 
   useEffect(() => { if (leaderTarget) setSection('elections'); }, [leaderTarget]);
 
   if (!session) {
-    return <AuthScreen inviteCode={inviteCode} onAuthenticated={(next) => { setSession(next); void refreshMe(); void continueInvite(next); }} />;
+    return (
+      <>
+        {sessionNotice && (
+          <div
+            role="status"
+            data-testid="cgm-session-ended"
+            className="mx-auto mt-4 w-full max-w-2xl rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-900 shadow-sm"
+          >
+            {sessionNotice}
+          </div>
+        )}
+        <AuthScreen inviteCode={inviteCode} onAuthenticated={(next) => {
+          setSessionNotice(null);
+          setSession(next);
+          void refreshMe();
+          void continueInvite(next);
+        }} />
+      </>
+    );
   }
 
   const unread = Number(me?.unreadNotifications || 0);
@@ -1260,7 +1287,24 @@ export const StudentPortal = ({ inviteCode, voteTarget, leaderTarget, onExit }: 
             : <MyClassesView me={me} onOpen={(id) => setOpenClassId(id)} onRefresh={refreshMe} inviteCode={inviteCode} />)}
           {section === 'sampling' && (
             <div data-testid="student-sampling" className="min-w-0">
-              <SamplingPortal />
+              {/*
+                M15 follow-up — the Class & Group Management session this student
+                already signed in with is the SAMPLING credential. The dashboard
+                opens directly (no member login, no passkey re-entry), and if the
+                session has ended the student is returned to the CGM sign-in they
+                own — never to a member form and never to a silent guest view.
+              */}
+              <SamplingPortal
+                actor="student"
+                studentName={me?.student?.full_name || undefined}
+                onSessionExpired={() => {
+                  studentSession.clear();
+                  clearContinuation();
+                  setPendingInvite(null);
+                  setSession(null);
+                  setMe(null);
+                }}
+              />
             </div>
           )}
           {!loading && section === 'groups' && <MyGroupsView me={me} openActivityId={openActivityId} onOpenActivity={setOpenActivityId} onChanged={refreshMe} />}
