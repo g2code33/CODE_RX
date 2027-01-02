@@ -233,6 +233,25 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [load]);
 
+  // M13 — how long a team must wait is decided on the server; the countdown here
+  // is only the reader's clock. These hooks sit above the early returns on
+  // purpose: a hook may never depend on which screen is showing.
+  const [waitLeft, setWaitLeft] = useState<number | null>(bundle?.spin?.retryAfterSeconds ?? null);
+  useEffect(() => {
+    setWaitLeft(bundle?.spin?.retryAfterSeconds ?? null);
+  }, [bundle?.spin?.retryAfterSeconds]);
+  useEffect(() => {
+    if (waitLeft === null || waitLeft <= 0) return undefined;
+    const timer = window.setInterval(() => {
+      setWaitLeft((current) => (current === null ? null : Math.max(0, current - 1)));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [waitLeft]);
+  useEffect(() => {
+    if (waitLeft === 0 && !spinning.current) void load(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waitLeft]);
+
   const available = useMemo(() => {
     if (!bundle) return [] as number[];
     const taken = new Set<number>();
@@ -418,28 +437,11 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
   const team = bundle.team;
   const finished = phase === 'completed' || phase === 'ended';
   // M13 — what the server says about this team right now.
-  const spinState = bundle?.spin ?? null;
-  const canSpin = spinState ? spinState.eligible : Boolean(bundle?.isMyTurn);
-  const blockedReasons = (spinState?.reasons || []).filter((reason) => reason.code !== 'WAITING_FOR_TURN' || spinState?.turnRequired);
+  const spinState = bundle.spin ?? null;
+  const canSpin = spinState ? spinState.eligible : Boolean(bundle.isMyTurn);
+  // Bare turn-waiting keeps the shipped banner; anything else is a rule blocker.
+  const blockedReasons = (spinState?.reasons || []).filter((reason) => reason.code !== 'WAITING_FOR_TURN');
   const unmet = (spinState?.conditions || []).filter((condition) => !condition.satisfied);
-  const [waitLeft, setWaitLeft] = useState<number | null>(spinState?.retryAfterSeconds ?? null);
-
-  // M13 — a waiting period is counted down for the reader, but the decision is
-  // always the server's: when the clock runs out we simply re-read the game.
-  useEffect(() => {
-    setWaitLeft(spinState?.retryAfterSeconds ?? null);
-  }, [spinState?.retryAfterSeconds]);
-  useEffect(() => {
-    if (waitLeft === null || waitLeft <= 0) return undefined;
-    const timer = window.setInterval(() => {
-      setWaitLeft((current) => (current === null ? null : Math.max(0, current - 1)));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [waitLeft]);
-  useEffect(() => {
-    if (waitLeft === 0 && !spinning.current) void load(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [waitLeft]);
   const paused = phase === 'paused';
   // After a draw the server already points at the team that is up next, so the
   // reveal and the "next up" line always name the same team.
