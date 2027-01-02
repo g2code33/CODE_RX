@@ -8,6 +8,7 @@ import {
   forgetAllRememberedAccounts, forgetRememberedAccount, lastRememberedAccount,
   listRememberedAccounts, rememberAccount, type RememberedAccount,
 } from '../../lib/cgmRemember';
+import { readQueryParam, writeQueryParam } from '../../lib/queryParam';
 import { RandomGroupReveal } from './RandomGroupReveal';
 import { OfflineBanner } from './OfflineBanner';
 import { SkipLink } from './SkipLink';
@@ -20,7 +21,6 @@ import { downloadGroupSheetPdf, downloadGroupSheetPng, printGroupSheet, type Gro
 import { RecentItems } from '../RecentItems';
 import { LeaderConsole, LeaderSeatList } from './LeaderConsole';
 import { SamplingPortal } from '../Sampling/SamplingPortal';
-import { getToken as getMemberToken } from '../../lib/cloudflare';
 
 /**
  * CODE Rx — Student Portal.
@@ -1008,7 +1008,17 @@ export const StudentPortal = ({ inviteCode, voteTarget, leaderTarget, onExit }: 
   useCgmNoZoom();
   const [session, setSession] = useState<CgmStudentSession | null>(() => studentSession.read());
   const [me, setMe] = useState<any>(null);
-  const [section, setSection] = useState<Section>('home');
+  // M15 — the section the student is reading is remembered in the query string,
+  // so a refresh (or a phone that drops the tab) returns them to the SAMPLING
+  // tab it was on instead of dropping them back on Overview. The student
+  // portal's own hash address is untouched.
+  const [section, setSection] = useState<Section>(() => {
+    const fromUrl = readQueryParam('student');
+    return SECTIONS.some(([key]) => key === fromUrl) ? (fromUrl as Section) : 'home';
+  });
+  useEffect(() => {
+    writeQueryParam('student', section === 'home' ? null : section);
+  }, [section]);
   const [openClassId, setOpenClassId] = useState<number | null>(null);
   const [openActivityId, setOpenActivityId] = useState<number | null>(null);
   // A leader's console is opened for ONE of their own groups.
@@ -1214,11 +1224,19 @@ export const StudentPortal = ({ inviteCode, voteTarget, leaderTarget, onExit }: 
                 type="button"
                 onClick={() => { setSection(key); setOpenClassId(null); setOpenActivityId(null); setNavOpen(false); }}
                 aria-current={section === key ? 'page' : undefined}
-                className={`cgm-side-link ${section === key ? 'cgm-side-link--active' : ''}`}
+                className={`cgm-side-link ${section === key ? 'cgm-side-link--active' : ''} ${key === 'sampling' ? 'cgm-side-link--feature' : ''}`}
                 data-testid={`student-nav-${key}`}
+                data-feature={key === 'sampling' ? 'sampling' : undefined}
               >
-                <Icon className="h-4 w-4" />
-                <span className="flex-1 text-left">{text}</span>
+                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="flex-1 text-left">
+                  {text}
+                  {key === 'sampling' && (
+                    <span className="mt-0.5 block text-[9px] font-black uppercase tracking-[0.14em] opacity-70">
+                      Create, join, play
+                    </span>
+                  )}
+                </span>
                 {key === 'notifications' && unread > 0 && (
                   <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-black text-white">{unread}</span>
                 )}
@@ -1240,7 +1258,11 @@ export const StudentPortal = ({ inviteCode, voteTarget, leaderTarget, onExit }: 
           {!loading && section === 'classes' && (openClassId
             ? <ClassDetailView classId={openClassId} onBack={() => setOpenClassId(null)} onOpenActivity={(id) => { setOpenActivityId(id); setSection('groups'); }} me={me} onGenderSet={refreshMe} />
             : <MyClassesView me={me} onOpen={(id) => setOpenClassId(id)} onRefresh={refreshMe} inviteCode={inviteCode} />)}
-          {section === 'sampling' && <StudentSampling onExit={onExit} />}
+          {section === 'sampling' && (
+            <div data-testid="student-sampling" className="min-w-0">
+              <SamplingPortal />
+            </div>
+          )}
           {!loading && section === 'groups' && <MyGroupsView me={me} openActivityId={openActivityId} onOpenActivity={setOpenActivityId} onChanged={refreshMe} />}
           {!loading && (section === 'class-collections' || section === 'group-collections') && (
             <StudentCollectionsView
@@ -1522,58 +1544,6 @@ const ClassNavCard = ({ entry, onOpen, detail }: { entry: any; onOpen: () => voi
  *   - without one: the honest explanation and the two routes that really work,
  *     instead of an error screen that looks like a bug.
  */
-const StudentSampling = ({ onExit }: { onExit: () => void }) => {
-  const [memberSignedIn] = useState(() => {
-    try { return Boolean(getMemberToken()); } catch { return false; }
-  });
-
-  if (memberSignedIn) {
-    return (
-      <div data-testid="student-sampling" data-mode="member">
-        <SamplingPortal />
-      </div>
-    );
-  }
-
-  return (
-    <section className="space-y-4" data-testid="student-sampling" data-mode="sign-in">
-      <div className={card}>
-        <p className={label}>My CODE Rx</p>
-        <h2 className="mt-1 flex items-center gap-2 text-xl font-black text-slate-900">
-          <Dices className="h-5 w-5 text-emerald-700" /> Sampling
-        </h2>
-        <p className="mt-1 text-sm font-semibold text-slate-600">
-          The multi-team number drawing game. Every CodeRx member can create a game, own it and join other
-          people’s games — this is not a leader or class privilege.
-        </p>
-        <p className="mt-2 rounded-xl bg-emerald-50 px-3 py-2 text-[12px] font-semibold text-emerald-900">
-          You are signed in to this student portal with your class identity. Sampling uses your CodeRx member
-          account, so it needs one sign-in on the main site — the same account you use for the member portal.
-        </p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button type="button" className="primary-button" onClick={onExit} data-testid="student-sampling-open">
-            <Compass className="mr-1 inline h-4 w-4" /> Open the member portal to sign in
-          </button>
-        </div>
-      </div>
-
-      <div className={card} data-testid="student-sampling-links">
-        <p className={label}>No account needed</p>
-        <p className="mt-1 text-sm font-semibold text-slate-600">
-          If an organiser sent you a <strong>team link</strong> or an <strong>invitation link</strong>, open it
-          directly: team screens and guest joining work without signing in, and your guest record is yours
-          alone.
-        </p>
-        <p className="mt-2 text-[11px] font-semibold text-slate-500">
-          Those links look like <code className="rounded bg-slate-100 px-1">#sampling/team/…</code> and
-          <code className="ml-1 rounded bg-slate-100 px-1">#sampling/join/…</code>. Ask the organiser for a
-          fresh one if yours has expired or been revoked.
-        </p>
-      </div>
-    </section>
-  );
-};
-
 const StudentHome = ({ me, onOpenClass, onOpenGroups, onOpenLeader }: { me: any; onOpenClass: (id: number) => void; onOpenGroups: () => void; onOpenLeader?: () => void }) => {
   const classes: any[] = me?.classes || [];
   const pending = [...(me?.pendingMemberships || []), ...(me?.pendingRegistrations || [])];

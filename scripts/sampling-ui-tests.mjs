@@ -457,7 +457,20 @@ const joinSrc = src('functions/lib/sampling/join.ts');
 const joinUi = src('src/components/Sampling/SamplingJoin.tsx');
 const participantUi = src('src/components/Sampling/SamplingParticipant.tsx');
 const sharingUi = src('src/components/Sampling/SamplingSharing.tsx');
-const portalUi = src('src/components/Sampling/SamplingPortal.tsx');
+// M15 — the member portal's Sampling screen is one shell plus its sections.
+// Reading them together keeps every source-level guarantee in this file honest
+// while allowing the screen to be split into files a person can find again.
+const portalUi = [
+  'src/components/Sampling/SamplingPortal.tsx',
+  'src/components/Sampling/portal/MemberSamplingDashboard.tsx',
+  'src/components/Sampling/portal/SamplingSections.tsx',
+  'src/components/Sampling/portal/SamplingSignIn.tsx',
+  'src/components/Sampling/portal/PortalKit.tsx',
+].map(src).join('\n');
+const portalShell = src('src/components/Sampling/portal/MemberSamplingDashboard.tsx');
+const portalSections = src('src/components/Sampling/portal/SamplingSections.tsx');
+const portalSignIn = src('src/components/Sampling/portal/SamplingSignIn.tsx');
+const portalKit = src('src/components/Sampling/portal/PortalKit.tsx');
 const dashboardSrc = src('src/components/Dashboard.tsx');
 const appSrc = src('src/App.tsx');
 const setupUi = src('src/components/Sampling/SamplingSetup.tsx');
@@ -671,21 +684,42 @@ check('a full game never burns an invitation', /This game is full/.test(joinSrc)
 section('15. M12 — SAMPLING is a first-class member portal service');
 
 check('the portal has its own Sampling view and navigation entry',
-  /'sampling'/.test(dashboardSrc) && /label: 'Sampling'/.test(dashboardSrc) && /<SamplingPortal \/>/.test(dashboardSrc));
+  /'sampling'/.test(dashboardSrc) && /label: 'Sampling'/.test(dashboardSrc) && /<SamplingPortal memberName=\{user\?\.name\} \/>/.test(dashboardSrc));
 check('the portal view is not hidden behind class or executive roles',
   !/isExec|isLeader|role === 'exec'|phantom/i.test(portalUi));
 check('the portal composes the shared setup and API, not a second engine',
   /<SamplingSetup/.test(portalUi) && /sampling\.workspace\(\)|sampling\.discover\(\)/.test(portalUi)
   && !/Math\.random|crypto\.getRandomValues/.test(portalUi));
-check('the portal offers My games, discovery and participation',
-  /data-testid="sampling-portal-mygames"/.test(portalUi) && /data-testid="sampling-portal-discover"/.test(portalUi)
-  && /data-testid="sampling-portal-joined"/.test(portalUi));
+const emptyStateSrc = portalKit.slice(portalKit.indexOf('export const EmptyState'), portalKit.indexOf('export const StatCard'));
+check('the portal offers My games, discovery, joining and participation',
+  /testId="sampling-mygames"/.test(portalSections) && /testId="sampling-discover"/.test(portalSections)
+  && /sampling-game-record-/.test(portalSections) && /Your record/.test(portalSections));
 check('the portal uses useful empty states rather than blank panels',
-  /data-testid="sampling-portal-mygames-empty"/.test(portalUi)
-  && /data-testid="sampling-portal-discover-empty"/.test(portalUi)
-  && /data-testid="sampling-portal-joined-empty"/.test(portalUi));
+  /testId="sampling-mygames-empty"/.test(portalSections)
+  && /testId="sampling-discover-empty"/.test(portalSections)
+  && /testId="sampling-activity-empty"/.test(portalSections)
+  && /testId="sampling-recent-empty"/.test(portalShell)
+  && /export const EmptyState/.test(portalKit) && /data-testid=\{testId\}/.test(emptyStateSrc)
+  && /action/.test(emptyStateSrc));
 check('joining from the portal calls the shared member join service',
-  /sampling\.joinGame\(game\.id/.test(portalUi));
+  /sampling\.joinGame\(game\.id/.test(portalSections));
+check('the dashboard shows only real, server-derived statistics',
+  /sampling-stat-created/.test(portalShell) && /owned\.length/.test(portalShell)
+  && /participatingOnly\.length/.test(portalShell) && /awaitingApproval\.length/.test(portalShell)
+  && !/Math\.random|Math\.floor\(Math|mock|placeholder/i.test(portalShell));
+check('the member identity comes from the session, never from browser state',
+  /getToken\(\)/.test(portalShell) && /sampling\.workspace\(\)/.test(portalShell)
+  && !/localStorage|sessionStorage|memberId|userId.*=.*readQueryParam/.test(portalShell));
+check('an ended member session is a state with a way back in, not an error string',
+  /isAuthFailure/.test(portalShell) && /setSession\('expired'\)/.test(portalShell)
+  && /<SamplingSignIn/.test(portalShell) && /auth\.login\(/.test(portalSignIn));
+check('the sign-in panel is the member account, and guests are told they need none',
+  /same sign-in you use for the member portal/.test(portalSignIn)
+  && /no account needed/i.test(portalSignIn) && /guest/i.test(portalSignIn));
+check('a game code is resolved by the server, not guessed in the browser',
+  /sampling\.resolveCode\(/.test(portalSections) && !/publicId ===|code ===.*find\(/.test(portalSections));
+check('the sections are addressable, so a refresh keeps the member where they were',
+  /readQueryParam\('sampling'\)/.test(portalShell) && /writeQueryParam\('sampling'/.test(portalShell));
 check('discovery is filtered on the server, not in the browser',
   /discoverableGames/.test(joinSrc) && /registration_mode = 'discovery'/.test(joinSrc)
   && /registration_closed = 0/.test(joinSrc));
@@ -830,7 +864,7 @@ check('the My CODE Rx heading appears once, whether or not the student leads a g
   /key === 'leader' && Number\(leaderSeatCount \|\| 0\) <= 0/.test(studentPortal));
 check('the Sampling entry is not hidden behind a leader seat or class role',
   /SECTIONS\.filter\(\(\[key\]\) => key !== 'leader' \|\| Number\(leaderSeatCount \|\| 0\) > 0\)/.test(studentPortal)
-  && /section === 'sampling' && <StudentSampling/.test(studentPortal));
+  && /\{section === 'sampling' && \(/.test(studentPortal));
 check('the student portal reuses the one portal component, not a second one',
   /import \{ SamplingPortal \} from '\.\.\/Sampling\/SamplingPortal'/.test(studentPortal)
   && /<SamplingPortal \/>/.test(studentPortal));
@@ -838,18 +872,90 @@ check('no sampling engine, draw or API call is duplicated in the student portal'
   !/Math\.random|crypto\.getRandomValues/.test(studentPortal)
   && !/\/api\/sampling\//.test(studentPortal)
   && !/drawNumber|spinEligibility/.test(studentPortal));
-check('with a member session the real portal renders inline',
-  /if \(memberSignedIn\)/.test(studentPortal) && /data-mode="member"/.test(studentPortal));
-check('without one the student is told why, and what actually works',
-  /data-mode="sign-in"/.test(studentPortal) && /student-sampling-open/.test(studentPortal)
-  && /student-sampling-links/.test(studentPortal)
-  && /#sampling\/team\//.test(studentPortal) && /#sampling\/join\//.test(studentPortal));
-check('the copy is explicit that Sampling is not a privilege',
-  /not a leader or class privilege/i.test(studentPortal));
-const samplingGate = studentPortal.slice(studentPortal.indexOf('const StudentSampling ='), studentPortal.indexOf('const StudentHome ='));
+check('the tab mounts the redesigned dashboard, never a placeholder of its own',
+  /data-testid="student-sampling"/.test(studentPortal)
+  && /<SamplingPortal \/>/.test(studentPortal)
+  && !/student-sampling-open|student-sampling-links/.test(studentPortal));
+check('the active tab is marked for assistive technology and styled as a feature',
+  /aria-current=\{section === key \? 'page' : undefined\}/.test(studentPortal)
+  && /cgm-side-link--feature/.test(studentPortal) && /data-feature=\{key === 'sampling'/.test(studentPortal));
+check('the feature tab keeps the rest of the navigation untouched',
+  /key === 'sampling' \? 'cgm-side-link--feature' : ''/.test(studentPortal)
+  && /SECTIONS\.map|SECTIONS\.filter/.test(studentPortal));
+const samplingMount = studentPortal.slice(
+  studentPortal.indexOf("{section === 'sampling' && ("),
+  studentPortal.indexOf("{!loading && section === 'groups'"),
+);
 check('the entry uses the member session, never the student passkey session',
-  /getToken as getMemberToken/.test(studentPortal) && /getMemberToken\(\)/.test(samplingGate)
-  && !/studentSession/.test(samplingGate));
+  /<SamplingPortal \/>/.test(samplingMount) && !/studentSession/.test(samplingMount)
+  && !/getToken as getMemberToken/.test(studentPortal)
+  && /getToken\(\)/.test(portalShell));
+check('the copy is explicit that Sampling is not a privilege',
+  /not a class, leader or executive privilege/i.test(portalShell));
+
+// ===========================================================================
+section('18. M15 — the redesigned member experience holds its own rules');
+
+const siteCss = src('src/index.css');
+const dashboardUi = dashboardSrc;
+const sectionNav = portalShell.slice(portalShell.indexOf('sampling-section-nav'), portalShell.indexOf('{/* Landing'));
+const myGamesSrc = portalSections.slice(portalSections.indexOf('export const MyGamesSection'), portalSections.indexOf('export const DiscoverSection'));
+
+check('management controls exist only on games this member owns',
+  /row\.isOwner \?/.test(myGamesSrc) && /onOpenGame\(row\.id\)/.test(myGamesSrc)
+  && /sampling-game-record-/.test(myGamesSrc)
+  && !/canManage|isOwner = true|ownership: 'owner'/.test(myGamesSrc));
+check('a participant can never be shown as an organiser by browser state',
+  /data-ownership=\{row\.isOwner \? 'owner' : 'participant'\}/.test(myGamesSrc));
+check('no invented game categories: discovery filters on attributes the server stores',
+  /gameMode \|\| 'competitive'/.test(portalSections) && /requiresApproval/.test(portalSections)
+  && !/educational|quiz bundle|missions|challenges category/i.test(portalSections));
+check('every join refusal the member can meet has a place to be shown',
+  /sampling-join-code-error/.test(portalSections) && /sampling-join-invitation/.test(portalSections)
+  && /sampling-discover-joined/.test(portalSections));
+check('the dashboard never calls the API itself around the shared client',
+  !/fetch\(/.test(portalUi) && /from '..\/..\/..\/lib\/sampling'/.test(portalShell));
+check('a failed load is recoverable and never a raw error',
+  /sampling-portal-error/.test(portalShell) && /sampling-portal-retry/.test(portalShell)
+  && /could not be loaded/.test(portalShell));
+check('loading states are skeletons, not blank space',
+  /animate-pulse/.test(portalShell) && /animate-pulse/.test(portalSections));
+check('the section navigation states which page is current',
+  /aria-current=\{active \? 'page' : undefined\}/.test(portalShell)
+  && /aria-label="Sampling sections"/.test(portalShell));
+check('filters are announced, not only coloured',
+  /aria-pressed=\{active\}/.test(portalKit) && /role="group"/.test(portalKit));
+check('decorative icons are hidden from assistive technology',
+  (portalShell.match(/aria-hidden="true"/g) || []).length >= 10);
+check('the layout is responsive without fixed widths or horizontal overflow',
+  /grid-cols-2 gap-3 lg:grid-cols-4/.test(portalShell)
+  && /sm:grid-cols-2/.test(portalSections) && /overflow-x-auto/.test(portalShell)
+  && !/w-\[\d{3,}px\]/.test(portalShell));
+check('the feature tab is keyboard reachable and has a visible focus ring',
+  /\.cgm-side-link--feature:focus-visible/.test(siteCss) && /outline: 2px solid #065f46/.test(siteCss));
+check('the feature tab keeps a touch-sized target',
+  /\.cgm-side-link--feature \{[\s\S]*?min-height: 2\.75rem/.test(siteCss));
+check('motion is subtle and respects the reduced-motion preference',
+  /@media \(prefers-reduced-motion: reduce\) \{\s*\.cgm-side-link--feature \{ transition: none; \}/.test(siteCss)
+  && !/animate-bounce|animate-ping|blink/.test(portalUi));
+check('no dark-mode promise the rest of the site does not keep',
+  !/dark:/.test(portalUi) && !/dark:/.test(siteCss.slice(siteCss.indexOf('.cgm-side-link--feature'), siteCss.indexOf('.cgm-main {'))));
+check('the portal view survives a refresh through the query string, not the hash',
+  /readQueryParam\(PORTAL_VIEW_PARAM\)/.test(dashboardUi) && /writeQueryParam\(PORTAL_VIEW_PARAM/.test(dashboardUi)
+  && !/window\.location\.hash = .*sampling/.test(dashboardUi));
+check('a member who follows that link gets the portal, not the landing page',
+  /isPortalView\(readQueryParam\('view'\)\)/.test(appSrc) && /import \{ Dashboard, isPortalView \}/.test(appSrc));
+check('back and forward keep the portal on the view the address names',
+  /addEventListener\('popstate', onPopState\)/.test(dashboardUi) && /setView\(portalViewFromUrl\(\)\)/.test(dashboardUi));
+check('the standalone workspace is still one click away, unchanged',
+  /goToSampling\(\{ page: 'home' \}\)/.test(portalShell) && /parseSamplingHash/.test(appSrc));
+check('the student portal remembers the tab it was on across a refresh',
+  /readQueryParam\('student'\)/.test(studentPortal) && /writeQueryParam\('student'/.test(studentPortal)
+  && /SECTIONS\.some\(\(\[key\]\) => key === fromUrl\)/.test(studentPortal));
+check('leaving the portal view does not leave a stale section behind',
+  /if \(view !== 'sampling'\) writeQueryParam\('sampling', null\)/.test(dashboardUi));
+check('PHANTOM financial code was not touched by this milestone',
+  !/\bphantom_client\b|\bcalcitonin\b|\bawardAutomaticScore\b/i.test(portalUi));
 
 // ===========================================================================
 console.log(`\nSAMPLING UI TESTS: ${passed} passed, ${failures.length} failed`);

@@ -2099,6 +2099,71 @@ const frozenRules = await memberCall('PATCH', `/api/sampling/games/${frozen.id}/
 check('a finished game’s rules are frozen', frozenRules.status === 409, `status ${frozenRules.status}`);
 
 // ===========================================================================
+// 23. M15 — the member dashboard's own surface: codes and real counts
+// ---------------------------------------------------------------------------
+section('23. M15 — a game code is resolved on the server, and only into a game a member may join');
+
+const m15Workspace = await memberCall('GET', '/api/sampling/games', undefined, ownerToken);
+const m15Row = (m15Workspace.json?.data?.myGames || []).find((game) => Number(game.id) === Number(discoverable));
+const m15Seated = q1("SELECT COUNT(*) AS c FROM sampling_participants WHERE game_id = ? AND status IN ('pending','active')", discoverable).c;
+check('the organiser workspace carries the game code', Boolean(m15Row?.code), JSON.stringify(m15Row || {}).slice(0, 160));
+check('the organiser workspace carries a real participant count', Number(m15Row?.participants) === Number(m15Seated),
+  `workspace ${m15Row?.participants} vs table ${m15Seated}`);
+check('the code is the game\'s existing public identifier, not a new secret',
+  m15Row?.code === q1('SELECT public_id FROM sampling_games WHERE id = ?', discoverable).public_id);
+
+check('an unauthenticated visitor cannot resolve a game code',
+  (await call('GET', `/api/sampling/codes/${encodeURIComponent(m15Row.code)}`)).status === 401);
+
+const m15FreshToken = await makeMember('m15.fresh@example.com', 'M15 Fresh');
+const m15ByCode = await memberCall('GET', `/api/sampling/codes/${encodeURIComponent(m15Row.code)}`, undefined, m15FreshToken);
+check('a game code resolves through the server for a member',
+  m15ByCode.status === 200 && Number(m15ByCode.json?.data?.game?.id) === Number(discoverable), m15ByCode.text?.slice(0, 160));
+check('the resolved game carries the facts a join decision needs',
+  Boolean(m15ByCode.json?.data?.game?.title) && typeof m15ByCode.json?.data?.game?.seatsLeft !== 'undefined'
+  && m15ByCode.json?.data?.alreadyJoined === false);
+check('the lookup never echoes the code back', !Object.prototype.hasOwnProperty.call(m15ByCode.json?.data?.game || {}, 'code'));
+
+const m15ByNumber = await memberCall('GET', `/api/sampling/codes/${discoverable}`, undefined, m15FreshToken);
+check('the numeric game id resolves to the same game',
+  m15ByNumber.status === 200 && Number(m15ByNumber.json?.data?.game?.id) === Number(discoverable));
+
+const m15Unknown = await memberCall('GET', '/api/sampling/codes/00000000deadbeef', undefined, m15FreshToken);
+check('an unknown code is a 404 with a sentence a member can act on',
+  m15Unknown.status === 404 && /organiser/i.test(m15Unknown.json?.error || ''), m15Unknown.text?.slice(0, 160));
+const m15Empty = await memberCall('GET', '/api/sampling/codes/%20', undefined, m15FreshToken);
+check('an empty code is refused as a 400, not looked up', m15Empty.status === 400);
+
+const m15GatedCode = q1('SELECT public_id FROM sampling_games WHERE id = ?', guestGame).public_id;
+const m15Gated = await memberCall('GET', `/api/sampling/codes/${encodeURIComponent(m15GatedCode)}`, undefined, m15FreshToken);
+check('a code never opens an invitation-only game',
+  m15Gated.status === 403 && /invitation/i.test(m15Gated.json?.error || ''), m15Gated.text?.slice(0, 160));
+
+const m15Already = await memberCall('GET', `/api/sampling/codes/${encodeURIComponent(m15Row.code)}`, undefined, strangerToken);
+check('a member who is already in the game is told so instead of being refused',
+  m15Already.status === 200 && m15Already.json?.data?.alreadyJoined === true
+  && m15Already.json?.data?.game?.joinedStatus === 'active', m15Already.text?.slice(0, 160));
+check('a code lookup does not create a second participation',
+  q1('SELECT COUNT(*) AS c FROM sampling_participants WHERE game_id = ? AND user_id = ?', discoverable, strangerUserId).c === 1);
+
+// Capacity is enforced on the server, not inferred by the dashboard.
+const m15Tiny = (await memberCall('POST', '/api/sampling/games', {
+  title: 'M15 one seat', totalNumbers: 4, teamNames: ['Seat A'],
+}, ownerToken)).json?.data?.game?.id;
+await memberCall('PATCH', `/api/sampling/games/${m15Tiny}/registration`, { mode: 'discovery', maxParticipants: 1 }, ownerToken);
+const m15TinyCode = q1('SELECT public_id FROM sampling_games WHERE id = ?', m15Tiny).public_id;
+const m15FirstSeat = await memberCall('POST', `/api/sampling/games/${m15Tiny}/join`, {}, m15FreshToken);
+check('a discovery game accepts its one seat', m15FirstSeat.status === 200, m15FirstSeat.text?.slice(0, 160));
+const m15SecondToken = await makeMember('m15.second@example.com', 'M15 Second');
+const m15Full = await memberCall('GET', `/api/sampling/codes/${encodeURIComponent(m15TinyCode)}`, undefined, m15SecondToken);
+check('a code for a full game says it is full, rather than hiding it',
+  m15Full.status === 409 && /full/i.test(m15Full.json?.error || ''), m15Full.text?.slice(0, 160));
+check('the seat that was taken is still the only participation on that game',
+  q1("SELECT COUNT(*) AS c FROM sampling_participants WHERE game_id = ? AND status IN ('pending','active')", m15Tiny).c === 1);
+check('a game code is not published on the discovery list',
+  !Object.prototype.hasOwnProperty.call(joinedRow || {}, 'code'));
+
+// ===========================================================================
 
 // ---------------------------------------------------------------------------
 console.log(`\nSAMPLING TESTS: ${passed} passed, ${failures.length} failed`);

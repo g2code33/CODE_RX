@@ -4,7 +4,8 @@ import { AuthModal } from './components/AuthModal';
 import { AdminPanel } from './components/AdminPanel';
 import { AppDialogHost } from './components/AppDialog';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { Dashboard } from './components/Dashboard';
+import { Dashboard, isPortalView } from './components/Dashboard';
+import { readQueryParam } from './lib/queryParam';
 import { CodenameBallot } from './components/CodenameBallot';
 import { Vault } from './components/Vault';
 import { VaultSharedDocument } from './components/VaultSharedDocument';
@@ -75,7 +76,12 @@ const communityOriginFor = (currentUser: AuthUser | null): CommunityOrigin => {
 
 function App() {
   const initialUser = auth.getUser();
-  const [isDashboard, setIsDashboard] = useState(false);
+  // M15 — a member who reloads or follows a link to a portal view (`?view=sampling`)
+  // gets that view, not the public landing page. The parameter is only ever read
+  // here; the portal writes it. Administrators keep their console behaviour.
+  const [isDashboard, setIsDashboard] = useState(
+    () => Boolean(initialUser) && !isAdminUser(initialUser) && isPortalView(readQueryParam('view')),
+  );
   const [isMemberVault, setIsMemberVault] = useState(false);
   const [isCodenameBallotView, setIsCodenameBallotView] = useState(() => window.location.hash.startsWith('#codename-ballot'));
   const [ballotRequired, setBallotRequired] = useState(false);

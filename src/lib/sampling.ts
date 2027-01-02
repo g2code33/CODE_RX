@@ -341,6 +341,10 @@ export type GameOwnership = 'society' | 'member';
 export interface OwnedGameSummary extends SamplingGameSummary {
   ownership: GameOwnership;
   isMine: boolean;
+  /** M15 — the organiser's own shareable code (`public_id`), owner-only. */
+  code?: string;
+  /** M15 — live participant count as the server counted it. */
+  participants?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -508,6 +512,8 @@ export interface DiscoveredGame {
   title: string;
   instructions: string | null;
   status: string;
+  /** M15 — the mode the server actually stores (`competitive` | `fair_selection`). */
+  gameMode?: 'competitive' | 'fair_selection';
   organizerLabel: string;
   teamCount: number;
   totalNumbers: number;
@@ -516,6 +522,15 @@ export interface DiscoveredGame {
   requiresApproval: boolean;
   seatsLeft: number | null;
   joinedStatus: ParticipantStatus | null;
+  /** M15 — how many seats are already taken (never a client-side guess). */
+  participantCount?: number;
+  serverNow?: string;
+}
+
+/** M15 — what a game code resolves to, as the server decided it. */
+export interface GameCodeLookup {
+  game: DiscoveredGame;
+  alreadyJoined: boolean;
 }
 
 export interface MyParticipation {
@@ -893,6 +908,9 @@ export const sampling = {
   joinGame: (id: number, body: { displayName?: string; email?: string; phone?: string } = {}) =>
     memberRequest<JoinOutcome>(`/api/sampling/games/${id}/join`, { method: 'POST', body }),
   me: () => memberRequest<{ participations: MyParticipation[]; canCreate: boolean }>('/api/sampling/me'),
+  /** M15 — resolve a game code (or id) the server agrees this member may join. */
+  resolveCode: (code: string) =>
+    memberRequest<GameCodeLookup>(`/api/sampling/codes/${encodeURIComponent(code)}`),
 
   exportCsv: async (id: number): Promise<string> => {
     const token = await memberToken();
