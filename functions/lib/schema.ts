@@ -9,6 +9,8 @@ import { DEFAULT_CAL_LEVELS, SCORE_RULE_SEEDS, readCalLevels, resolveCalcitoninL
 import { CGM_INDEXES, CGM_SCHEMA } from './cgm/schema';
 import { SAMPLING_INDEXES, SAMPLING_SCHEMA } from './sampling/schema';
 import { BUSINESS_SCHEMA } from './business/schema';
+import { SAMPLING_SPLASH_INDEXES, SAMPLING_SPLASH_SCHEMA } from './sampling/splash-schema';
+import { STORAGE_INDEXES, STORAGE_SCHEMA } from './storage/schema';
 
 /**
  * The business division's tables are appended here, exactly as
@@ -25,7 +27,11 @@ import { BUSINESS_SCHEMA } from './business/schema';
  * The DDL is deliberately the same constant the catalogue seeds from, so there is one
  * definition of the business schema rather than two that could drift.
  */
-const SCHEMA = `${CGM_SCHEMA}${SAMPLING_SCHEMA}${BUSINESS_SCHEMA}
+// M14 appends two more modules, additively, in the same place: the SAMPLING
+// Splash Studio (a game's presentation layer) and the platform-wide storage
+// registry that the PHANTOM Storage Management Centre reads. Neither replaces
+// an existing definition — every table they add is new.
+const SCHEMA = `${CGM_SCHEMA}${SAMPLING_SCHEMA}${SAMPLING_SPLASH_SCHEMA}${STORAGE_SCHEMA}${BUSINESS_SCHEMA}
 CREATE TABLE IF NOT EXISTS applications (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
@@ -1221,6 +1227,8 @@ CREATE INDEX IF NOT EXISTS idx_client_sessions_link ON client_sessions(client_li
 CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action, created_at DESC);
 ${CGM_INDEXES}
 ${SAMPLING_INDEXES}
+${SAMPLING_SPLASH_INDEXES}
+${STORAGE_INDEXES}
 `;
 
 // These are intentionally separate from CREATE TABLE so live D1 databases
@@ -1383,7 +1391,12 @@ const SAFE_MIGRATIONS = [
 // `sampling_claims` table (one claim per draw, owned by the drawing team).
 // 2027-01-05: SAMPLING M13. Adds `sampling_games.spin_policy` (default = the
 // shipped turn order) and the `sampling_spin_approvals` table. Additive only.
-const VAULT_SCHEMA_VERSION = '2027-01-05-sampling-flexible-spinning-v1';
+// 2027-01-06: SAMPLING M14. Adds the Splash Studio tables
+// (`sampling_splash`, its revisions and announcements) and the platform storage
+// registry (`storage_objects`, quotas, settings, cleanup, alerts, audit,
+// snapshots). Additive only — no existing table, column or row is altered, and
+// nothing is deleted by the migration.
+const VAULT_SCHEMA_VERSION = '2027-01-06-sampling-splash-and-storage-v1';
 
 
 // Role codes stay stable for member history and permissions. Their visible

@@ -73,6 +73,7 @@ import {
   type SpinPolicy,
 } from './spin';
 import { parseGameConfig } from './core';
+import { registerSplashRoutes } from './splash-routes';
 import {
   parseInvitationInput,
   parseRegistrationInput,
@@ -1186,4 +1187,10 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
       canCreate: true,
     });
   });
+
+  // M14 — the Splash Studio. Registered from the module that owns the game, so
+  // its ownership rules, throttles and routes all live with it. Splash is a
+  // presentation layer: none of these routes can start, end, pause, draw, claim
+  // or change a team.
+  registerSplashRoutes(app);
 };

@@ -38,6 +38,7 @@ build
 
 # Transpiled Worker bundle cached by scripts/sampling-tests.mjs
 .sampling-cache
+.storage-cache
 
 # Cloudflare / Wrangler local state
 .wrangler

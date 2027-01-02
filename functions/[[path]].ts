@@ -33,6 +33,7 @@ import {
 } from './lib/phantom-inbox';
 import { registerClientRoutes } from './client-routes';
 import { registerClassGroupRoutes } from './class-group-routes';
+import { registerStorageRoutes } from './lib/storage/routes';
 import { registerFounderRoutes } from './founder-routes';
 import { registerBusinessRoutes } from './business-routes';
 import { registerDiagnosticRoutes } from './diagnostic-routes';
@@ -1183,6 +1184,10 @@ app.use('/api/*', async (c, next) => {
 registerClientRoutes(app);
 // Class & Group Management module (additive).
 registerClassGroupRoutes(app);
+// M14 — the platform storage surface: media delivery plus the PHANTOM Storage
+// Management Centre. Registered additively, exactly like the modules above; every
+// administrative route re-checks PHANTOM authority through `requirePhantom`.
+registerStorageRoutes(app);
 registerFounderRoutes(app);
 registerBusinessRoutes(app);
 // The self-test. Registered before everything else so it answers even when the
