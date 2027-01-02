@@ -1359,6 +1359,15 @@ const SAFE_MIGRATIONS = [
   { table: 'sampling_games', column: 'max_participants', sql: 'ALTER TABLE sampling_games ADD COLUMN max_participants INTEGER' },
   { table: 'sampling_games', column: 'requires_approval', sql: 'ALTER TABLE sampling_games ADD COLUMN requires_approval INTEGER NOT NULL DEFAULT 0' },
   { table: 'sampling_games', column: 'registration_closed', sql: 'ALTER TABLE sampling_games ADD COLUMN registration_closed INTEGER NOT NULL DEFAULT 0' },
+  // SAMPLING M13 — flexible team spinning. The default document IS the shipped
+  // behaviour, so every existing game keeps turn order, no limit and no
+  // conditions without a single row being rewritten. The approvals TABLE is
+  // created by SAMPLING_SCHEMA.
+  {
+    table: 'sampling_games',
+    column: 'spin_policy',
+    sql: `ALTER TABLE sampling_games ADD COLUMN spin_policy TEXT NOT NULL DEFAULT '{"version":1,"anytime":false,"maxSpins":null,"conditionMode":"all","conditions":[]}'`,
+  },
 ] as const;
 
 // Bumped so the additive client-portal tables, indexes and feature flags above
@@ -1372,7 +1381,9 @@ const SAFE_MIGRATIONS = [
 // tables via SAMPLING_SCHEMA. Additive only — nothing is altered or dropped.
 // 2027-01-03: SAMPLING M3. Adds `sampling_teams.access_expires_at` and the
 // `sampling_claims` table (one claim per draw, owned by the drawing team).
-const VAULT_SCHEMA_VERSION = '2027-01-04-sampling-participants-invitations-v1';
+// 2027-01-05: SAMPLING M13. Adds `sampling_games.spin_policy` (default = the
+// shipped turn order) and the `sampling_spin_approvals` table. Additive only.
+const VAULT_SCHEMA_VERSION = '2027-01-05-sampling-flexible-spinning-v1';
 
 
 // Role codes stay stable for member history and permissions. Their visible

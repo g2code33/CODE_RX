@@ -59,6 +59,9 @@ CREATE TABLE IF NOT EXISTS sampling_games (
   max_participants INTEGER,
   requires_approval INTEGER NOT NULL DEFAULT 0,
   registration_closed INTEGER NOT NULL DEFAULT 0,
+  -- M13 — flexible team spinning. A versioned document, validated in spin.ts.
+  -- The default is the shipped behaviour: turn order, no limit, no conditions.
+  spin_policy TEXT NOT NULL DEFAULT '{"version":1,"anytime":false,"maxSpins":null,"conditionMode":"all","conditions":[]}',
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -254,6 +257,25 @@ CREATE TABLE IF NOT EXISTS sampling_invitations (
   last_used_at DATETIME,
   FOREIGN KEY(game_id) REFERENCES sampling_games(id)
 );
+
+-- M13 — an organiser approval is a decision about ONE specific next spin, so it
+-- is keyed to the team's last spin (granted_after_turn) and consumed by the
+-- draw it authorised (consumed_draw_id). An approval can therefore never drift
+-- forward onto an unrelated later spin.
+CREATE TABLE IF NOT EXISTS sampling_spin_approvals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  game_id INTEGER NOT NULL,
+  team_id INTEGER NOT NULL,
+  granted_after_turn INTEGER NOT NULL DEFAULT -1,
+  granted_by_user_id INTEGER,
+  granted_by_label TEXT NOT NULL DEFAULT '',
+  granted_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  consumed_draw_id INTEGER,
+  consumed_at DATETIME,
+  revoked_at DATETIME,
+  FOREIGN KEY(game_id) REFERENCES sampling_games(id),
+  FOREIGN KEY(team_id) REFERENCES sampling_teams(id)
+);
 `;
 
 export const SAMPLING_INDEXES = `
@@ -281,4 +303,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_sampling_participant_member
   ON sampling_participants(game_id, user_id) WHERE user_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_sampling_invitation_game ON sampling_invitations(game_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_sampling_game_registration ON sampling_games(registration_mode, id DESC);
+CREATE INDEX IF NOT EXISTS idx_sampling_spin_approval_team
+  ON sampling_spin_approvals(game_id, team_id, granted_after_turn, id DESC);
 `;
