@@ -19,6 +19,7 @@ import { newTeamToken, teamTokenHash } from './tokens';
 import {
   applyBulkPlan,
   archiveGame,
+  asRows,
   assignNumberConsignment,
   claimReward,
   claimsSummary,
@@ -92,6 +93,7 @@ import {
   memberParticipations,
   participantBundle,
   participantForCredential,
+  participantCounts,
   participantList,
   registrationSettingsOf,
   resolveShareToken,
@@ -135,6 +137,19 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
       : c.env.DB.prepare('SELECT * FROM sampling_games WHERE owner_user_id = ? ORDER BY id DESC LIMIT 100').bind(organizer.userId);
     const rows = (await statement.all<GameRow>()).results || [];
 
+    // M15 — how many people are actually in each game. One grouped query for
+    // the whole page rather than a per-game count: the portal shows a
+    // participant figure on every card and must not pay for a round trip each.
+    const seatedByGame = new Map<number, number>();
+    for (const row of await asRows<{ game_id: number; c: number }>(
+      c.env.DB.prepare(
+        `SELECT game_id, COUNT(*) AS c FROM sampling_participants
+          WHERE status IN ('pending','active') GROUP BY game_id`,
+      ),
+    )) {
+      seatedByGame.set(Number(row.game_id), Number(row.c));
+    }
+
     const games = [] as Array<ReturnType<typeof gamePublicState> & {
       organizer: string;
       // M9: every game says which class of ownership it carries, and whether it
@@ -142,6 +157,11 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
       // only the label the game itself already published.
       ownership: 'society' | 'member';
       isMine: boolean;
+      // M15 — the organiser's own share code and live participant count. These
+      // are only ever attached to games this viewer owns (or PHANTOM oversight
+      // already sees wholesale), so no private game leaks through them.
+      code: string;
+      participants: number;
     }>;
     for (const row of rows) {
       const [teams, draws] = await Promise.all([getTeams(c.env.DB, Number(row.id)), getDraws(c.env.DB, Number(row.id))]);
@@ -150,6 +170,8 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
         organizer: row.organizer_label,
         ownership: row.owner_user_id === null ? 'society' : 'member',
         isMine: row.owner_user_id !== null && Number(row.owner_user_id) === Number(organizer.userId),
+        code: String(row.public_id),
+        participants: seatedByGame.get(Number(row.id)) || 0,
       });
     }
     const myGames = games.filter((game) => game.isMine);
@@ -1176,6 +1198,86 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
       participantLink: `${origin}/#sampling/me/${result.token}`,
       bundle: await participantBundle(c.env, game, result.participant),
     });
+  });
+
+  /**
+   * M15 — the single place where a member turns a **game code** into a game.
+   *
+   * The code is the game's existing `public_id` (the value its share links
+   * already carry) or its numeric id. Knowing a code never widens access: the
+   * answer is refused for anything that is not open to discovery, and the join
+   * itself still goes through `POST /api/sampling/games/:id/join`, which
+   * re-checks the window, capacity, approval and identity policy server-side.
+   * Each refusal carries the sentence the portal shows, so the member learns
+   * whether the code is wrong, the game is invitation-only, full or closed.
+   */
+  app.get('/api/sampling/codes/:code', async (c: any) => {
+    const organizer = await samplingOrganizer(c);
+    if (!organizer) return fail(c, 'Sign in with your CodeRx member account to use a game code.', 401);
+    if (!checkRateLimit(c, 60, 60)) return fail(c, 'Steady — try again in a moment.', 429);
+
+    const raw = String(c.req.param('code') || '').trim();
+    // Accept what a person actually pastes: the bare code, a `#sampling/join/…`
+    // fragment, or a full link ending in the code.
+    const code = raw
+      .replace(/^#?\/?/, '')
+      .replace(/^sampling\/join\//i, '')
+      .replace(/^.*\//, '')
+      .trim();
+    if (!code) return fail(c, 'Enter the game code the organiser gave you.', 400);
+    if (code.length > 64) return fail(c, 'That does not look like a game code.', 400);
+
+    const game = /^\d{1,9}$/.test(code)
+      ? await getGame(c.env.DB, Number(code))
+      : await oneRow<GameRow>(
+        c.env.DB.prepare('SELECT * FROM sampling_games WHERE public_id = ?').bind(code),
+      );
+    if (!game || game.archived_at) {
+      return fail(c, 'No game matches that code. Check it with the organiser.', 404);
+    }
+
+    const settings = registrationSettingsOf(game);
+    const counts = await participantCounts(c.env.DB, Number(game.id));
+    const mine = await oneRow<{ status: string }>(
+      c.env.DB.prepare('SELECT status FROM sampling_participants WHERE game_id = ? AND user_id = ? LIMIT 1')
+        .bind(Number(game.id), Number(organizer.userId || 0)),
+    );
+
+    const descriptor = {
+      id: Number(game.id),
+      title: game.title,
+      instructions: game.instructions ?? null,
+      status: game.status,
+      gameMode: game.game_mode,
+      organizerLabel: game.organizer_label,
+      teamCount: Number(game.team_count),
+      totalNumbers: Number(game.total_numbers),
+      drawnCount: Number(game.drawn_count),
+      registrationClosesAt: game.registration_closes_at ?? null,
+      requiresApproval: Boolean(Number(game.requires_approval || 0)),
+      seatsLeft: game.max_participants === null
+        ? null
+        : Math.max(0, Number(game.max_participants) - counts.seated),
+      joinedStatus: mine ? String(mine.status) : null,
+      participantCount: counts.seated,
+      serverNow: new Date().toISOString(),
+    };
+
+    // Already in it — say so, with their own status, instead of "you cannot join".
+    if (mine) return ok(c, { game: descriptor, alreadyJoined: true });
+
+    if (!['draft', 'active', 'paused'].includes(String(game.status))) {
+      return fail(c, 'This game is no longer accepting participants.', 409);
+    }
+    if (settings.mode !== 'discovery') {
+      return fail(c, 'That game opens by invitation only. Use the invitation link the organiser sent you.', 403);
+    }
+    const window = registrationWindowState(settings);
+    if (!window.open) return fail(c, window.reason, 409);
+    if (game.max_participants !== null && counts.seated >= Number(game.max_participants)) {
+      return fail(c, 'This game is full.', 409);
+    }
+    return ok(c, { game: descriptor, alreadyJoined: false });
   });
 
   /** Everything this member takes part in, for the portal overview. */
