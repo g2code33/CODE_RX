@@ -3055,6 +3055,48 @@ h3.vault-rich-text {
   font-weight: 700;
 }
 .sampling-input--date:disabled { background: #f1f5f9; color: #94a3b8; }
+
+/* M9 — ownership is visible, never inferred from which list a game is in. */
+.sampling-ownership {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 0.08rem 0.4rem;
+  margin-bottom: 0.2rem;
+  font-size: 0.5rem;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.sampling-ownership--member { background: #ecfdf5; border: 1px solid #a7f3d0; color: #047857; }
+.sampling-ownership--society { background: #fffbeb; border: 1px solid #fde68a; color: #92400e; }
+
+/* M10–M12 — form fields shared by the join page and the sharing panel. */
+.sampling-field { display: block; margin-top: 0.5rem; }
+.sampling-field .sampling-label { display: block; margin-bottom: 0.25rem; }
+.sampling-label {
+  font-size: 0.6rem;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #64748b;
+}
+.sampling-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  border-radius: 999px;
+  border: 1px solid rgb(255 255 255 / 0.2);
+  background: rgb(255 255 255 / 0.08);
+  padding: 0.25rem 0.6rem;
+  font-size: 0.62rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #d1fae5;
+  margin-bottom: 0.6rem;
+}
+.sampling-back:hover { background: rgb(255 255 255 / 0.16); }
 .sampling-label {
   display: block;
   margin-bottom: 0.3rem;

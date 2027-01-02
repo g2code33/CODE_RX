@@ -83,8 +83,8 @@ check('no new navigation bar entry was added to the public header for teams',
 section('2. Home: create, active, previous');
 check('the home screen offers Create New Game',
   /data-testid="sampling-create-new"/.test(workspaceSrc) && /Create new game/i.test(workspaceSrc));
-check('active games and previous games are separate sections',
-  /Active games/.test(workspaceSrc) && /Previous games/.test(workspaceSrc));
+check('my games and previous games are separate sections',
+  /My games/.test(workspaceSrc) && /Previous games/.test(workspaceSrc));
 check('both sections explain themselves when empty',
   /data-testid="sampling-empty-active"/.test(workspaceSrc) && /data-testid="sampling-empty-previous"/.test(workspaceSrc));
 check('each game card carries its status, size and title',
@@ -447,6 +447,14 @@ check('the studio respects the existing reduced-motion rules',
 section('11. M3 — two-beat reveal, participant claims, link expiry');
 
 const claimsSrc = src('functions/lib/sampling/claims.ts');
+const participantsSrc = src('functions/lib/sampling/participants.ts');
+const joinSrc = src('functions/lib/sampling/join.ts');
+const joinUi = src('src/components/Sampling/SamplingJoin.tsx');
+const participantUi = src('src/components/Sampling/SamplingParticipant.tsx');
+const sharingUi = src('src/components/Sampling/SamplingSharing.tsx');
+const portalUi = src('src/components/Sampling/SamplingPortal.tsx');
+const dashboardSrc = src('src/components/Dashboard.tsx');
+const appSrc = src('src/App.tsx');
 
 check('the reveal is animated in two deliberate beats',
   /OUTCOME_DELAY_MS\s*=\s*\d+/.test(teamSrc) && /setOutcomeStage\('outcome'\)/.test(teamSrc)
@@ -524,8 +532,8 @@ check('claims have their own table with one claim per draw',
   && /UNIQUE INDEX IF NOT EXISTS idx_sampling_claim_draw ON sampling_claims\(draw_id\)/.test(schemaSrc));
 check('a link expiry is a stored column with a live-database migration',
   /access_expires_at DATETIME/.test(schemaSrc) && /column: 'access_expires_at'/.test(platformSchema));
-check('the schema version records the claims milestone',
-  /VAULT_SCHEMA_VERSION = '2027-01-03-sampling-participant-claims-v1'/.test(platformSchema));
+check('the schema version records the participant milestone',
+  /VAULT_SCHEMA_VERSION = '2027-01-04-sampling-participants-invitations-v1'/.test(platformSchema));
 check('the claim is written in the same transaction as the draw',
   /claim_policy <> 'none'/.test(serviceSrc) && /INSERT INTO sampling_claims/.test(serviceSrc));
 check('the claim rules keep fulfilment out of the participant path',
@@ -538,6 +546,148 @@ check('an expired link is refused by the API, not merely hidden in the UI',
 check('the claim API surface is wired in the client library',
   /claims: \(id: number, status\?: ClaimStatus\)/.test(lib) && /claim: \(token: string, claimId: number\)/.test(lib)
   && /setTeamAccessExpiry: \(id: number, teamId: number, expiresAt: string\)/.test(lib));
+
+// ===========================================================================
+section('12. M9 — ownership is visible, and My Games is a real workspace');
+
+check('the workspace separates my games from previous games and joined games',
+  /data-testid="sampling-empty-active"/.test(workspaceSrc) && /data-testid="sampling-empty-previous"/.test(workspaceSrc)
+  && /data-testid="sampling-empty-joined"/.test(workspaceSrc) && /data-testid="sampling-joined"/.test(workspaceSrc));
+check('every game card states its ownership class',
+  /data-testid=\{`sampling-ownership-\$\{game\.id\}`\}/.test(workspaceSrc) && /data-ownership=\{game\.ownership\}/.test(workspaceSrc)
+  && /My game/.test(workspaceSrc) && /Society game/.test(workspaceSrc));
+check('the empty state explains that any member can create a game',
+  /any CodeRx member can create one/i.test(workspaceSrc) && /data-testid="sampling-empty-create"/.test(workspaceSrc));
+check('the empty state keeps Society games and personal games apart',
+  /Society games stay with the Society/i.test(workspaceSrc));
+check('the ownership badge is styled for both classes',
+  /\.sampling-ownership--member\s*\{/.test(css) && /\.sampling-ownership--society\s*\{/.test(css));
+check('the client model carries ownership and isMine, not an owner identity',
+  /ownership: GameOwnership/.test(lib) && /isMine: boolean/.test(lib)
+  && !/ownerUserId\?: number \| null;\s*\n\s*ownerName/.test(lib));
+check('the workspace response separates myGames from joined games',
+  /myGames: OwnedGameSummary\[\]/.test(lib) && /joined: MyParticipation\[\]/.test(lib));
+check('creation refuses to guess an owner (server-side guard, not a UI check)',
+  /if \(!Number\.isInteger\(ownerUserId\) \|\| ownerUserId <= 0\)/.test(serviceSrc)
+  && /A game needs an authenticated owner/.test(serviceSrc));
+check('ownership is never taken from the request body',
+  !/body\.owner_user_id|body\.ownerUserId|body\.owner\b/.test(routesSrc));
+
+// ===========================================================================
+section('13. M10 — guest identity, credentials and their own record');
+
+check('the identity policy is display name first, everything else optional',
+  /displayName: 'required',\s*\n\s*phone: 'hidden',\s*\n\s*email: 'hidden'/.test(participantsSrc)
+  && /DEFAULT_IDENTITY_POLICY/.test(participantsSrc));
+check('the policy is parsed defensively and re-validated on the server',
+  /parseStoredIdentityPolicy/.test(participantsSrc) && /validateIdentity/.test(participantsSrc)
+  && /export const validateIdentityInput/.test(participantsSrc));
+check('an unasked-for field cannot be collected anyway',
+  /does not ask for a phone number/.test(participantsSrc) && /does not ask for an email address/.test(participantsSrc));
+check('joining snapshots the policy in force',
+  /policy_snapshot/.test(schemaSrc) && /JSON\.stringify\(settings\.identityPolicy\)/.test(joinSrc));
+check('the participant credential is stored only as a hash',
+  /credential_hash TEXT UNIQUE/.test(schemaSrc) && /participantTokenHash/.test(joinSrc)
+  && /sha256Hex\(`code-rx:sampling-participant:v1/.test(joinSrc));
+check('participant and invitation credentials are domain-separated',
+  /sampling-participant:v1/.test(joinSrc) && /sampling-invitation:v1/.test(joinSrc));
+check('a participant credential opens exactly one participant',
+  /WHERE credential_hash = \?/.test(joinSrc) && /participantForCredential/.test(joinSrc));
+check('identity removal is pseudonymisation, not deletion',
+  /pseudonymDisplayName/.test(participantsSrc) && /participant_identity_erased/.test(joinSrc)
+  && /erased_at = CURRENT_TIMESTAMP/.test(joinSrc));
+check('the join page asks only what the policy asks for',
+  /data-testid="sampling-join-name"/.test(joinUi) && /policy\.phone !== 'hidden'/.test(joinUi)
+  && /policy\.email !== 'hidden'/.test(joinUi));
+check('the join page states that a guest needs no account',
+  /No CodeRx account needed/i.test(joinUi));
+check('the join page shows the return link exactly once, and says to keep it',
+  /data-testid="sampling-join-credential"/.test(joinUi) && /Keep this link/i.test(joinUi));
+check('the participant page is its own credential-scoped screen',
+  /data-testid="sampling-participant"/.test(joinUi.replace(/[\s\S]*/, participantUi)) && /samplingParticipant\.view/.test(participantUi));
+check('the participant page shows draws, claims and status without organiser data',
+  /data-testid="sampling-participant-draws"/.test(participantUi)
+  && /data-testid="sampling-participant-claims"/.test(participantUi)
+  && !/sampling\.(pause|publish|archive)\(/.test(participantUi));
+check('the participant page tells the guest their link is the only key',
+  /Keep this link private/i.test(participantUi));
+check('a pending or removed participant is told why, not left blank',
+  /data-testid="sampling-participant-waiting"/.test(participantUi) && /waiting for the organiser/i.test(participantUi));
+check('join and participant pages are real routes, not query strings',
+  /page: 'join'; token: string/.test(lib) && /page: 'me'; token: string/.test(lib)
+  && /#sampling\/join\/\$\{route\.token\}/.test(lib) && /#sampling\/me\/\$\{route\.token\}/.test(lib));
+
+// ===========================================================================
+section('14. M11 — sharing, invitations, limits and approvals');
+
+check('the sharing panel covers the whole registration model',
+  /data-testid="sampling-sharing-mode"/.test(sharingUi) && /data-testid="sampling-sharing-max"/.test(sharingUi)
+  && /data-testid="sampling-sharing-opens"/.test(sharingUi) && /data-testid="sampling-sharing-closes"/.test(sharingUi)
+  && /data-testid="sampling-sharing-approval"/.test(sharingUi) && /data-testid="sampling-sharing-closed"/.test(sharingUi));
+check('the identity policy is edited per game, field by field',
+  /data-testid=\{`sampling-sharing-identity-\$\{fieldName\}`\}/.test(sharingUi)
+  && /sampling-sharing-identity-phone/.test(sharingUi) === false);
+check('invitations can be private, restricted or open',
+  /data-testid="sampling-invite-kind"/.test(sharingUi) && /Private — one person/.test(sharingUi)
+  && /Restricted — limited uses/.test(sharingUi) && /Open — anyone with the link/.test(sharingUi));
+check('an invitation can be audience-scoped and expiry-bound',
+  /data-testid="sampling-invite-audience"/.test(sharingUi) && /CodeRx members only/.test(sharingUi)
+  && /External guests only/.test(sharingUi) && /data-testid="sampling-invite-expiry"/.test(sharingUi));
+check('an invitation link is shown once with a copy action',
+  /data-testid="sampling-invite-issued"/.test(sharingUi) && /copy\(issuedLink\)/.test(sharingUi));
+check('revocation is offered only for a live invitation, and explains itself',
+  /invitation\.state === 'active'/.test(sharingUi)
+  && /Revoking a link stops future joins/i.test(sharingUi));
+check('participants can be approved, rejected, removed and pseudonymised from the panel',
+  /sampling-participant-approve-/.test(sharingUi) && /sampling-participant-reject-/.test(sharingUi)
+  && /sampling-participant-remove-/.test(sharingUi) && /sampling-participant-erase-/.test(sharingUi));
+check('the panel never renders a raw credential',
+  !/token_hint|credential_hash/.test(sharingUi) && /credential_hint/.test(joinSrc));
+check('a member and a guest are visibly different in the roster',
+  /participant\.kind === 'guest' \? 'Guest' : 'Member'/.test(sharingUi));
+check('the join service is the single authority for every channel',
+  /export const joinGame/.test(joinSrc) && /joinGame\(c\.env/.test(routesSrc)
+  && (routesSrc.match(/joinGame\(/g) || []).length >= 2);
+check('capacity is enforced inside the insert, not by a prior read',
+  /WHERE \(SELECT COUNT\(\*\) FROM sampling_participants/.test(joinSrc)
+  && /status IN \('pending','active'\)\) < \?/.test(joinSrc));
+check('duplicate membership is refused by a partial unique index',
+  /idx_sampling_participant_member/.test(schemaSrc) && /WHERE user_id IS NOT NULL/.test(schemaSrc));
+check('the registration window is computed on the server clock',
+  /registrationWindowState/.test(participantsSrc) && /toISOString\(\)\.slice\(0, 19\)/.test(participantsSrc));
+check('an invitation use is only counted after a seat was really taken',
+  /UPDATE sampling_invitations SET uses = uses \+ 1/.test(joinSrc));
+check('a full game never burns an invitation', /This game is full/.test(joinSrc));
+
+// ===========================================================================
+section('15. M12 — SAMPLING is a first-class member portal service');
+
+check('the portal has its own Sampling view and navigation entry',
+  /'sampling'/.test(dashboardSrc) && /label: 'Sampling'/.test(dashboardSrc) && /<SamplingPortal \/>/.test(dashboardSrc));
+check('the portal view is not hidden behind class or executive roles',
+  !/isExec|isLeader|role === 'exec'|phantom/i.test(portalUi));
+check('the portal composes the shared setup and API, not a second engine',
+  /<SamplingSetup/.test(portalUi) && /sampling\.workspace\(\)|sampling\.discover\(\)/.test(portalUi)
+  && !/Math\.random|crypto\.getRandomValues/.test(portalUi));
+check('the portal offers My games, discovery and participation',
+  /data-testid="sampling-portal-mygames"/.test(portalUi) && /data-testid="sampling-portal-discover"/.test(portalUi)
+  && /data-testid="sampling-portal-joined"/.test(portalUi));
+check('the portal uses useful empty states rather than blank panels',
+  /data-testid="sampling-portal-mygames-empty"/.test(portalUi)
+  && /data-testid="sampling-portal-discover-empty"/.test(portalUi)
+  && /data-testid="sampling-portal-joined-empty"/.test(portalUi));
+check('joining from the portal calls the shared member join service',
+  /sampling\.joinGame\(game\.id/.test(portalUi));
+check('discovery is filtered on the server, not in the browser',
+  /discoverableGames/.test(joinSrc) && /registration_mode = 'discovery'/.test(joinSrc)
+  && /registration_closed = 0/.test(joinSrc));
+check('the portal keeps the standalone workspace one click away',
+  /data-testid="sampling-portal-open-workspace"/.test(portalUi) && /goToSampling\(\{ page: 'home' \}\)/.test(portalUi));
+check('the standalone routes still exist and still render',
+  /parseSamplingHash/.test(appSrc) && /SamplingWorkspace/.test(appSrc) && /SamplingTeam/.test(appSrc)
+  && /SamplingJoin/.test(appSrc) && /SamplingParticipant/.test(appSrc));
+check('the portal styling follows the CodeRx palette, not a new one',
+  /bg-emerald-700/.test(portalUi) && /border-emerald-100/.test(portalUi) && !/#7c3aed|purple-/.test(portalUi));
 
 // ===========================================================================
 console.log(`\nSAMPLING UI TESTS: ${passed} passed, ${failures.length} failed`);

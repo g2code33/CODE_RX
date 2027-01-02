@@ -14,6 +14,8 @@ import { PasskeyLinkPage } from './components/ClassGroups/PasskeyLinkPage';
 import { ClassGroupsWorkspace } from './components/ClassGroups/ClassGroupsWorkspace';
 import { SamplingWorkspace } from './components/Sampling/SamplingWorkspace';
 import { SamplingTeam } from './components/Sampling/SamplingTeam';
+import { SamplingJoin } from './components/Sampling/SamplingJoin';
+import { SamplingParticipant } from './components/Sampling/SamplingParticipant';
 import { parseSamplingHash, type SamplingRoute } from './lib/sampling';
 import { PhantomClassGroups } from './components/ClassGroups/PhantomClasses';
 import { ResetPassword } from './components/ResetPassword';
@@ -1003,6 +1005,17 @@ function App() {
   // carries its whole credential, so it opens without any member session.
   if (samplingRoute?.page === 'team') {
     return withDialogs(<SamplingTeam token={samplingRoute.token} onExit={() => { window.location.hash = ''; setSamplingRoute(null); }} />);
+  }
+  // A share link may join; a participant link opens one person's own record.
+  if (samplingRoute?.page === 'join') {
+    return withDialogs(
+      <SamplingJoin token={samplingRoute.token} onExit={() => { window.location.hash = ''; setSamplingRoute(null); }} />,
+    );
+  }
+  if (samplingRoute?.page === 'me') {
+    return withDialogs(
+      <SamplingParticipant token={samplingRoute.token} onExit={() => { window.location.hash = ''; setSamplingRoute(null); }} />,
+    );
   }
   if (samplingRoute) {
     return withDialogs(

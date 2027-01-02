@@ -1342,6 +1342,23 @@ const SAFE_MIGRATIONS = [
   // SAMPLING M3 — optional organiser-controlled access expiry on a team link.
   // The claims TABLE is created by SAMPLING_SCHEMA (CREATE TABLE IF NOT EXISTS).
   { table: 'sampling_teams', column: 'access_expires_at', sql: 'ALTER TABLE sampling_teams ADD COLUMN access_expires_at DATETIME' },
+  // SAMPLING M10/M11 — registration policy lives on the game; the participants
+  // and invitations TABLES are created by SAMPLING_SCHEMA.
+  {
+    table: 'sampling_games',
+    column: 'guest_identity_policy',
+    sql: `ALTER TABLE sampling_games ADD COLUMN guest_identity_policy TEXT NOT NULL DEFAULT '{"version":1,"displayName":"required","phone":"hidden","email":"hidden"}'`,
+  },
+  {
+    table: 'sampling_games',
+    column: 'registration_mode',
+    sql: "ALTER TABLE sampling_games ADD COLUMN registration_mode TEXT NOT NULL DEFAULT 'invitation'",
+  },
+  { table: 'sampling_games', column: 'registration_opens_at', sql: 'ALTER TABLE sampling_games ADD COLUMN registration_opens_at DATETIME' },
+  { table: 'sampling_games', column: 'registration_closes_at', sql: 'ALTER TABLE sampling_games ADD COLUMN registration_closes_at DATETIME' },
+  { table: 'sampling_games', column: 'max_participants', sql: 'ALTER TABLE sampling_games ADD COLUMN max_participants INTEGER' },
+  { table: 'sampling_games', column: 'requires_approval', sql: 'ALTER TABLE sampling_games ADD COLUMN requires_approval INTEGER NOT NULL DEFAULT 0' },
+  { table: 'sampling_games', column: 'registration_closed', sql: 'ALTER TABLE sampling_games ADD COLUMN registration_closed INTEGER NOT NULL DEFAULT 0' },
 ] as const;
 
 // Bumped so the additive client-portal tables, indexes and feature flags above
@@ -1355,7 +1372,7 @@ const SAFE_MIGRATIONS = [
 // tables via SAMPLING_SCHEMA. Additive only — nothing is altered or dropped.
 // 2027-01-03: SAMPLING M3. Adds `sampling_teams.access_expires_at` and the
 // `sampling_claims` table (one claim per draw, owned by the drawing team).
-const VAULT_SCHEMA_VERSION = '2027-01-03-sampling-participant-claims-v1';
+const VAULT_SCHEMA_VERSION = '2027-01-04-sampling-participants-invitations-v1';
 
 
 // Role codes stay stable for member history and permissions. Their visible

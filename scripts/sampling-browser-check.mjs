@@ -207,7 +207,7 @@ check('pressing it opens the separate Sampling workspace',
 check('the workspace has its own identity and its own back action',
   Boolean(workspace.testId('sampling-topbar')) && Boolean(workspace.testId('sampling-back-to-classes')));
 const sections = await workspace.waitForElement(
-  () => (/Active games/.test(workspace.body()) && /Previous games/.test(workspace.body()) ? true : null), 20_000);
+  () => (/My games/.test(workspace.body()) && /Previous games/.test(workspace.body()) ? true : null), 20_000);
 check('the workspace is organised as active games and previous games',
   Boolean(sections)
   && Boolean(workspace.testId('sampling-empty-active') || workspace.window.document.querySelector('[data-testid^="sampling-game-"]')));
@@ -681,6 +681,101 @@ const restored = await api('GET', `/api/sampling/team/${firstToken}`, undefined,
 check('the restored link works again', restored.status === 200, String(restored.status));
 
 for (const page of [claimPage, claimReload, claimMonitor, expiredTeamPage]) page.close?.();
+
+// ---------------------------------------------------------------------------
+// 11. M9–M12 — ownership is visible, a guest joins through a link, and the
+//     organiser sees them. Real DOM, real API, real database.
+// ---------------------------------------------------------------------------
+section('11. Member ownership, a guest joining through a link, and the organiser roster');
+
+const journey = await api('POST', '/api/sampling/games', {
+  title: `Journey ${stamp}`, totalNumbers: 4, teamNames: ['Journey One', 'Journey Two'],
+}, memberToken);
+const journeyId = Number(journey.json?.data?.game?.id);
+check('a signed-in member creates a game for the journey', Boolean(journeyId), journey.text?.slice(0, 160));
+check('the created game is member-owned and owned by this member',
+  journey.json?.data?.ownership === undefined
+    ? Number(journey.json?.data?.ownerUserId) > 0
+    : journey.json?.data?.ownership === 'member');
+
+const journeyHome = await boot('#sampling', { memberToken });
+const ownershipBadge = await journeyHome.waitForElement(
+  () => journeyHome.testId(`sampling-ownership-${journeyId}`), 25_000,
+);
+check('the workspace labels the game as the member\'s own',
+  String(ownershipBadge?.getAttribute('data-ownership')) === 'member'
+  && /My game/i.test(ownershipBadge?.textContent || ''),
+  ownershipBadge?.outerHTML?.slice(0, 160));
+check('the workspace groups games under My games', /My games/i.test(journeyHome.body()));
+
+// The organiser opens registration and asks for a phone number.
+const registration = await api('PATCH', `/api/sampling/games/${journeyId}/registration`, {
+  mode: 'open',
+  identityPolicy: { displayName: 'required', phone: 'required', email: 'hidden' },
+}, memberToken);
+check('the organiser sets an open registration policy with a required phone',
+  registration.status === 200 && registration.json?.data?.settings?.identityPolicy?.phone === 'required',
+  registration.text?.slice(0, 160));
+
+const invitation = await api('POST', `/api/sampling/games/${journeyId}/invitations`, {
+  kind: 'open', label: 'Journey friends',
+}, memberToken);
+const joinLink = String(invitation.json?.data?.invitation?.link || '');
+const joinToken = joinLink.split('#sampling/join/')[1];
+check('an invitation link is issued for sharing', Boolean(joinToken), joinLink.slice(0, 80));
+
+const joinPage = await boot(joinLink, {});
+check('a guest with no session opens the share page',
+  await joinPage.waitForElement(() => joinPage.testId('sampling-join-name'), 25_000),
+  joinPage.body().slice(0, 200));
+check('the share page shows the game and the organiser\'s identity policy',
+  joinPage.body().includes(`Journey ${stamp}`) && Boolean(joinPage.testId('sampling-join-phone')),
+  joinPage.body().slice(0, 200));
+joinPage.setNativeValue(joinPage.testId('sampling-join-name'), 'Ama Browser');
+joinPage.setNativeValue(joinPage.testId('sampling-join-phone'), '+233 20 555 5555');
+await joinPage.click('sampling-join-submit');
+check('the guest joins and is shown their own return link',
+  await joinPage.waitForElement(() => joinPage.testId('sampling-join-success'), 25_000),
+  joinPage.body().slice(-260));
+const credentialText = joinPage.testId('sampling-join-credential')?.textContent || '';
+check('the joined guest is told to keep the link', /Keep this link/i.test(joinPage.body()));
+const participantLink = /#sampling\/me\/\S+/.exec(joinPage.body() + credentialText);
+check('the return link is a participant-scoped link', Boolean(participantLink), credentialText.slice(0, 120));
+const participantToken = String(participantLink?.[0] || '').replace('#sampling/me/', '');
+
+const guestHome = await boot(`#sampling/me/${participantToken}`, {});
+check('the guest can come back later and open their own record',
+  await guestHome.waitForElement(() => guestHome.testId('sampling-participant'), 25_000),
+  guestHome.body().slice(0, 220));
+check('the guest sees their name, their team and their draws section',
+  guestHome.body().includes('Ama Browser') && Boolean(guestHome.testId('sampling-participant-draws')),
+  guestHome.body().slice(0, 220));
+check('the guest is told the link is private and how to have it removed',
+  /Keep this link private/i.test(guestHome.body()) && /removed/i.test(guestHome.body()));
+check('the guest screen offers no organiser control at all',
+  !guestHome.testId('sampling-sharing') && !guestHome.testId('sampling-start') && !guestHome.testId('sampling-spin'));
+
+const roster = await boot(`#sampling/game/${journeyId}`, { memberToken });
+check('the organiser monitor carries the sharing and participants panel',
+  await roster.waitForElement(() => roster.testId('sampling-sharing'), 30_000),
+  roster.body().slice(-240));
+check('the guest appears on the organiser\'s roster with their own name',
+  await roster.waitFor(new RegExp('Ama Browser'), 20_000), roster.body().slice(-240));
+check('the roster distinguishes a guest from a member', /Guest/.test(roster.body()));
+check('the organiser can see the identity policy they chose',
+  String(roster.testId('sampling-sharing-identity-phone')?.value) === 'required',
+  String(roster.testId('sampling-sharing-identity-phone')?.value));
+check('the panel lists the invitation that was shared',
+  /Journey friends/.test(roster.body()));
+
+// A guest credential must never open the organiser surface.
+const guestMonitor = await boot(`#sampling/game/${journeyId}`, {});
+check('a guest session cannot open the organiser monitor',
+  await guestMonitor.waitFor(/Sign in as a Society member|Sign in to open/i, 25_000)
+  || !guestMonitor.testId('sampling-sharing'),
+  guestMonitor.body().slice(0, 200));
+
+for (const page of [journeyHome, joinPage, guestHome, roster, guestMonitor]) page.close?.();
 
 // ---------------------------------------------------------------------------
 console.log(`\nSAMPLING BROWSER CHECKS: ${passed} passed, ${failures.length} failed`);

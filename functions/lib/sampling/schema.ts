@@ -48,6 +48,17 @@ CREATE TABLE IF NOT EXISTS sampling_games (
     CHECK (default_consignment_visibility IN ('public','hidden','organizer')),
   game_mode TEXT NOT NULL DEFAULT 'competitive'
     CHECK (game_mode IN ('competitive','fair_selection')),
+  -- M10/M11 — who may join, and what identity the organiser asks for. The
+  -- policy is a JSON document validated in participants.ts; the defaults are the
+  -- safest ones that still let a guest join a link the owner deliberately made.
+  guest_identity_policy TEXT NOT NULL DEFAULT '{"version":1,"displayName":"required","phone":"hidden","email":"hidden"}',
+  registration_mode TEXT NOT NULL DEFAULT 'invitation'
+    CHECK (registration_mode IN ('closed','invitation','open','discovery')),
+  registration_opens_at DATETIME,
+  registration_closes_at DATETIME,
+  max_participants INTEGER,
+  requires_approval INTEGER NOT NULL DEFAULT 0,
+  registration_closed INTEGER NOT NULL DEFAULT 0,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -188,6 +199,61 @@ CREATE TABLE IF NOT EXISTS sampling_bulk_plans (
   applied_at DATETIME,
   FOREIGN KEY(game_id) REFERENCES sampling_games(id)
 );
+
+-- M10 — a participant is a PERSON in a GAME, not a team and not an account.
+-- A team is a slot; a participant occupies it. kind keeps the two identity
+-- classes apart (a CodeRx member vs an external guest), policy_snapshot
+-- records the identity policy that was in force when they joined, and the
+-- credential is stored only as a SHA-256 hash — the raw token is shown to the
+-- participant once, exactly like a team link.
+CREATE TABLE IF NOT EXISTS sampling_participants (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  game_id INTEGER NOT NULL,
+  team_id INTEGER,
+  kind TEXT NOT NULL DEFAULT 'guest' CHECK (kind IN ('member','guest')),
+  user_id INTEGER,
+  profile_id INTEGER,
+  display_name TEXT NOT NULL,
+  contact_email TEXT,
+  contact_phone TEXT,
+  status TEXT NOT NULL DEFAULT 'active'
+    CHECK (status IN ('pending','active','rejected','removed')),
+  policy_snapshot TEXT NOT NULL DEFAULT '{}',
+  credential_hash TEXT UNIQUE,
+  credential_hint TEXT,
+  invitation_id INTEGER,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  approved_at DATETIME,
+  joined_at DATETIME,
+  last_seen_at DATETIME,
+  removed_at DATETIME,
+  erased_at DATETIME,
+  FOREIGN KEY(game_id) REFERENCES sampling_games(id),
+  FOREIGN KEY(team_id) REFERENCES sampling_teams(id)
+);
+
+-- M11 — invitations are the "may this person join?" credential. They are
+-- deliberately separate from a participant credential ("is this the same
+-- person returning?"), stored as hashes, scoped to one game, expirable and
+-- revocable without touching anybody who already joined.
+CREATE TABLE IF NOT EXISTS sampling_invitations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  game_id INTEGER NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  token_hint TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'private' CHECK (kind IN ('private','restricted','open')),
+  label TEXT,
+  audience TEXT NOT NULL DEFAULT 'anyone' CHECK (audience IN ('anyone','members','guests')),
+  max_uses INTEGER,
+  uses INTEGER NOT NULL DEFAULT 0,
+  requires_approval INTEGER NOT NULL DEFAULT 0,
+  expires_at DATETIME,
+  revoked_at DATETIME,
+  created_by_user_id INTEGER,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  last_used_at DATETIME,
+  FOREIGN KEY(game_id) REFERENCES sampling_games(id)
+);
 `;
 
 export const SAMPLING_INDEXES = `
@@ -209,4 +275,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_sampling_claim_draw ON sampling_claims(dra
 CREATE INDEX IF NOT EXISTS idx_sampling_claim_game ON sampling_claims(game_id, status, id DESC);
 CREATE INDEX IF NOT EXISTS idx_sampling_claim_team ON sampling_claims(game_id, team_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_sampling_claim_consignment ON sampling_claims(consignment_id);
+CREATE INDEX IF NOT EXISTS idx_sampling_participant_game ON sampling_participants(game_id, status, id DESC);
+CREATE INDEX IF NOT EXISTS idx_sampling_participant_team ON sampling_participants(game_id, team_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sampling_participant_member
+  ON sampling_participants(game_id, user_id) WHERE user_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_sampling_invitation_game ON sampling_invitations(game_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_sampling_game_registration ON sampling_games(registration_mode, id DESC);
 `;

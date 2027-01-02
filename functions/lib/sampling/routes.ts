@@ -61,6 +61,33 @@ import {
   type TeamRow,
 } from './service';
 import { parseGameConfig } from './core';
+import {
+  parseInvitationInput,
+  parseRegistrationInput,
+  registrationWindowState,
+  validateIdentityInput,
+} from './participants';
+import {
+  createInvitation,
+  discoverableGames,
+  eraseParticipantIdentity,
+  getInvitation,
+  getInvitations,
+  getParticipant,
+  invitationView,
+  joinGame,
+  memberParticipations,
+  participantBundle,
+  participantForCredential,
+  participantList,
+  registrationSettingsOf,
+  resolveShareToken,
+  revokeInvitation,
+  rotateParticipantCredential,
+  saveRegistrationSettings,
+  setParticipantStatus,
+  shareDescriptor,
+} from './join';
 
 // Typed as `Response` on purpose: with `any` here, TypeScript could not narrow
 // `withManagedGame`'s union by `managed.error`, so every managed route read
@@ -95,17 +122,34 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
       : c.env.DB.prepare('SELECT * FROM sampling_games WHERE owner_user_id = ? ORDER BY id DESC LIMIT 100').bind(organizer.userId);
     const rows = (await statement.all<GameRow>()).results || [];
 
-    const games = [] as Array<ReturnType<typeof gamePublicState> & { organizer: string }>;
+    const games = [] as Array<ReturnType<typeof gamePublicState> & {
+      organizer: string;
+      // M9: every game says which class of ownership it carries, and whether it
+      // is this viewer's own. The owner's *identity* is never serialised here —
+      // only the label the game itself already published.
+      ownership: 'society' | 'member';
+      isMine: boolean;
+    }>;
     for (const row of rows) {
       const [teams, draws] = await Promise.all([getTeams(c.env.DB, Number(row.id)), getDraws(c.env.DB, Number(row.id))]);
-      games.push({ ...gamePublicState(row, teams, draws), organizer: row.organizer_label });
+      games.push({
+        ...gamePublicState(row, teams, draws),
+        organizer: row.organizer_label,
+        ownership: row.owner_user_id === null ? 'society' : 'member',
+        isMine: row.owner_user_id !== null && Number(row.owner_user_id) === Number(organizer.userId),
+      });
     }
+    const myGames = games.filter((game) => game.isMine);
+    const joined = organizer.userId ? await memberParticipations(c.env, Number(organizer.userId)) : [];
     return ok(c, {
       games,
-      active: games.filter((game) => ['draft', 'active', 'paused'].includes(String(game.status))),
-      previous: games.filter((game) => ['completed', 'ended'].includes(String(game.status))),
+      myGames,
+      active: myGames.filter((game) => ['draft', 'active', 'paused'].includes(String(game.status))),
+      previous: myGames.filter((game) => ['completed', 'ended'].includes(String(game.status))),
+      joined,
       organizer: organizer.name,
       isPhantom: organizer.isPhantom,
+      canCreate: true,
     });
   });
 
@@ -683,6 +727,281 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
         detail: (() => { try { return JSON.parse(event.detail_json || '{}'); } catch { return {}; } })(),
         at: event.created_at,
       })),
+    });
+  });
+
+  // =========================================================================
+  // M10/M11 — registration policy, participants and invitations
+  //
+  // Every route below is either organiser-managed (`withManagedGame`, which is
+  // where ownership is enforced) or credential-scoped: a share token can only
+  // join, and a participant token can only read that one participant's own
+  // record. Neither credential can reach the other's endpoints.
+  // =========================================================================
+
+  /** The organiser's registration policy: mode, window, capacity, identity. */
+  app.get('/api/sampling/games/:id/registration', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    const settings = registrationSettingsOf(managed.game);
+    return ok(c, {
+      settings,
+      window: registrationWindowState(settings),
+      participants: await participantList(c.env.DB, Number(managed.game.id)),
+      invitations: (await getInvitations(c.env.DB, Number(managed.game.id)))
+        .map((invitation) => invitationView(invitation, linkOrigin(c.req.raw, c.env))),
+    });
+  });
+
+  app.patch('/api/sampling/games/:id/registration', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    if (!checkRateLimit(c, 120, 60)) return fail(c, 'Too many changes. Give it a second.', 429);
+    const body = await readJson(c);
+    const parsed = parseRegistrationInput(body, registrationSettingsOf(managed.game));
+    if (!parsed.ok) return fail(c, parsed.error, 400);
+    await saveRegistrationSettings(c.env.DB, managed.game, parsed.settings);
+    await recordEvent(c.env.DB, Number(managed.game.id), 'registration_policy_updated', {
+      type: managed.organizer.isPhantom ? 'phantom' : 'organizer',
+      label: managed.organizer.name,
+      userId: managed.organizer.userId,
+      profileId: managed.organizer.profileId,
+    }, {
+      mode: parsed.settings.mode,
+      maxParticipants: parsed.settings.maxParticipants,
+      requiresApproval: parsed.settings.requiresApproval,
+      closed: parsed.settings.closed,
+      identityPolicy: parsed.settings.identityPolicy,
+    });
+    const fresh = await getGame(c.env.DB, Number(managed.game.id));
+    const settings = registrationSettingsOf(fresh as GameRow || managed.game);
+    return ok(c, { settings, window: registrationWindowState(settings) });
+  });
+
+  /** Participants: who joined, as whom, and in what state. */
+  app.get('/api/sampling/games/:id/participants', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    return ok(c, {
+      participants: await participantList(c.env.DB, Number(managed.game.id)),
+      settings: registrationSettingsOf(managed.game),
+    });
+  });
+
+  app.patch('/api/sampling/games/:id/participants/:participantId', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    const participantId = Number(c.req.param('participantId'));
+    const participant = Number.isFinite(participantId) && participantId > 0
+      ? await getParticipant(c.env.DB, Math.floor(participantId))
+      : null;
+    // Cross-game ids are a 404, so an organiser cannot probe another game's roster.
+    if (!participant || Number(participant.game_id) !== Number(managed.game.id)) {
+      return fail(c, 'That participant could not be found.', 404);
+    }
+    const body = await readJson(c);
+    const status = String(body.status || '').trim().toLowerCase();
+    if (!['pending', 'active', 'rejected', 'removed'].includes(status)) {
+      return fail(c, 'Choose a participant status.', 400);
+    }
+    await setParticipantStatus(c.env.DB, managed.game, participant, status as any);
+    return ok(c, { participants: await participantList(c.env.DB, Number(managed.game.id)) });
+  });
+
+  /**
+   * Identity removal: pseudonymise the person, preserve the game. Their team,
+   * draws and claims stay exactly where they were.
+   */
+  app.post('/api/sampling/games/:id/participants/:participantId/erase', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    const participantId = Number(c.req.param('participantId'));
+    const participant = Number.isFinite(participantId) && participantId > 0
+      ? await getParticipant(c.env.DB, Math.floor(participantId))
+      : null;
+    if (!participant || Number(participant.game_id) !== Number(managed.game.id)) {
+      return fail(c, 'That participant could not be found.', 404);
+    }
+    await eraseParticipantIdentity(c.env.DB, managed.game, participant);
+    return ok(c, { participants: await participantList(c.env.DB, Number(managed.game.id)) });
+  });
+
+  /** Issue a fresh return credential (the old one stops working immediately). */
+  app.post('/api/sampling/games/:id/participants/:participantId/credential', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    const participantId = Number(c.req.param('participantId'));
+    const participant = Number.isFinite(participantId) && participantId > 0
+      ? await getParticipant(c.env.DB, Math.floor(participantId))
+      : null;
+    if (!participant || Number(participant.game_id) !== Number(managed.game.id)) {
+      return fail(c, 'That participant could not be found.', 404);
+    }
+    const token = await rotateParticipantCredential(c.env.DB, managed.game, participant);
+    return ok(c, { token, link: `${linkOrigin(c.req.raw, c.env)}/#sampling/me/${token}` });
+  });
+
+  /** Invitations: create, list, revoke. The raw token is shown once. */
+  app.get('/api/sampling/games/:id/invitations', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    const origin = linkOrigin(c.req.raw, c.env);
+    return ok(c, {
+      invitations: (await getInvitations(c.env.DB, Number(managed.game.id)))
+        .map((invitation) => invitationView(invitation, origin)),
+      settings: registrationSettingsOf(managed.game),
+    });
+  });
+
+  app.post('/api/sampling/games/:id/invitations', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    if (!checkRateLimit(c, 60, 60)) return fail(c, 'Too many invitations at once. Give it a second.', 429);
+    const body = await readJson(c);
+    const parsed = parseInvitationInput(body);
+    if (!parsed.ok) return fail(c, parsed.error, 400);
+    const { invitation, token } = await createInvitation(c.env.DB, managed.game, parsed.invitation, managed.organizer);
+    const origin = linkOrigin(c.req.raw, c.env);
+    return ok(c, {
+      invitation: invitationView(invitation, origin, token),
+      invitations: (await getInvitations(c.env.DB, Number(managed.game.id)))
+        .map((row) => invitationView(row, origin)),
+    });
+  });
+
+  app.post('/api/sampling/games/:id/invitations/:invitationId/revoke', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    const invitationId = Number(c.req.param('invitationId'));
+    const invitation = Number.isFinite(invitationId) && invitationId > 0
+      ? await getInvitation(c.env.DB, Number(managed.game.id), Math.floor(invitationId))
+      : null;
+    if (!invitation || Number(invitation.game_id) !== Number(managed.game.id)) {
+      return fail(c, 'That invitation could not be found.', 404);
+    }
+    await revokeInvitation(c.env.DB, managed.game, invitation, managed.organizer);
+    const origin = linkOrigin(c.req.raw, c.env);
+    return ok(c, {
+      invitations: (await getInvitations(c.env.DB, Number(managed.game.id)))
+        .map((row) => invitationView(row, origin)),
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // The share page and the join itself (public, credential-scoped)
+  // -------------------------------------------------------------------------
+
+  app.get('/api/sampling/share/:token', async (c: any) => {
+    if (!samplingThrottle(c, 'share-read', 40, 60)) return fail(c, 'Steady — try again in a moment.', 429);
+    const resolved = await resolveShareToken(c.env, c.req.param('token'));
+    if (!resolved.ok) return fail(c, resolved.error, resolved.status);
+    const organizer = await samplingOrganizer(c).catch(() => null);
+    return ok(c, {
+      ...(await shareDescriptor(c.env, resolved.game, resolved.invitation)),
+      viewer: organizer
+        ? { kind: 'member' as const, name: organizer.name }
+        : { kind: 'guest' as const, name: null },
+      alreadyJoined: organizer?.userId
+        ? Boolean(await c.env.DB.prepare(
+          'SELECT 1 FROM sampling_participants WHERE game_id = ? AND user_id = ?',
+        ).bind(Number(resolved.game.id), Number(organizer.userId)).first())
+        : false,
+    });
+  });
+
+  app.post('/api/sampling/share/:token/join', async (c: any) => {
+    if (!samplingThrottle(c, 'share-join', 20, 60)) return fail(c, 'Steady — try again in a moment.', 429);
+    const resolved = await resolveShareToken(c.env, c.req.param('token'));
+    if (!resolved.ok) return fail(c, resolved.error, resolved.status);
+
+    const organizer = await samplingOrganizer(c).catch(() => null);
+    const body = await readJson(c);
+    const settings = registrationSettingsOf(resolved.game);
+    const identity = validateIdentityInput(settings.identityPolicy, body, organizer?.name || '');
+    if (!identity.ok) return fail(c, identity.error, 400);
+
+    const result = await joinGame(c.env, {
+      game: resolved.game,
+      invitation: resolved.invitation,
+      identity: identity.identity,
+      kind: organizer ? 'member' : 'guest',
+      member: organizer ? { userId: organizer.userId, profileId: organizer.profileId } : null,
+    });
+    if (!result.ok) return fail(c, result.error, result.status);
+
+    const origin = linkOrigin(c.req.raw, c.env);
+    return ok(c, {
+      participant: result.participant.id,
+      status: result.status,
+      replayed: result.replayed,
+      approvalRequired: result.status === 'pending',
+      team: result.team ? { id: Number(result.team.id), name: result.team.name } : null,
+      token: result.token,
+      participantLink: `${origin}/#sampling/me/${result.token}`,
+      bundle: await participantBundle(c.env, resolved.game, result.participant),
+    });
+  });
+
+  /** A participant's own record — the only thing a participant credential opens. */
+  app.get('/api/sampling/participant/:token', async (c: any) => {
+    if (!samplingThrottle(c, 'participant-read', 60, 60)) return fail(c, 'Steady — try again in a moment.', 429);
+    const found = await participantForCredential(c.env, c.req.param('token'));
+    if (!found) return fail(c, 'That participant link is not valid. Ask the organiser for a new one.', 404);
+    return ok(c, await participantBundle(c.env, found.game, found.participant));
+  });
+
+  // -------------------------------------------------------------------------
+  // Member-facing: discovery, joining by game id, my participation (M12)
+  // -------------------------------------------------------------------------
+
+  app.get('/api/sampling/discover', async (c: any) => {
+    const organizer = await samplingOrganizer(c);
+    if (!organizer) return fail(c, 'Sign in as a Society member to find games.', 401);
+    if (!checkRateLimit(c, 120, 60)) return fail(c, 'Too many requests. Give it a second.', 429);
+    return ok(c, {
+      games: await discoverableGames(c.env, Number(organizer.userId || 0)),
+      participations: await memberParticipations(c.env, Number(organizer.userId || 0)),
+    });
+  });
+
+  /** A signed-in member joins an open or discoverable game, server-side identity. */
+  app.post('/api/sampling/games/:id/join', async (c: any) => {
+    const organizer = await samplingOrganizer(c);
+    if (!organizer) return fail(c, 'Sign in as a Society member to join a game.', 401);
+    if (!checkRateLimit(c, 60, 60)) return fail(c, 'Steady — try again in a moment.', 429);
+    const game = await getGame(c.env.DB, gameIdFrom(c));
+    if (!game) return fail(c, 'That game could not be found.', 404);
+    if (!['open', 'discovery'].includes(registrationSettingsOf(game).mode)) {
+      return fail(c, 'This game joins by invitation only.', 403);
+    }
+    const body = await readJson(c);
+    const settings = registrationSettingsOf(game);
+    const identity = validateIdentityInput(settings.identityPolicy, body, organizer.name);
+    if (!identity.ok) return fail(c, identity.error, 400);
+    const result = await joinGame(c.env, {
+      game,
+      identity: identity.identity,
+      kind: 'member',
+      member: { userId: organizer.userId, profileId: organizer.profileId },
+    });
+    if (!result.ok) return fail(c, result.error, result.status);
+    const origin = linkOrigin(c.req.raw, c.env);
+    return ok(c, {
+      status: result.status,
+      replayed: result.replayed,
+      approvalRequired: result.status === 'pending',
+      participantLink: `${origin}/#sampling/me/${result.token}`,
+      bundle: await participantBundle(c.env, game, result.participant),
+    });
+  });
+
+  /** Everything this member takes part in, for the portal overview. */
+  app.get('/api/sampling/me', async (c: any) => {
+    const organizer = await samplingOrganizer(c);
+    if (!organizer) return fail(c, 'Sign in as a Society member to open Sampling.', 401);
+    return ok(c, {
+      participations: organizer.userId ? await memberParticipations(c.env, Number(organizer.userId)) : [],
+      canCreate: true,
     });
   });
 };
