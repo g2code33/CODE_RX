@@ -321,8 +321,13 @@ check('toast feedback is announced, not just painted',
 section('9. Nothing else was rewritten');
 check('the Sampling module imports no Class & Groups module',
   !/from '\.\.\/ClassGroups/.test(workspaceSrc + setupSrc + teamSrc));
-check('the Student Portal source is untouched by Sampling',
-  !/sampling/i.test(src('src/components/ClassGroups/StudentPortal.tsx')));
+// Phase 3 deliberately gives the student portal a Sampling ENTRY POINT — it was
+// the one member-facing surface without one. The invariant is unchanged in
+// substance: the portal may open Sampling, but it may not carry any of it.
+check('the Student Portal carries a Sampling entry point and nothing else',
+  !/\/api\/sampling\//.test(src('src/components/ClassGroups/StudentPortal.tsx'))
+  && !/Math\.random|crypto\.getRandomValues/.test(src('src/components/ClassGroups/StudentPortal.tsx'))
+  && !/drawNumber|spinEligibility|owner_user_id/.test(src('src/components/ClassGroups/StudentPortal.tsx')));
 check('PHANTOM screens were not modified for Sampling',
   !/sampling/i.test(src('src/components/ClassGroups/PhantomClasses.tsx')));
 check('the public header is unchanged',
@@ -457,6 +462,7 @@ const dashboardSrc = src('src/components/Dashboard.tsx');
 const appSrc = src('src/App.tsx');
 const setupUi = src('src/components/Sampling/SamplingSetup.tsx');
 const teamUi = src('src/components/Sampling/SamplingTeam.tsx');
+const studentPortal = src('src/components/ClassGroups/StudentPortal.tsx');
 
 check('the reveal is animated in two deliberate beats',
   /OUTCOME_DELAY_MS\s*=\s*\d+/.test(teamSrc) && /setOutcomeStage\('outcome'\)/.test(teamSrc)
@@ -812,6 +818,38 @@ check('the team is reminded that only the organiser ends the game',
   /Only the organiser ends the game/.test(teamUi));
 
 // ===========================================================================
+
+// ===========================================================================
+section('17. SAMPLING is reachable from the student portal too — for every student, not just leaders');
+
+check('the student portal has a Sampling section in its own navigation',
+  /\['sampling', 'Sampling', Dices\]/.test(studentPortal) && /type Section = [^;]*'sampling'/.test(studentPortal.replace(/\n/g, ' ')));
+check('Sampling sits under My CODE Rx in the student sidebar',
+  /key === 'sampling' && <p[^>]*>My CODE Rx<\/p>/.test(studentPortal));
+check('the My CODE Rx heading appears once, whether or not the student leads a group',
+  /key === 'leader' && Number\(leaderSeatCount \|\| 0\) <= 0/.test(studentPortal));
+check('the Sampling entry is not hidden behind a leader seat or class role',
+  /SECTIONS\.filter\(\(\[key\]\) => key !== 'leader' \|\| Number\(leaderSeatCount \|\| 0\) > 0\)/.test(studentPortal)
+  && /section === 'sampling' && <StudentSampling/.test(studentPortal));
+check('the student portal reuses the one portal component, not a second one',
+  /import \{ SamplingPortal \} from '\.\.\/Sampling\/SamplingPortal'/.test(studentPortal)
+  && /<SamplingPortal \/>/.test(studentPortal));
+check('no sampling engine, draw or API call is duplicated in the student portal',
+  !/Math\.random|crypto\.getRandomValues/.test(studentPortal)
+  && !/\/api\/sampling\//.test(studentPortal)
+  && !/drawNumber|spinEligibility/.test(studentPortal));
+check('with a member session the real portal renders inline',
+  /if \(memberSignedIn\)/.test(studentPortal) && /data-mode="member"/.test(studentPortal));
+check('without one the student is told why, and what actually works',
+  /data-mode="sign-in"/.test(studentPortal) && /student-sampling-open/.test(studentPortal)
+  && /student-sampling-links/.test(studentPortal)
+  && /#sampling\/team\//.test(studentPortal) && /#sampling\/join\//.test(studentPortal));
+check('the copy is explicit that Sampling is not a privilege',
+  /not a leader or class privilege/i.test(studentPortal));
+const samplingGate = studentPortal.slice(studentPortal.indexOf('const StudentSampling ='), studentPortal.indexOf('const StudentHome ='));
+check('the entry uses the member session, never the student passkey session',
+  /getToken as getMemberToken/.test(studentPortal) && /getMemberToken\(\)/.test(samplingGate)
+  && !/studentSession/.test(samplingGate));
 
 // ===========================================================================
 console.log(`\nSAMPLING UI TESTS: ${passed} passed, ${failures.length} failed`);

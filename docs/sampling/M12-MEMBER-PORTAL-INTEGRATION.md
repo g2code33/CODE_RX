@@ -63,3 +63,39 @@ across entry points.
 
 ## 14. Completion verdict
 **COMPLETE.**
+
+---
+
+## Follow-up (2027-01-02) — the student portal entry point
+
+**Why.** M12 put Sampling in the *member* portal and the *Class & Groups organiser console*. The **student
+portal** (`#class-groups/student`, `StudentPortal.tsx`) — the surface a CGM student actually lands on — had
+no Sampling entry at all: its navigation is a hardcoded 12-section list. So the capability was open to every
+member while being undiscoverable from one of the three member-facing shells. That was a gap in this
+milestone's integration, not a permission decision, and it is now closed.
+
+**What changed.**
+
+- A `Sampling` section in the student sidebar under **My CODE Rx** — rendered for **every** student. No
+  leader seat, class role or passkey gates it (the only conditional nav item remains *My group (leader)*).
+- It renders the **same** `SamplingPortal` component the member portal renders. No second portal, no second
+  engine, no second API: `StudentPortal.tsx` imports one component and calls nothing itself (asserted).
+- **The honest part:** a student session carries a CGM student token, not a CodeRx member JWT, and the
+  organiser API only answers a member JWT. So the section is a gate, not a fake screen:
+  - member session present in this browser → the real portal renders inline (`data-mode="member"`);
+  - no member session → an explanation that Sampling is open to every member, a button to the member
+    portal sign-in, and the two routes that genuinely work without an account: **team links**
+    (`#sampling/team/…`) and **invitation links** (`#sampling/join/…`).
+
+**Invariant, restated.** The earlier assertion "the Student Portal source is untouched by Sampling" is
+replaced by its sharper form: the portal may *open* Sampling, but it may not *contain* any of it — no
+`/api/sampling/` call, no CSPRNG, no draw/eligibility code, no ownership logic. That is asserted in the
+suite (§17).
+
+**Tests.** `test:sampling-ui` §17 (10 checks): the section exists and is ungated, the single-portal reuse,
+the absence of engine/API code, and both gate modes. `test:cgm-ui` (576) and every other suite are unchanged
+and green.
+
+**Not browser-tested.** Reaching the student portal needs a seeded CGM student session; the existing browser
+harness signs in as PHANTOM. The gate is covered at source level only — see "Manual verification still
+required" in the M13 report for the phone check.
