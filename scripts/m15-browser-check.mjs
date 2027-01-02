@@ -154,7 +154,7 @@ const loadAppSource = async () => {
 
 const nodeFetch = globalThis.fetch;
 
-const boot = async (address, { token = null, user = null, label = 'page', width = 1024 } = {}) => {
+const boot = async (address, { token = null, user = null, studentSession = null, label = 'page', width = 1024 } = {}) => {
   const source = await loadAppSource();
   const pageUrl = /^https?:\/\//i.test(address) ? address : new URL(address, `${PUBLIC_ORIGIN}/`).href;
   const html = await (await fetch(`${BASE}/`)).text();
@@ -193,6 +193,12 @@ const boot = async (address, { token = null, user = null, label = 'page', width 
   if (token) {
     window.localStorage.setItem('codeRx_token', token);
     window.localStorage.setItem('codeRx_user', JSON.stringify(user || { name: 'M15 Browser', email: EMAIL, role: 'member' }));
+  }
+  // M15 follow-up — a student's own CGM session, exactly as the CGM sign-in
+  // writes it. Nothing SAMPLING-specific is seeded: the dashboard must work from
+  // the session that already exists.
+  if (studentSession) {
+    window.localStorage.setItem('codeRx_cgmStudentSession', JSON.stringify(studentSession));
   }
 
   window.eval(source);
@@ -515,6 +521,183 @@ check('the student portal address still resolves', await studentTab.waitFor(/Stu
 check('the student portal never renders a second SAMPLING screen of its own',
   !/student-sampling-open|student-sampling-links/.test(studentTab.body()));
 studentTab.close();
+
+
+// ---------------------------------------------------------------------------
+section('12. A class student signs in once, in CGM, and SAMPLING opens directly');
+// ---------------------------------------------------------------------------
+// The student is created through the product's own journey — PHANTOM, a class,
+// a roster entry, the student's own registration with the class entry password
+// — so the account under test is an ordinary class account with no special
+// powers. Then the BROWSER is driven: index number, permanent passkey, the
+// student portal, and the SAMPLING tab.
+const phantomLogin2 = await api('POST', '/api/auth/login', { identifier: PHANTOM_EMAIL, password: ADMIN_PASSWORD });
+const phantomAuth = phantomLogin2.json?.token || phantomLogin2.json?.data?.token;
+await api('PUT', '/api/cgm/phantom/policies', {
+  policies: [{ key: 'student_registration_mode', value: 'auto' }],
+}, phantomAuth);
+
+const classStamp = Date.now().toString(36);
+const studentClass = await api('POST', '/api/cgm/classes',
+  { name: `M15 Student Sampling ${classStamp}`, institution: 'Browser Check University' }, phantomAuth);
+const studentClassId = studentClass.json?.data?.classId ?? studentClass.json?.data?.id;
+const studentClassCode = studentClass.json?.data?.code;
+await api('POST', `/api/cgm/phantom/classes/${studentClassId}/approve`, {}, phantomAuth);
+await api('POST', `/api/cgm/classes/${studentClassId}/entry-password`, { entryPassword: 'm15-entry' }, phantomAuth);
+const studentIndex = `M15-${classStamp}-001`;
+await api('POST', `/api/cgm/classes/${studentClassId}/roster/entries`,
+  { fullName: `M15 Student ${classStamp}`, indexNumber: studentIndex, gender: 'female' }, phantomAuth);
+const registered = await api('POST', '/api/cgm/student/register',
+  { classCode: studentClassCode, indexNumber: studentIndex, entryPassword: 'm15-entry' });
+const studentPasskey = String(registered.json?.data?.passkey || '');
+check('an ordinary class student can be created through the real registration journey',
+  registered.status === 200 && studentPasskey.length > 0, registered.text.slice(0, 200));
+
+const studentPage = await boot('/#class-groups/student', { label: 'student portal' });
+check('the student portal boots on its own sign-in screen',
+  await studentPage.waitForElement(() => studentPage.window.document.querySelector('#cgm-passkey')), studentPage.body().slice(0, 200));
+check('the student sign-in asks for the class passkey, not a member password',
+  /Permanent passkey/.test(studentPage.body()));
+studentPage.setNativeValue(studentPage.window.document.querySelector('#cgm-identifier'), studentIndex);
+studentPage.setNativeValue(studentPage.window.document.querySelector('#cgm-passkey'), studentPasskey);
+// The page carries a segmented "Sign in / Register / Join a class" control as
+// well as the form's own submit button; the form is the one being tested.
+const signInSubmit = [...studentPage.window.document.querySelectorAll('button[type="submit"]')]
+  .find((element) => /Sign in/i.test(element.textContent || ''));
+check('the student sign-in form has its own submit control', Boolean(signInSubmit));
+signInSubmit?.click();
+check('the student session opens the portal',
+  await studentPage.waitForElement(() => studentPage.testId('student-nav-sampling'), 30_000), studentPage.body().slice(0, 200));
+const storedStudentSession = studentPage.window.localStorage.getItem('codeRx_cgmStudentSession')
+  || studentPage.window.sessionStorage.getItem('codeRx_cgmStudentSession');
+check('the student portal stores the session the platform already issues, and no SAMPLING token',
+  Boolean(storedStudentSession)
+  && ![...Object.keys({ ...studentPage.window.localStorage }), ...Object.keys({ ...studentPage.window.sessionStorage })]
+    .some((key) => /sampling/i.test(key)));
+
+await studentPage.click('student-nav-sampling');
+const samplingReady = await studentPage.waitForElement(
+  () => (studentPage.testId('sampling-portal')?.getAttribute('data-state') === 'ready' ? studentPage.testId('sampling-portal') : null),
+  30_000,
+);
+check('the SAMPLING tab opens the dashboard directly — no second sign-in', Boolean(samplingReady), studentPage.body().slice(0, 240));
+check('the dashboard never shows the member sign-in form to a signed-in student',
+  !studentPage.testId('sampling-signin') && !/Sign in to Sampling/.test(studentPage.body()));
+check('the dashboard says which kind of actor is signed in',
+  studentPage.testId('sampling-actor-badge')?.getAttribute('data-actor') === 'student'
+  && /Class student/.test(studentPage.textOf('sampling-actor-badge')),
+  studentPage.textOf('sampling-actor-badge'));
+check('the student sees their own verified name, and no raw session token',
+  studentPage.body().includes(`M15 Student ${classStamp}`)
+  && !studentPage.body().includes(studentPage.window.localStorage.getItem('codeRx_cgmStudentSession')));
+check('the student tab survives the navigation and stays marked active',
+  studentPage.testId('student-nav-sampling')?.getAttribute('aria-current') === 'page');
+check('the sections a student may use are all present',
+  ['My games', 'Discover', 'Join a game', 'Invitations', 'Activity & results'].every((label) => studentPage.body().includes(label)));
+check('no member-only claim is made to a student',
+  !/not a class, leader or executive privilege/i.test(studentPage.body()));
+
+const studentSessionValue = JSON.parse(storedStudentSession || 'null');
+const studentLogin = studentSessionValue?.token
+  ? { token: studentSessionValue.token, expiresAt: studentSessionValue.expiresAt }
+  : null;
+
+// ---------------------------------------------------------------------------
+section('13. A student owns their own game — as a student, never as a member');
+// ---------------------------------------------------------------------------
+const studentGameCreate = await fetch(`${BASE}/api/sampling/games`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'X-Code-Rx-Student-Session': studentLogin.token, 'cf-connecting-ip': '198.18.210.11' },
+  body: JSON.stringify({ title: `Student Spin ${classStamp}`, totalNumbers: 6, teamNames: ['Red', 'Blue'] }),
+});
+const studentGameJson = await studentGameCreate.json().catch(() => null);
+check('a signed-in student can create a game in the real backend', studentGameCreate.status === 200, JSON.stringify(studentGameJson).slice(0, 200));
+const studentGameId = Number(studentGameJson?.data?.game?.id || 0);
+const studentWorkspaceApi = await fetch(`${BASE}/api/sampling/games`, {
+  headers: { 'X-Code-Rx-Student-Session': studentLogin.token, 'cf-connecting-ip': '198.18.210.12' },
+});
+const studentWorkspaceJson = await studentWorkspaceApi.json().catch(() => null);
+const studentOwnedGame = (studentWorkspaceJson?.data?.games || []).find((game) => Number(game.id) === studentGameId);
+check('the game is listed as student-owned and as this student\'s own',
+  studentOwnedGame?.ownership === 'student' && studentOwnedGame?.isMine === true,
+  JSON.stringify(studentOwnedGame || {}).slice(0, 200));
+check('the acting kind is reported to the browser as a student',
+  studentWorkspaceJson?.data?.actorKind === 'student');
+
+await studentPage.click('sampling-section-games');
+await studentPage.click('sampling-mygames-refresh');
+check('the new game appears in My games, read back from the server',
+  await studentPage.waitForElement(() => studentPage.body().includes(`Student Spin ${classStamp}`), 25_000),
+  studentPage.body().slice(0, 240));
+check('the student page offers no member control over that game',
+  !/PHANTOM/.test(studentPage.body()));
+
+// ---------------------------------------------------------------------------
+section('14. Refreshing keeps the student in SAMPLING, with no second sign-in');
+// ---------------------------------------------------------------------------
+const studentAddress = studentPage.window.location.href;
+const refreshed = await boot(studentAddress, { label: 'student refresh', studentSession: studentSessionValue });
+check('a refreshed browser lands back in SAMPLING, still as the student',
+  await refreshed.waitForElement(
+    () => (refreshed.testId('sampling-portal')?.getAttribute('data-state') === 'ready' ? refreshed.testId('sampling-portal') : null),
+    30_000,
+  ),
+  refreshed.body().slice(0, 240));
+check('the refresh never asks for a member login or the passkey again',
+  !refreshed.testId('sampling-signin')
+  && !refreshed.window.document.querySelector('#cgm-passkey')
+  && !/Sign in to Sampling/.test(refreshed.body()));
+check('the session that survives the refresh is the existing CGM session',
+  Boolean(refreshed.window.localStorage.getItem('codeRx_cgmStudentSession'))
+  && !refreshed.window.localStorage.getItem('codeRx_token'));
+refreshed.close();
+
+// ---------------------------------------------------------------------------
+section('15. Signing out of the Student Portal ends SAMPLING access');
+// ---------------------------------------------------------------------------
+studentPage.buttonByText('Sign out')?.click();
+check('signing out clears the platform session from the device',
+  await studentPage.waitForElement(() => (studentPage.window.localStorage.getItem('codeRx_cgmStudentSession') ? null : true), 15_000));
+check('the portal returns to its own sign-in screen after signing out',
+  await studentPage.waitForElement(() => studentPage.window.document.querySelector('#cgm-passkey'), 20_000),
+  studentPage.body().slice(0, 200));
+const afterLogout = await fetch(`${BASE}/api/sampling/games`, {
+  headers: { 'X-Code-Rx-Student-Session': studentLogin.token, 'cf-connecting-ip': '198.18.210.13' },
+});
+check('the signed-out session is refused by the server, not just hidden by the browser',
+  afterLogout.status === 401, `status ${afterLogout.status}`);
+const afterLogoutPortal = await boot('/#class-groups/student', { label: 'student after logout' });
+check('a browser without a session sees the student sign-in and no SAMPLING dashboard',
+  await afterLogoutPortal.waitForElement(() => afterLogoutPortal.window.document.querySelector('#cgm-passkey'), 30_000)
+  && !afterLogoutPortal.testId('sampling-portal'));
+afterLogoutPortal.close();
+studentPage.close();
+
+// ---------------------------------------------------------------------------
+section('16. A student session is never a member session, and an ended one is recoverable');
+// ---------------------------------------------------------------------------
+const bearerAttempt = await fetch(`${BASE}/api/sampling/games`, {
+  headers: { Authorization: `Bearer ${studentLogin.token}`, 'cf-connecting-ip': '198.18.210.14' },
+});
+check('a student session presented as a member bearer token is refused', bearerAttempt.status === 401,
+  `status ${bearerAttempt.status}`);
+
+// A session the browser still believes in (its own clock is far from over) but
+// the server has ended — revoked, or issued before a passkey reset.
+const staleSession = { token: randomBytes(32).toString('hex'), expiresAt: '2099-01-01 00:00:00 UTC' };
+const expiredPage = await boot('/#class-groups/student?student=sampling', { label: 'ended student session', studentSession: staleSession });
+check('an ended session is a named state, not a raw error and not a blank screen',
+  await expiredPage.waitForElement(() => expiredPage.testId('cgm-session-ended'), 30_000),
+  expiredPage.body().slice(0, 240));
+check('the message says the session ended and that nothing was lost',
+  /session ended/i.test(expiredPage.textOf('cgm-session-ended')));
+check('the way back is the student sign-in itself',
+  Boolean(expiredPage.window.document.querySelector('#cgm-passkey')));
+check('the ended session shows no SAMPLING data at all',
+  !expiredPage.testId('sampling-portal') || expiredPage.testId('sampling-portal')?.getAttribute('data-state') !== 'ready');
+check('the ended state never becomes a member login and never a guest downgrade',
+  !expiredPage.testId('sampling-signin') && !/Continue as a guest/i.test(expiredPage.body()));
+expiredPage.close();
 
 // ---------------------------------------------------------------------------
 console.log(`\nM15 BROWSER CHECK: ${passed} passed, ${failures.length} failed`);

@@ -1172,9 +1172,9 @@ check('a re-choose request, a sensitive change and a dispute each raise a PHANTO
   && /source: 'cgm_report'/.test(src('functions/lib/cgm/routes-student.ts')));
 check('the class & group table count is pinned for the attention watermark',
   /cgm_phantom_attention/.test(src('functions/lib/cgm/schema.ts'))
-  // The stamp moved with SAMPLING Phase 2's additive consignment columns; the
-  // pin is maintained with the platform version, not frozen in the past.
-  && /2027-01-06-sampling-splash-and-storage-v1/.test(src('functions/lib/schema.ts')));
+  // The stamp moved with the SAMPLING student-actor columns; the pin is
+  // maintained with the platform version, not frozen in the past.
+  && /2027-01-07-sampling-student-actors-v1/.test(src('functions/lib/schema.ts')));
 
 section("27. Moves & swaps: PHANTOM decides, and a decision stays visible");
 
@@ -2252,6 +2252,21 @@ check('Phase 6 student notices use the existing student-session namespace and vi
   && /cgmStudent\.collectionAnnouncements\(id\)/.test(studentPortal)
   && /student-collection-announcement/.test(studentPortal)
   && /Collection announcement/.test(studentPortal));
+
+
+// M15 follow-up — SAMPLING shares this session, so an ended one has to be named
+// in the place the student signs back in, not merely dropped on a blank form.
+check('an ended student session is explained in one sentence, with the way back in sight',
+  /setSessionNotice\('Your session ended\./.test(studentPortal)
+  && /data-testid="cgm-session-ended"/.test(studentPortal)
+  && /onAuthenticated=\{\(next\) => \{\s*setSessionNotice\(null\);/.test(studentPortal));
+check('the notice is cleared by signing in again, not by a reload',
+  /setSessionNotice\(null\);/.test(studentPortal) && !/localStorage\.setItem\([^)]*sessionNotice/.test(studentPortal));
+check('the SAMPLING tab passes the verified student, and its ended-session route, to the dashboard',
+  /<SamplingPortal\s+actor="student"/.test(studentPortal)
+  && /studentName=\{me\?\.student\?\.full_name \|\| undefined\}/.test(studentPortal)
+  && /onSessionExpired=\{\(\) => \{/.test(studentPortal)
+  && /studentSession\.clear\(\);/.test(studentPortal.slice(studentPortal.indexOf('onSessionExpired'))));
 
 console.log(`\nCGM UI TESTS: ${passed} passed, ${failures.length} failed`);
 if (failures.length) {

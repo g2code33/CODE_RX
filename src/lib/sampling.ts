@@ -13,6 +13,7 @@
  */
 
 import { API_BASE } from './cloudflare';
+import { STUDENT_SESSION_HEADER, studentSession } from './cgm';
 
 // ---------------------------------------------------------------------------
 // Routes
@@ -713,6 +714,14 @@ const request = async <T>(
   const method = options.method || 'GET';
   const headers = new Headers({ Accept: options.raw ? 'text/csv, application/json' : 'application/json' });
   if (options.token) headers.set('Authorization', `Bearer ${options.token}`);
+  else {
+    // M15 follow-up — a signed-in class student already holds a CGM session, so
+    // that session is the only thing sent: no member bearer token is minted, no
+    // second SAMPLING credential is stored, and nothing is inferred from the
+    // browser beyond the token the server itself issued.
+    const student = studentSession.read();
+    if (student?.token) headers.set(STUDENT_SESSION_HEADER, student.token);
+  }
   if (options.body !== undefined) headers.set('Content-Type', 'application/json');
 
   const controller = new AbortController();

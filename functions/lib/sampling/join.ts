@@ -310,9 +310,20 @@ export interface JoinRequest {
   invitation?: InvitationRow | null;
   identity: CleanIdentity;
   member?: { userId: number | null; profileId: number | null } | null;
+  /**
+   * M15 follow-up — set only from a verified CGM student session. It is never
+   * read from the request body, and it is stored in its own column so the
+   * participant is never recorded as a member.
+   */
+  student?: { studentId: number } | null;
+  /** The STORAGE kind (the shipped CHECK stays ('member','guest')). */
   kind: 'member' | 'guest';
   now?: Date;
 }
+
+/** The actor kind a join is really being made as — derived, never supplied. */
+const joinActorKind = (request: JoinRequest): 'member' | 'student' | 'guest' =>
+  request.student && Number(request.student.studentId) > 0 ? 'student' : request.kind;
 
 export interface JoinSuccess {
   ok: true;
@@ -379,14 +390,57 @@ export const joinGame = async (env: Env, request: JoinRequest): Promise<JoinResu
     if (Number(invitation.game_id) !== Number(game.id)) {
       return { ok: false, status: 404, error: 'That invitation is not for this game.' };
     }
-    if (invitation.audience === 'members' && request.kind !== 'member') {
-      return { ok: false, status: 403, error: 'This invitation is for CodeRx members. Sign in to continue.' };
+    const actorKind = joinActorKind(request);
+    if (invitation.audience === 'members' && actorKind !== 'member') {
+      // A signed-in class student is not a CodeRx member: no silent promotion.
+      return {
+        ok: false,
+        status: 403,
+        error: actorKind === 'student'
+          ? 'This invitation is for CodeRx members. Ask the organiser for an open invitation.'
+          : 'This invitation is for CodeRx members. Sign in to continue.',
+      };
     }
-    if (invitation.audience === 'guests' && request.kind !== 'guest') {
-      return { ok: false, status: 403, error: 'This invitation is for guests without a CodeRx account.' };
+    if (invitation.audience === 'guests' && actorKind !== 'guest') {
+      return {
+        ok: false,
+        status: 403,
+        error: actorKind === 'student'
+          ? 'This invitation is for guests without a CodeRx account. Ask the organiser for an open invitation.'
+          : 'This invitation is for guests without a CodeRx account.',
+      };
     }
   } else if (settings.mode === 'invitation') {
     return { ok: false, status: 403, error: 'This game joins by invitation only.' };
+  }
+
+  // A signed-in student joins as themselves, once — exactly like a member, but
+  // keyed on the student column. The partial unique index is the final authority;
+  // this lookup gives a returning student their seat back.
+  if (joinActorKind(request) === 'student') {
+    const studentId = Number(request.student?.studentId || 0);
+    if (!studentId) return { ok: false, status: 401, error: 'Sign in as a class student to join.' };
+    const existing = await oneRow<ParticipantRow>(
+      db.prepare('SELECT * FROM sampling_participants WHERE game_id = ? AND student_id = ?').bind(Number(game.id), studentId),
+    );
+    if (existing) {
+      if (existing.status === 'removed') {
+        return { ok: false, status: 403, error: 'The organiser removed you from this game.' };
+      }
+      const raw = newParticipantToken();
+      await db.prepare(
+        'UPDATE sampling_participants SET credential_hash = ?, credential_hint = ?, last_seen_at = CURRENT_TIMESTAMP WHERE id = ?',
+      ).bind(await participantTokenHash(raw), hintOf(raw), Number(existing.id)).run();
+      const teams = await getTeams(db, Number(game.id));
+      return {
+        ok: true,
+        participant: existing,
+        team: teams.find((team) => Number(team.id) === Number(existing.team_id)) || null,
+        token: raw,
+        status: existing.status,
+        replayed: true,
+      };
+    }
   }
 
   // A member joins as themselves, once. The partial unique index is the final
@@ -427,22 +481,32 @@ export const joinGame = async (env: Env, request: JoinRequest): Promise<JoinResu
 
   // Capacity is enforced inside the INSERT: the count and the write are one
   // statement, so two people racing for the last seat cannot both win.
+  const actorKind = joinActorKind(request);
+  const memberUserId = actorKind === 'member' ? Number(request.member?.userId || 0) || null : null;
+  const studentId = actorKind === 'student' ? Number(request.student?.studentId || 0) || null : null;
+  // A student's row keeps the shipped CHECK value ('guest') and is identified by
+  // its own column; read projections report it as a student.
+  const storedKind: 'member' | 'guest' = actorKind === 'member' ? 'member' : 'guest';
   const insert = await db.prepare(
     `INSERT INTO sampling_participants
-       (game_id, team_id, kind, user_id, profile_id, display_name, contact_email, contact_phone,
+       (game_id, team_id, kind, user_id, profile_id, student_id, display_name, contact_email, contact_phone,
         status, policy_snapshot, credential_hash, credential_hint, invitation_id, approved_at, joined_at, last_seen_at)
-     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
       WHERE (SELECT COUNT(*) FROM sampling_participants
               WHERE game_id = ? AND status IN ('pending','active')) < ?
         AND NOT EXISTS (
           SELECT 1 FROM sampling_participants WHERE game_id = ? AND user_id IS NOT NULL AND user_id = ?
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM sampling_participants WHERE game_id = ? AND student_id IS NOT NULL AND student_id = ?
         )`,
   ).bind(
     Number(game.id),
     team ? Number(team.id) : null,
-    request.kind,
-    request.kind === 'member' ? Number(request.member?.userId || 0) || null : null,
-    request.kind === 'member' ? request.member?.profileId ?? null : null,
+    storedKind,
+    memberUserId,
+    actorKind === 'member' ? request.member?.profileId ?? null : null,
+    studentId,
     request.identity.displayName,
     request.identity.email,
     request.identity.phone,
@@ -455,17 +519,24 @@ export const joinGame = async (env: Env, request: JoinRequest): Promise<JoinResu
     Number(game.id),
     ceiling,
     Number(game.id),
-    request.kind === 'member' ? Number(request.member?.userId || 0) || null : null,
+    memberUserId,
+    Number(game.id),
+    studentId,
   ).run();
 
   if (Number(insert.meta?.changes || 0) !== 1) {
     // Either the last seat went to somebody else, or this member is already in.
-    const existing = request.kind === 'member'
+    const existing = actorKind === 'student'
       ? await oneRow<ParticipantRow>(
-        db.prepare('SELECT * FROM sampling_participants WHERE game_id = ? AND user_id = ?')
-          .bind(Number(game.id), Number(request.member?.userId || 0)),
+        db.prepare('SELECT * FROM sampling_participants WHERE game_id = ? AND student_id = ?')
+          .bind(Number(game.id), Number(request.student?.studentId || 0)),
       )
-      : null;
+      : actorKind === 'member'
+        ? await oneRow<ParticipantRow>(
+          db.prepare('SELECT * FROM sampling_participants WHERE game_id = ? AND user_id = ?')
+            .bind(Number(game.id), Number(request.member?.userId || 0)),
+        )
+        : null;
     if (existing) {
       return { ok: false, status: 409, error: 'You have already joined this game.' };
     }
@@ -488,7 +559,7 @@ export const joinGame = async (env: Env, request: JoinRequest): Promise<JoinResu
     label: request.identity.displayName,
   }, {
     participantId: participant ? Number(participant.id) : null,
-    kind: request.kind,
+    kind: actorKind,
     status,
     invitationId: invitation ? Number(invitation.id) : null,
     teamId: team ? Number(team.id) : null,
@@ -673,6 +744,7 @@ export const createInvitation = async (
     label: organizer.name,
     userId: organizer.userId,
     profileId: organizer.profileId,
+    studentId: organizer.studentId,
   }, {
     invitationId: Number(invitation.id),
     kind: invitation.kind,
@@ -720,7 +792,18 @@ export const invitationView = (invitation: InvitationRow, origin: string, token?
 // Discovery (M12 §9.3) and a member's own participation
 // ---------------------------------------------------------------------------
 
-export const discoverableGames = async (env: Env, userId: number, now: Date = new Date()) => {
+/**
+ * Games a signed-in actor may find and join.
+ *
+ * `actor` decides only how "already joined" is looked up — the discovery rules
+ * themselves are the same for every actor type, so a student sees exactly the
+ * games a member would.
+ */
+export const discoverableGames = async (
+  env: Env,
+  actor: { userId?: number | null; studentId?: number | null },
+  now: Date = new Date(),
+) => {
   const rows = await asRows<GameRow>(
     env.DB.prepare(
       `SELECT * FROM sampling_games
@@ -733,9 +816,13 @@ export const discoverableGames = async (env: Env, userId: number, now: Date = ne
         ORDER BY id DESC LIMIT 50`,
     ),
   );
-  const mine = await asRows<{ game_id: number; status: string }>(
-    env.DB.prepare('SELECT game_id, status FROM sampling_participants WHERE user_id = ?').bind(userId),
-  );
+  const mine = actor.studentId
+    ? await asRows<{ game_id: number; status: string }>(
+      env.DB.prepare('SELECT game_id, status FROM sampling_participants WHERE student_id = ?').bind(Number(actor.studentId)),
+    )
+    : await asRows<{ game_id: number; status: string }>(
+      env.DB.prepare('SELECT game_id, status FROM sampling_participants WHERE user_id = ?').bind(Number(actor.userId || 0)),
+    );
   const joined = new Map(mine.map((row) => [Number(row.game_id), String(row.status)]));
   const out = [];
   for (const row of rows) {
@@ -760,15 +847,30 @@ export const discoverableGames = async (env: Env, userId: number, now: Date = ne
   return out;
 };
 
-/** Every game this member participates in, with their own participant record. */
-export const memberParticipations = async (env: Env, userId: number) => {
+/**
+ * Every game this actor participates in, with their own participant record.
+ *
+ * One query shape, two identity columns: members key on `user_id`, class
+ * students on `student_id`. Nothing else about participation differs.
+ */
+const participationsWhere = async (
+  env: Env,
+  actor: { userId?: number | null; studentId?: number | null },
+) => {
   const rows = await asRows<ParticipantRow>(
-    env.DB.prepare(
-      `SELECT p.* FROM sampling_participants p
-        JOIN sampling_games g ON g.id = p.game_id
-       WHERE p.user_id = ?
-       ORDER BY p.id DESC LIMIT 50`,
-    ).bind(userId),
+    actor.studentId
+      ? env.DB.prepare(
+        `SELECT p.* FROM sampling_participants p
+          JOIN sampling_games g ON g.id = p.game_id
+         WHERE p.student_id = ?
+         ORDER BY p.id DESC LIMIT 50`,
+      ).bind(Number(actor.studentId))
+      : env.DB.prepare(
+        `SELECT p.* FROM sampling_participants p
+          JOIN sampling_games g ON g.id = p.game_id
+         WHERE p.user_id = ?
+         ORDER BY p.id DESC LIMIT 50`,
+      ).bind(Number(actor.userId || 0)),
   );
   const out = [];
   for (const participant of rows) {
@@ -790,5 +892,17 @@ export const memberParticipations = async (env: Env, userId: number) => {
   }
   return out;
 };
+
+/** Every game this member participates in, with their own participant record. */
+export const memberParticipations = (env: Env, userId: number) =>
+  participationsWhere(env, { userId });
+
+/** The same list for a signed-in class student. */
+export const studentParticipations = (env: Env, studentId: number) =>
+  participationsWhere(env, { studentId });
+
+/** The same list for whichever actor the server authenticated. */
+export const actorParticipations = (env: Env, actor: { userId?: number | null; studentId?: number | null }) =>
+  actor.studentId ? participationsWhere(env, { studentId: actor.studentId }) : participationsWhere(env, { userId: actor.userId });
 
 export { DEFAULT_IDENTITY_POLICY };

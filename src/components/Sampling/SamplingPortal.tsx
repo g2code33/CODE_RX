@@ -16,6 +16,21 @@ import { MemberSamplingDashboard } from './portal/MemberSamplingDashboard';
  *
  * Nothing about the engine, ownership, invitations or access rules lives here.
  */
-export const SamplingPortal = ({ memberName }: { memberName?: string } = {}) => (
-  <MemberSamplingDashboard memberName={memberName} />
+export const SamplingPortal = ({
+  memberName,
+  actor = 'member',
+  studentName,
+  onSessionExpired,
+}: {
+  memberName?: string;
+  actor?: 'member' | 'student';
+  studentName?: string;
+  onSessionExpired?: () => void;
+} = {}) => (
+  <MemberSamplingDashboard
+    memberName={memberName}
+    actor={actor}
+    studentName={studentName}
+    onSessionExpired={onSessionExpired}
+  />
 );

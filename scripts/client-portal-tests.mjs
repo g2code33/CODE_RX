@@ -765,7 +765,7 @@ const main = async () => {
   // 2027-01-04: SAMPLING M10/M11 landed the participant and invitation tables
   // plus the registration policy columns, and moved the shared marker with them.
   check('schema version marker was advanced',
-    db.query("SELECT setting_value FROM system_settings WHERE setting_key = 'vault_schema_version'")[0].setting_value.includes('2027-01-06-sampling-splash-and-storage-v1'));
+    db.query("SELECT setting_value FROM system_settings WHERE setting_key = 'vault_schema_version'")[0].setting_value.includes('2027-01-07-sampling-student-actors-v1'));
   // Phase 20 adds the review section's own table: one row per answer, so a
   // client who changes their mind leaves a trail instead of overwriting.
   // Phase 20 adds the review table, the signature table and the message table:
@@ -848,11 +848,12 @@ const main = async () => {
   const samplingIndexes = db.query(
     `SELECT COUNT(*) AS c FROM sqlite_master WHERE type='index' AND name LIKE 'idx_sampling%'`,
   )[0].c;
-  // 2027-01-05: SAMPLING M13 adds one more index — the approval lookup that
-  // ties a decision to the spin it authorises. The pin is maintained
-  // deliberately so a dropped index is caught rather than silently tolerated.
+  // 2027-01-07: the SAMPLING student-actor follow-up adds two more indexes — the
+  // student ownership lookup and one participation per student per game. The
+  // pin is maintained deliberately so a dropped index is caught rather than
+  // silently tolerated.
   check('Sampling indexes enforce one number, one turn, one consignment, one claim, one participation and one approval lookup',
-    Number(samplingIndexes) === 24, `${samplingIndexes} sampling indexes`);
+    Number(samplingIndexes) === 26, `${samplingIndexes} sampling indexes`);
 
   // M14 — the Splash Studio and the platform storage registry bring indexes of
   // their own. They are counted separately, exactly like the sampling ones, so

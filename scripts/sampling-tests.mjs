@@ -22,7 +22,7 @@
 import { build } from 'esbuild';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
-import { pbkdf2Sync, randomBytes } from 'node:crypto';
+import { createHash, pbkdf2Sync, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -1696,6 +1696,167 @@ check('a participant id from another game is a 404, not a cross-game read',
   (await memberCall('PATCH', `/api/sampling/games/${gated}/participants/${otherJoin.json?.data?.participant}`, { status: 'active' }, ownerToken)).status === 404);
 check('a participant from another game cannot be erased through this game\'s id either',
   (await memberCall('POST', `/api/sampling/games/${guestGame}/participants/${chidiId}/erase`, {}, ownerToken)).status === 404);
+
+
+// ---------------------------------------------------------------------------
+// 24. M15 follow-up — class students are their own actor type
+// ---------------------------------------------------------------------------
+section('24. M15 follow-up — a class student is a first-class SAMPLING actor, never a member');
+
+const STUDENT_SESSION_DOMAIN = 'code-rx:cgm-student-session:v1:';
+const sha256 = (value) => createHash('sha256').update(value).digest('hex');
+
+/** A real CGM student row plus the session row the CGM sign-in would write. */
+const makeStudent = (index, name, sessionToken) => {
+  sqlite.prepare(
+    `INSERT INTO cgm_students (full_name, index_number, index_number_key, institution, institution_key, email, status)
+     VALUES (?, ?, ?, 'KNUST', 'knust', ?, 'active')`,
+  ).run(name, index, index.toLowerCase(), `${index.toLowerCase()}@student.example`);
+  const student = q1('SELECT id FROM cgm_students WHERE index_number = ?', index);
+  if (sessionToken) {
+    sqlite.prepare(
+      `INSERT INTO cgm_student_sessions (student_id, token_hash, expires_at)
+       VALUES (?, ?, '2099-01-01 00:00:00')`,
+    ).run(student.id, sha256(STUDENT_SESSION_DOMAIN + sessionToken));
+  }
+  return student.id;
+};
+const studentCall = (method, urlPath, body, token) =>
+  call(method, urlPath, body === null ? undefined : body, token ? { 'X-Code-Rx-Student-Session': token } : {});
+
+const studentToken = `stu_${randomBytes(24).toString('hex')}`;
+const studentId = makeStudent('S15-001', 'Ama Student', studentToken);
+const otherStudentToken = `stu_${randomBytes(24).toString('hex')}`;
+const otherStudentId = makeStudent('S15-002', 'Kofi Student', otherStudentToken);
+
+// -- identity -----------------------------------------------------------------
+const studentWorkspace = await studentCall('GET', '/api/sampling/games', undefined, studentToken);
+check('a valid class student session opens the SAMPLING workspace', studentWorkspace.status === 200,
+  `status ${studentWorkspace.status} ${studentWorkspace.text?.slice(0, 160)}`);
+check('the workspace reports the actor as a student, not a member',
+  studentWorkspace.json?.data?.actorKind === 'student', studentWorkspace.text?.slice(0, 160));
+check('a student is never reported as PHANTOM', studentWorkspace.json?.data?.isPhantom === false);
+check('a student session does not unlock member-only surfaces by pretending to be a member',
+  (await studentCall('GET', '/api/phantom/applications', undefined, studentToken)).status === 401);
+
+const garbageToken = `stu_${randomBytes(24).toString('hex')}`;
+check('an unknown student session is refused',
+  (await studentCall('GET', '/api/sampling/games', undefined, garbageToken)).status === 401);
+check('no session at all is refused', (await call('GET', '/api/sampling/games')).status === 401);
+
+// -- expiry and revocation ----------------------------------------------------
+const expiredToken = `stu_${randomBytes(24).toString('hex')}`;
+const expiredStudent = makeStudent('S15-003', 'Expired Student', expiredToken);
+sqlite.prepare("UPDATE cgm_student_sessions SET expires_at = '2020-01-01 00:00:00' WHERE student_id = ?").run(expiredStudent);
+check('an expired student session is refused', (await studentCall('GET', '/api/sampling/games', undefined, expiredToken)).status === 401);
+
+const revokedToken = `stu_${randomBytes(24).toString('hex')}`;
+const revokedStudent = makeStudent('S15-004', 'Revoked Student', revokedToken);
+sqlite.prepare('UPDATE cgm_student_sessions SET revoked_at = CURRENT_TIMESTAMP WHERE student_id = ?').run(revokedStudent);
+check('a revoked student session is refused', (await studentCall('GET', '/api/sampling/games', undefined, revokedToken)).status === 401);
+
+const suspendedToken = `stu_${randomBytes(24).toString('hex')}`;
+const suspendedStudent = makeStudent('S15-005', 'Suspended Student', suspendedToken);
+sqlite.prepare("UPDATE cgm_students SET status = 'locked' WHERE id = ?").run(suspendedStudent);
+check('a suspended student is refused even with a live session',
+  (await studentCall('GET', '/api/sampling/games', undefined, suspendedToken)).status === 401);
+
+// -- ownership ----------------------------------------------------------------
+const studentGame = await studentCall('POST', '/api/sampling/games',
+  { title: 'Student Numbers', totalNumbers: 5, teamNames: ['Red', 'Blue'] }, studentToken);
+check('a student can create a game', studentGame.status === 200, studentGame.text?.slice(0, 200));
+const studentGameId = Number(studentGame.json?.data?.game?.id || 0);
+const studentGameRow = q1('SELECT * FROM sampling_games WHERE id = ?', studentGameId);
+check('the game is owned by the student column and by NO member column',
+  Number(studentGameRow?.owner_student_id) === Number(studentId) && studentGameRow?.owner_user_id === null
+  && studentGameRow?.owner_profile_id === null,
+  JSON.stringify({ student: studentGameRow?.owner_student_id, user: studentGameRow?.owner_user_id }));
+check('the workspace lists the game as a student-owned game',
+  (studentWorkspace.json?.data?.myGames || []).length === 0
+  && ((await studentCall('GET', '/api/sampling/games', undefined, studentToken)).json?.data?.myGames || [])
+    .some((game) => Number(game.id) === studentGameId && game.ownership === 'student' && game.isMine === true));
+check('a student can open and manage their own game',
+  (await studentCall('GET', `/api/sampling/games/${studentGameId}`, undefined, studentToken)).status === 200);
+check('another student cannot open it',
+  (await studentCall('GET', `/api/sampling/games/${studentGameId}`, undefined, otherStudentToken)).status === 403);
+check('a Society member cannot open it either',
+  (await memberCall('GET', `/api/sampling/games/${studentGameId}`, undefined, ownerToken)).status === 403);
+check('PHANTOM oversight still sees every game, student-owned included',
+  (await memberCall('GET', `/api/sampling/games/${studentGameId}`, undefined, phantomToken)).status === 200);
+check('a student cannot manage a member-owned game',
+  (await studentCall('GET', `/api/sampling/games/${Number(q1("SELECT id FROM sampling_games WHERE owner_user_id = ? ORDER BY id LIMIT 1", q1('SELECT id FROM users WHERE email = ?', 'sam.organizer@example.com').id).id)}`, undefined, studentToken)).status === 403);
+check('a student cannot list the Society\u2019s games',
+  ((await studentCall('GET', '/api/sampling/games', undefined, studentToken)).json?.data?.games || [])
+    .every((game) => game.ownership === 'student'));
+check('a game still has exactly one owner — never both kinds',
+  q('SELECT COUNT(*) AS c FROM sampling_games WHERE owner_user_id IS NOT NULL AND owner_student_id IS NOT NULL')[0].c === 0);
+
+// -- participating ------------------------------------------------------------
+const studentJoinGame = await memberCall('POST', '/api/sampling/games',
+  { title: 'Open For Students', totalNumbers: 6, teamNames: ['One', 'Two'] }, ownerToken);
+const studentJoinId = Number(studentJoinGame.json?.data?.game?.id || 0);
+await memberCall('PATCH', `/api/sampling/games/${studentJoinId}/registration`,
+  { mode: 'discovery', identityPolicy: { requireEmail: false, requirePhone: false } }, ownerToken);
+const studentDiscover = await studentCall('GET', '/api/sampling/discover', undefined, studentToken);
+check('a student can discover a game a member opened',
+  studentDiscover.status === 200
+  && (studentDiscover.json?.data?.games || []).some((game) => Number(game.id) === studentJoinId),
+  studentDiscover.text?.slice(0, 160));
+const studentJoin = await studentCall('POST', `/api/sampling/games/${studentJoinId}/join`,
+  { displayName: 'Ama Student' }, studentToken);
+check('a student can join a discovery game', studentJoin.status === 200, studentJoin.text?.slice(0, 200));
+check('the student participation is stored on the student column, not a member one',
+  (() => {
+    const row = q1('SELECT * FROM sampling_participants WHERE game_id = ? AND student_id = ?', studentJoinId, studentId);
+    return Boolean(row) && row.user_id === null && row.profile_id === null;
+  })());
+check('the student sees it as their own participation, typed as a student',
+  ((await studentCall('GET', '/api/sampling/discover', undefined, studentToken)).json?.data?.participations || [])
+    .some((entry) => Number(entry.game.id) === studentJoinId && entry.participant.kind === 'student'));
+check('the organizer sees that participant as a student',
+  (await memberCall('GET', `/api/sampling/games/${studentJoinId}/participants`, undefined, ownerToken))
+    .json?.data?.participants?.some((person) => person.kind === 'student'));
+const studentJoinAgain = await studentCall('POST', `/api/sampling/games/${studentJoinId}/join`,
+  { displayName: 'Ama Student' }, studentToken);
+check('joining twice re-issues the seat instead of duplicating it',
+  studentJoinAgain.status === 200 && studentJoinAgain.json?.data?.replayed === true
+  && q('SELECT COUNT(*) AS c FROM sampling_participants WHERE game_id = ? AND student_id = ?', studentJoinId, studentId)[0].c === 1);
+check('another student joins as themselves, not as the first student',
+  (await studentCall('POST', `/api/sampling/games/${studentJoinId}/join`, { displayName: 'Kofi Student' }, otherStudentToken)).status === 200
+  && q('SELECT COUNT(*) AS c FROM sampling_participants WHERE game_id = ? AND student_id IS NOT NULL', studentJoinId)[0].c === 2);
+const studentMe = await studentCall('GET', '/api/sampling/me', undefined, studentToken);
+check('a student sees their own record through the member /me surface, typed as a student',
+  studentMe.status === 200 && studentMe.json?.data?.actorKind === 'student'
+  && (studentMe.json?.data?.participations || []).every((entry) => entry.participant.kind === 'student'),
+  studentMe.text?.slice(0, 160));
+
+// Invitation audience: members-only and guests-only are both closed to a student.
+const studentInviteGame = await studentCall('POST', '/api/sampling/games',
+  { title: 'Invite Only', totalNumbers: 4, teamNames: ['Solo'] }, studentToken);
+const studentInviteId = Number(studentInviteGame.json?.data?.game?.id || 0);
+await studentCall('PATCH', `/api/sampling/games/${studentInviteId}/registration`, { mode: 'invitation' }, studentToken);
+const membersInvite = await studentCall('POST', `/api/sampling/games/${studentInviteId}/invitations`,
+  { kind: 'private', audience: 'members', label: 'Staff only' }, studentToken);
+const inviteTokenOf = (response) => String(response.json?.data?.invitation?.link || '').split('/').pop() || '';
+const membersInviteToken = inviteTokenOf(membersInvite);
+check('a student-owned game can issue a members-only invitation',
+  membersInvite.status === 200 && membersInviteToken.length > 0, membersInvite.text?.slice(0, 160));
+check('a class student is refused by a members-only invitation',
+  (await studentCall('POST', `/api/sampling/share/${membersInviteToken}/join`, { displayName: 'Ama Student' }, studentToken)).status === 403);
+const guestsInvite = await studentCall('POST', `/api/sampling/games/${studentInviteId}/invitations`,
+  { kind: 'private', audience: 'anyone', label: 'Class link' }, studentToken);
+check('a student can still join an anyone invitation to a student-owned game',
+  (await studentCall('POST', `/api/sampling/share/${inviteTokenOf(guestsInvite)}/join`,
+    { displayName: 'Kofi Student' }, otherStudentToken)).status === 200);
+
+// -- member and guest surfaces are untouched ---------------------------------
+check('a member still owns and manages their own game as before',
+  (await memberCall('GET', `/api/sampling/games/${studentJoinId}`, undefined, ownerToken)).status === 200);
+check('the member column still records the member owner',
+  Number(q1('SELECT owner_user_id FROM sampling_games WHERE id = ?', studentJoinId).owner_user_id)
+  === Number(q1('SELECT id FROM users WHERE email = ?', 'sam.organizer@example.com').id));
+check('the student session never becomes a bearer token',
+  (await call('GET', '/api/sampling/games', undefined, { Authorization: `Bearer ${studentToken}` })).status === 401);
 
 
 // ===========================================================================

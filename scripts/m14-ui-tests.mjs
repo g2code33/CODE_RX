@@ -276,7 +276,7 @@ check('the schema is additive only', !/DROP |ALTER TABLE/.test(storageSchema + s
 check('the new schema is part of the one bootstrapped SCHEMA',
   /STORAGE_SCHEMA/.test(read('functions/lib/schema.ts')) && /SAMPLING_SPLASH_SCHEMA/.test(read('functions/lib/schema.ts')));
 check('the schema version was bumped with the tables',
-  /VAULT_SCHEMA_VERSION = '2027-01-06-sampling-splash-and-storage-v1'/.test(read('functions/lib/schema.ts')));
+  /VAULT_SCHEMA_VERSION = '2027-01-07-sampling-student-actors-v1'/.test(read('functions/lib/schema.ts')));
 const sqlLines = (storageSchema + splashSchema).split('\n')
   .filter((line) => /^\s*(CREATE|--|\(|INDEX|UNIQUE)/.test(line));
 check('no SQL comment or statement inside the template literals carries a backtick',
