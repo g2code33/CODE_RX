@@ -35,7 +35,8 @@
     "test:m14": "npm run test:storage && npm run test:storage-ui",
     "vapid:generate": "node scripts/generate-vapid-keys.mjs",
     "vapid:set": "node scripts/set-vapid-secrets.mjs",
-    "vapid:status": "node scripts/check-push-setup.mjs"
+    "vapid:status": "node scripts/check-push-setup.mjs",
+    "test:m15-browser": "node scripts/m15-browser-check.mjs"
   },
   "dependencies": {
     "@emailjs/browser": "^4.4.1",
