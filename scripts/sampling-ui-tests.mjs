@@ -541,7 +541,7 @@ check('claims have their own table with one claim per draw',
 check('a link expiry is a stored column with a live-database migration',
   /access_expires_at DATETIME/.test(schemaSrc) && /column: 'access_expires_at'/.test(platformSchema));
 check('the schema version records the spinning milestone',
-  /VAULT_SCHEMA_VERSION = '2027-01-05-sampling-flexible-spinning-v1'/.test(platformSchema));
+  /VAULT_SCHEMA_VERSION = '2027-01-06-sampling-splash-and-storage-v1'/.test(platformSchema));
 check('the claim is written in the same transaction as the draw',
   /claim_policy <> 'none'/.test(serviceSrc) && /INSERT INTO sampling_claims/.test(serviceSrc));
 check('the claim rules keep fulfilment out of the participant path',

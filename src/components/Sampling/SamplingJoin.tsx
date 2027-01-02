@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { SplashPublic } from '../SplashStudio/SplashPublic';
 import { ArrowLeft, Check, Copy, ShieldCheck, Ticket, Users } from 'lucide-react';
 import {
   copyText, samplingShare, type IdentityField, type JoinOutcome, type ShareDescriptor,
@@ -87,6 +88,10 @@ export const SamplingJoin = ({ token, onExit }: { token: string; onExit: () => v
         <button type="button" className="sampling-back" onClick={onExit} data-testid="sampling-join-back">
           <ArrowLeft className="h-3.5 w-3.5" /> Back
         </button>
+
+        {/* M14 — a share or invitation link shows the game's published Splash
+            above the form, so a guest knows what they are joining. */}
+        <SplashPublic surface={{ kind: 'share', token }} />
 
         {loading && <p className="sampling-stage-note" data-testid="sampling-join-loading">Opening the invitation…</p>}
 

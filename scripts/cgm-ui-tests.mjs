@@ -1174,7 +1174,7 @@ check('the class & group table count is pinned for the attention watermark',
   /cgm_phantom_attention/.test(src('functions/lib/cgm/schema.ts'))
   // The stamp moved with SAMPLING Phase 2's additive consignment columns; the
   // pin is maintained with the platform version, not frozen in the past.
-  && /2027-01-05-sampling-flexible-spinning-v1/.test(src('functions/lib/schema.ts')));
+  && /2027-01-06-sampling-splash-and-storage-v1/.test(src('functions/lib/schema.ts')));
 
 section("27. Moves & swaps: PHANTOM decides, and a decision stays visible");
 

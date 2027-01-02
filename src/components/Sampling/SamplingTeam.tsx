@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SplashPublic } from '../SplashStudio/SplashPublic';
 import { ArrowLeft, Check, Dices, Hourglass, Sparkles, Trophy, Users, Volume2, VolumeX, Zap } from 'lucide-react';
 import {
   newRequestId, readSpinKey, samplingTeam, writeSpinKey,
@@ -487,6 +488,11 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
           <h1 className="sampling-stage-title" data-testid="sampling-game-title">{game.title}</h1>
           {game.instructions && <p className="sampling-stage-instructions">{game.instructions}</p>}
         </div>
+
+        {/* M14 — the game's own Splash, read with this team's link. It renders
+            nothing at all when the organiser has not published one, so the stage
+            below is unchanged for every game that never uses it. */}
+        <SplashPublic surface={{ kind: 'team', token }} />
 
         {/* Turn state — the one thing a team looks at. */}
         {finished ? (

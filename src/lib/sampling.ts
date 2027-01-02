@@ -18,7 +18,9 @@ import { API_BASE } from './cloudflare';
 // Routes
 // ---------------------------------------------------------------------------
 
-export type SamplingGameView = 'monitor' | 'consignments';
+// M14: the Splash Studio is a third view of one game, reachable by its own
+// address so an organiser can keep it open beside the board.
+export type SamplingGameView = 'monitor' | 'consignments' | 'splash';
 
 export type SamplingRoute =
   | { page: 'home' }
@@ -38,8 +40,10 @@ export const parseSamplingHash = (hash: string): SamplingRoute | null => {
   if (kind === 'game') {
     const id = Number(decodeURIComponent(tail[0] || '').trim());
     if (!Number.isFinite(id) || id <= 0) return { page: 'home' };
-    // The consignment studio is a sub-view of one game, not a fourth page.
-    const view: SamplingGameView = String(tail[1] || '').trim() === 'consignments' ? 'consignments' : 'monitor';
+    // The consignment studio and the Splash Studio are sub-views of one game,
+    // not extra pages.
+    const sub = String(tail[1] || '').trim();
+    const view: SamplingGameView = sub === 'consignments' ? 'consignments' : sub === 'splash' ? 'splash' : 'monitor';
     return { page: 'game', id: Math.floor(id), view };
   }
   const value = decodeURIComponent(tail.join('/') || '').trim();
@@ -51,7 +55,9 @@ export const parseSamplingHash = (hash: string): SamplingRoute | null => {
 
 export const samplingHash = (route: SamplingRoute): string => {
   if (route.page === 'game') {
-    return route.view === 'consignments' ? `#sampling/game/${route.id}/consignments` : `#sampling/game/${route.id}`;
+    if (route.view === 'consignments') return `#sampling/game/${route.id}/consignments`;
+    if (route.view === 'splash') return `#sampling/game/${route.id}/splash`;
+    return `#sampling/game/${route.id}`;
   }
   if (route.page === 'team') return `#sampling/team/${route.token}`;
   if (route.page === 'join') return `#sampling/join/${route.token}`;
