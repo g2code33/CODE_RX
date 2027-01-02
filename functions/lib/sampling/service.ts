@@ -98,6 +98,14 @@ export interface GameRow {
   require_consignments: number;
   default_consignment_visibility: string;
   game_mode: string;
+  // M10/M11 registration policy (see sampling/participants.ts for the rules).
+  guest_identity_policy?: string | null;
+  registration_mode?: string | null;
+  registration_opens_at?: string | null;
+  registration_closes_at?: string | null;
+  max_participants?: number | null;
+  requires_approval?: number | null;
+  registration_closed?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -854,6 +862,13 @@ export const createGame = async (
   },
 ): Promise<CreatedGame> => {
   const db = env.DB;
+  // M9 — every game has exactly one accountable owner, and it is the identity
+  // the server authenticated. A null here would silently produce a
+  // Society-owned game, so creation refuses instead of guessing.
+  const ownerUserId = Number(input.owner.userId);
+  if (!Number.isInteger(ownerUserId) || ownerUserId <= 0) {
+    throw new Error('A game needs an authenticated owner.');
+  }
   const insert = await db.prepare(
     `INSERT INTO sampling_games
        (public_id, title, instructions, total_numbers, team_count, status, owner_user_id, owner_profile_id, organizer_label, current_turn, current_team_id)
@@ -864,7 +879,7 @@ export const createGame = async (
     input.instructions,
     input.totalNumbers,
     input.teamNames.length,
-    input.owner.userId,
+    ownerUserId,
     input.owner.profileId,
     input.owner.name.slice(0, 160),
   ).run();

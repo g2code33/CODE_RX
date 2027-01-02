@@ -23,7 +23,11 @@ export type SamplingGameView = 'monitor' | 'consignments';
 export type SamplingRoute =
   | { page: 'home' }
   | { page: 'game'; id: number; view?: SamplingGameView }
-  | { page: 'team'; token: string };
+  | { page: 'team'; token: string }
+  // M10/M11: a share link asks to join; a participant link is one person's own
+  // record. They are different credentials and therefore different routes.
+  | { page: 'join'; token: string }
+  | { page: 'me'; token: string };
 
 export const parseSamplingHash = (hash: string): SamplingRoute | null => {
   const raw = String(hash || '');
@@ -40,6 +44,8 @@ export const parseSamplingHash = (hash: string): SamplingRoute | null => {
   }
   const value = decodeURIComponent(tail.join('/') || '').trim();
   if (kind === 'team' && value) return { page: 'team', token: value };
+  if (kind === 'join' && value) return { page: 'join', token: value };
+  if (kind === 'me' && value) return { page: 'me', token: value };
   return { page: 'home' };
 };
 
@@ -48,6 +54,8 @@ export const samplingHash = (route: SamplingRoute): string => {
     return route.view === 'consignments' ? `#sampling/game/${route.id}/consignments` : `#sampling/game/${route.id}`;
   }
   if (route.page === 'team') return `#sampling/team/${route.token}`;
+  if (route.page === 'join') return `#sampling/join/${route.token}`;
+  if (route.page === 'me') return `#sampling/me/${route.token}`;
   return '#sampling';
 };
 
@@ -208,12 +216,209 @@ export interface OrganizerGameBundle {
   };
 }
 
+export type GameOwnership = 'society' | 'member';
+
+export interface OwnedGameSummary extends SamplingGameSummary {
+  ownership: GameOwnership;
+  isMine: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// M10–M12 — participants, identity policy, invitations and discovery
+// ---------------------------------------------------------------------------
+
+export type IdentityField = 'hidden' | 'optional' | 'required';
+
+export interface IdentityPolicy {
+  version: 1;
+  displayName: 'required';
+  phone: IdentityField;
+  email: IdentityField;
+}
+
+export type RegistrationMode = 'closed' | 'invitation' | 'open' | 'discovery';
+
+export interface RegistrationSettings {
+  mode: RegistrationMode;
+  opensAt: string | null;
+  closesAt: string | null;
+  maxParticipants: number | null;
+  requiresApproval: boolean;
+  closed: boolean;
+  identityPolicy: IdentityPolicy;
+}
+
+export interface RegistrationWindow {
+  open: boolean;
+  reason: string;
+}
+
+export type ParticipantStatus = 'pending' | 'active' | 'rejected' | 'removed';
+
+export interface OrganizerParticipant {
+  id: number;
+  kind: 'member' | 'guest';
+  displayName: string;
+  teamId: number | null;
+  teamName: string | null;
+  status: ParticipantStatus;
+  statusLabel: string;
+  email: string | null;
+  phone: string | null;
+  invited: number | null;
+  erased: boolean;
+  joinedAt: string | null;
+  approvedAt: string | null;
+}
+
+export interface InvitationView {
+  id: number;
+  kind: 'private' | 'restricted' | 'open';
+  label: string | null;
+  audience: 'anyone' | 'members' | 'guests';
+  maxUses: number | null;
+  uses: number;
+  requiresApproval: boolean;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  hint: string;
+  state: 'active' | 'revoked' | 'expired' | 'exhausted';
+  link: string | null;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+export interface RegistrationPanel {
+  settings: RegistrationSettings;
+  window: RegistrationWindow;
+  participants: OrganizerParticipant[];
+  invitations: InvitationView[];
+}
+
+export interface ShareDescriptor {
+  game: {
+    id: number;
+    title: string;
+    instructions: string | null;
+    status: string;
+    teamCount: number;
+    totalNumbers: number;
+    drawnCount: number;
+  };
+  organizerLabel: string;
+  identityPolicy: IdentityPolicy;
+  registration: {
+    mode: RegistrationMode;
+    open: boolean;
+    reason: string;
+    requiresApproval: boolean;
+    closesAt: string | null;
+    seatsLeft: number | null;
+  };
+  invitation: {
+    id: number;
+    kind: string;
+    label: string | null;
+    audience: string;
+    requiresApproval: boolean;
+    expiresAt: string | null;
+  } | null;
+  viewer: { kind: 'member' | 'guest'; name: string | null };
+  alreadyJoined: boolean;
+}
+
+export interface ParticipantSelf {
+  id: number;
+  kind: 'member' | 'guest';
+  displayName: string;
+  teamId: number | null;
+  teamName: string | null;
+  status: ParticipantStatus;
+  statusLabel: string;
+  email: string | null;
+  phone: string | null;
+  erased: boolean;
+  joinedAt: string | null;
+}
+
+export interface ParticipantClaim {
+  id: number;
+  number: number;
+  title: string;
+  categoryLabel: string;
+  status: ClaimStatus;
+  statusLabel: string;
+  awardedAt: string;
+  expiresAt: string | null;
+  verificationRequired: boolean;
+}
+
+export interface ParticipantBundle {
+  game: {
+    id: number;
+    title: string;
+    instructions: string | null;
+    status: string;
+    totalNumbers: number;
+    drawnCount: number;
+    teamCount: number;
+    organizerLabel: string;
+  };
+  participant: ParticipantSelf;
+  team: { id: number; name: string; position: number; status: string } | null;
+  draws: Array<{ number: number; turn: number; drawnAt: string }>;
+  claims: ParticipantClaim[];
+  claimSummary: ClaimsSummary;
+  canParticipate: boolean;
+}
+
+export interface JoinOutcome {
+  participant?: number;
+  status: ParticipantStatus;
+  replayed: boolean;
+  approvalRequired: boolean;
+  team: { id: number; name: string } | null;
+  token?: string;
+  participantLink: string;
+  bundle: ParticipantBundle;
+}
+
+export interface DiscoveredGame {
+  id: number;
+  title: string;
+  instructions: string | null;
+  status: string;
+  organizerLabel: string;
+  teamCount: number;
+  totalNumbers: number;
+  drawnCount: number;
+  registrationClosesAt: string | null;
+  requiresApproval: boolean;
+  seatsLeft: number | null;
+  joinedStatus: ParticipantStatus | null;
+}
+
+export interface MyParticipation {
+  game: {
+    id: number;
+    title: string;
+    status: string;
+    totalNumbers: number;
+    drawnCount: number;
+    organizerLabel: string;
+  };
+  participant: ParticipantSelf;
+}
+
 export interface SamplingWorkspace {
-  games: SamplingGameSummary[];
-  active: SamplingGameSummary[];
-  previous: SamplingGameSummary[];
+  games: OwnedGameSummary[];
+  myGames: OwnedGameSummary[];
+  active: OwnedGameSummary[];
+  previous: OwnedGameSummary[];
+  joined: MyParticipation[];
   organizer: string;
   isPhantom: boolean;
+  canCreate: boolean;
 }
 
 export interface CoverageReport {
@@ -505,10 +710,69 @@ export const sampling = {
       `/api/sampling/games/${id}/consignments/preview${teamId ? `?teamId=${teamId}` : ''}`,
     ),
 
+  // --- M10/M11 registration, participants, invitations ----------------
+  registration: (id: number) => memberRequest<RegistrationPanel>(`/api/sampling/games/${id}/registration`),
+  setRegistration: (id: number, body: Partial<RegistrationSettings> & { mode?: RegistrationMode }) =>
+    memberRequest<{ settings: RegistrationSettings; window: RegistrationWindow }>(
+      `/api/sampling/games/${id}/registration`, { method: 'PATCH', body },
+    ),
+  participants: (id: number) =>
+    memberRequest<{ participants: OrganizerParticipant[]; settings: RegistrationSettings }>(
+      `/api/sampling/games/${id}/participants`,
+    ),
+  setParticipantStatus: (id: number, participantId: number, status: ParticipantStatus) =>
+    memberRequest<{ participants: OrganizerParticipant[] }>(
+      `/api/sampling/games/${id}/participants/${participantId}`, { method: 'PATCH', body: { status } },
+    ),
+  eraseParticipant: (id: number, participantId: number) =>
+    memberRequest<{ participants: OrganizerParticipant[] }>(
+      `/api/sampling/games/${id}/participants/${participantId}/erase`, { method: 'POST', body: {} },
+    ),
+  rotateParticipantCredential: (id: number, participantId: number) =>
+    memberRequest<{ token: string; link: string }>(
+      `/api/sampling/games/${id}/participants/${participantId}/credential`, { method: 'POST', body: {} },
+    ),
+  invitations: (id: number) =>
+    memberRequest<{ invitations: InvitationView[]; settings: RegistrationSettings }>(
+      `/api/sampling/games/${id}/invitations`,
+    ),
+  createInvitation: (id: number, body: {
+    kind: 'private' | 'restricted' | 'open';
+    label?: string;
+    audience?: 'anyone' | 'members' | 'guests';
+    maxUses?: number | null;
+    expiresAt?: string | null;
+    requiresApproval?: boolean;
+  }) => memberRequest<{ invitation: InvitationView; invitations: InvitationView[] }>(
+    `/api/sampling/games/${id}/invitations`, { method: 'POST', body },
+  ),
+  revokeInvitation: (id: number, invitationId: number) =>
+    memberRequest<{ invitations: InvitationView[] }>(
+      `/api/sampling/games/${id}/invitations/${invitationId}/revoke`, { method: 'POST', body: {} },
+    ),
+  discover: () => memberRequest<{ games: DiscoveredGame[]; participations: MyParticipation[] }>('/api/sampling/discover'),
+  joinGame: (id: number, body: { displayName?: string; email?: string; phone?: string } = {}) =>
+    memberRequest<JoinOutcome>(`/api/sampling/games/${id}/join`, { method: 'POST', body }),
+  me: () => memberRequest<{ participations: MyParticipation[]; canCreate: boolean }>('/api/sampling/me'),
+
   exportCsv: async (id: number): Promise<string> => {
     const token = await memberToken();
     return request<string>(`/api/sampling/games/${id}/export?format=csv`, { token, raw: true, timeout: 30_000 });
   },
+};
+
+// ---------------------------------------------------------------------------
+// Share + participant surfaces — credential in the URL, no member token
+// ---------------------------------------------------------------------------
+
+export const samplingShare = {
+  view: (token: string) => request<ShareDescriptor>(`/api/sampling/share/${encodeURIComponent(token)}`),
+  join: (token: string, body: { displayName: string; email?: string; phone?: string }) =>
+    request<JoinOutcome>(`/api/sampling/share/${encodeURIComponent(token)}/join`, { method: 'POST', body }),
+};
+
+export const samplingParticipant = {
+  view: (token: string) => request<ParticipantBundle>(`/api/sampling/participant/${encodeURIComponent(token)}`),
 };
 
 // ---------------------------------------------------------------------------
