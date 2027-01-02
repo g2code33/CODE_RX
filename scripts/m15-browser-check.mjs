@@ -661,11 +661,19 @@ check('signing out clears the platform session from the device',
 check('the portal returns to its own sign-in screen after signing out',
   await studentPage.waitForElement(() => studentPage.window.document.querySelector('#cgm-passkey'), 20_000),
   studentPage.body().slice(0, 200));
-const afterLogout = await fetch(`${BASE}/api/sampling/games`, {
-  headers: { 'X-Code-Rx-Student-Session': studentLogin.token, 'cf-connecting-ip': '198.18.210.13' },
-});
+// Signing out revokes the session on the server; the call is asynchronous, so the
+// harness waits for the revocation to land instead of racing it.
+let afterLogoutStatus = 0;
+for (let attempt = 0; attempt < 20; attempt += 1) {
+  const probe = await fetch(`${BASE}/api/sampling/games`, {
+    headers: { 'X-Code-Rx-Student-Session': studentLogin.token, 'cf-connecting-ip': '198.18.210.13' },
+  });
+  afterLogoutStatus = probe.status;
+  if (afterLogoutStatus === 401) break;
+  await new Promise((resolve) => setTimeout(resolve, 500));
+}
 check('the signed-out session is refused by the server, not just hidden by the browser',
-  afterLogout.status === 401, `status ${afterLogout.status}`);
+  afterLogoutStatus === 401, `status ${afterLogoutStatus}`);
 const afterLogoutPortal = await boot('/#class-groups/student', { label: 'student after logout' });
 check('a browser without a session sees the student sign-in and no SAMPLING dashboard',
   await afterLogoutPortal.waitForElement(() => afterLogoutPortal.window.document.querySelector('#cgm-passkey'), 30_000)
@@ -698,6 +706,60 @@ check('the ended session shows no SAMPLING data at all',
 check('the ended state never becomes a member login and never a guest downgrade',
   !expiredPage.testId('sampling-signin') && !/Continue as a guest/i.test(expiredPage.body()));
 expiredPage.close();
+
+
+// ---------------------------------------------------------------------------
+section('17. M16 — a team that already exists can be renamed, alone and together');
+// ---------------------------------------------------------------------------
+const editableGame = await boot(`/#sampling/game/${createdId}`, { token: memberToken, user: memberBadge, label: 'game monitor' });
+check('the organiser opens the monitor for their game',
+  await editableGame.waitForElement(() => editableGame.testId('sampling-team-edit-tools') || editableGame.testId('sampling-teams-editor'), 30_000),
+  editableGame.body().slice(0, 240));
+
+const openEditor = await editableGame.click('sampling-teams-edit-toggle');
+check('the whole team list opens in one editor', Boolean(openEditor)
+  && Boolean(await editableGame.waitForElement(() => editableGame.testId('sampling-teams-editor-form'), 10_000)));
+
+const teamsNow = (await api('GET', `/api/sampling/games/${createdId}`, undefined, memberToken)).json?.data?.teams || [];
+check('the game really has teams to edit', teamsNow.length >= 2, `${teamsNow.length} teams`);
+const firstTeam = teamsNow[0];
+const secondTeam = teamsNow[1];
+
+const bulkInput = await editableGame.waitForElement(() => editableGame.testId(`sampling-bulk-name-${firstTeam.id}`), 10_000);
+editableGame.setNativeValue(bulkInput, 'Renamed In The Browser');
+editableGame.click('sampling-teams-save');
+check('saving the whole list reports what changed',
+  await editableGame.waitForElement(() => /updated\./.test(editableGame.body()), 20_000),
+  editableGame.body().slice(0, 240));
+const afterBulk = (await api('GET', `/api/sampling/games/${createdId}`, undefined, memberToken)).json?.data?.teams || [];
+check('the rename reached the server, not just the screen',
+  (afterBulk.find((team) => Number(team.id) === Number(firstTeam.id)) || {}).name === 'Renamed In The Browser');
+check('the team that was not touched kept its name',
+  (afterBulk.find((team) => Number(team.id) === Number(secondTeam.id)) || {}).name === secondTeam.name);
+check('the screen shows the new name without a reload',
+  await editableGame.waitForElement(() => editableGame.body().includes('Renamed In The Browser'), 15_000),
+  editableGame.body().slice(0, 240));
+
+// A single team can be edited on its own card, including the link's expiry.
+editableGame.click('sampling-teams-edit-toggle');
+await editableGame.click(`sampling-team-edit-${secondTeam.id}`);
+const singleInput = await editableGame.waitForElement(() => editableGame.testId(`sampling-team-name-${secondTeam.id}`), 10_000);
+check('each team card carries its own edit form', Boolean(singleInput));
+if (singleInput) editableGame.setNativeValue(singleInput, 'Only This One');
+await editableGame.click(`sampling-team-save-${secondTeam.id}`);
+check('saving one team says which name it took',
+  await editableGame.waitForElement(() => /Team renamed to/.test(editableGame.body()), 20_000),
+  editableGame.body().slice(0, 240));
+const afterSingle = (await api('GET', `/api/sampling/games/${createdId}`, undefined, memberToken)).json?.data?.teams || [];
+check('the single-team rename reached the server',
+  (afterSingle.find((team) => Number(team.id) === Number(secondTeam.id)) || {}).name === 'Only This One');
+check('and the first team name was left alone',
+  (afterSingle.find((team) => Number(team.id) === Number(firstTeam.id)) || {}).name === 'Renamed In The Browser');
+const historyAfterRename = (await api('GET', `/api/sampling/games/${createdId}/history`, undefined, memberToken)).json?.data?.events || [];
+check('both renames are on the game history',
+  historyAfterRename.filter((event) => event.action === 'team_renamed').length >= 2,
+  `${historyAfterRename.filter((event) => event.action === 'team_renamed').length} rename events`);
+editableGame.close();
 
 // ---------------------------------------------------------------------------
 console.log(`\nM15 BROWSER CHECK: ${passed} passed, ${failures.length} failed`);

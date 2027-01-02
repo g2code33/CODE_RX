@@ -1027,6 +1027,67 @@ check('the student badge shows the verified name, never a token',
 check('the student door is told the actor explicitly, not inferred in the component',
   /actor="student"/.test(studentPortal) && /actor = 'member'/.test(portalShell));
 
+
+// ===========================================================================
+section('21. M16 — teams that already exist can be edited');
+
+const workspaceUi = src('src/components/Sampling/SamplingWorkspace.tsx');
+
+check('the server exposes one edit route for a team and one for the whole list',
+  /app\.patch\('\/api\/sampling\/games\/:id\/teams\/:teamId'/.test(routesSrc)
+  && /app\.patch\('\/api\/sampling\/games\/:id\/teams'/.test(routesSrc));
+const teamEditRoutes = [...routesSrc.matchAll(/app\.patch\('(\/api\/sampling\/games\/:id\/teams[^']*)'[\s\S]{0,300}?withManagedGame\(c\)/g)]
+  .map((match) => match[1]);
+check('every team edit route goes through the same ownership gate as the other organiser actions',
+  teamEditRoutes.includes('/api/sampling/games/:id/teams/:teamId')
+  && teamEditRoutes.includes('/api/sampling/games/:id/teams')
+  && teamEditRoutes.includes('/api/sampling/games/:id/teams/:teamId/access'),
+  teamEditRoutes.join(','));
+check('a rename is validated by the same rules a new game follows',
+  /SAMPLING_LIMITS\.maxTeamName/.test(serviceSrc)
+  && /Two teams are both called “\$\{name\}”/.test(serviceSrc)
+  && /Give the team a name/.test(serviceSrc));
+check('names are compared over the final state of the game, not just the edited rows',
+  /const finalNames = new Map<number, string>\(\)/.test(serviceSrc)
+  && /finalNames\.set\(Number\(team\.id\), names\.get\(Number\(team\.id\)\) \?\? String\(team\.name\)\)/.test(serviceSrc));
+check('a bulk edit is applied in one transaction, or not at all',
+  /await db\.batch\(statements\)/.test(serviceSrc)
+  && /if \(!statements\.length\) return \{ ok: true, changed: \[\] \}/.test(serviceSrc));
+check('the edit only ever writes name and expiry on a team of that game',
+  /UPDATE sampling_teams SET name = \?, access_expires_at = \?, updated_at = CURRENT_TIMESTAMP WHERE id = \? AND game_id = \?/.test(serviceSrc)
+  && !/UPDATE sampling_teams SET[^`]*token_hash/.test(serviceSrc));
+check('an archived game is history, so its teams cannot be edited',
+  /if \(game\.archived_at\) \{\s*return \{ ok: false, message: 'This game is archived\./.test(serviceSrc));
+check('every edit reaches the game history and the platform audit trail',
+  /'team_renamed'/.test(routesSrc) && /auditOrganizer\(c, managed\.organizer, 'team_renamed'/.test(routesSrc)
+  && /recordEvent\(c\.env\.DB, Number\(managed\.game\.id\), 'team_renamed'/.test(routesSrc));
+check('the browser client calls those two routes and nothing else',
+  /updateTeam: \(id: number, teamId: number, edit: \{ name\?: string; accessExpiresAt\?: string \}\)/.test(samplingClient)
+  && /updateTeams: \(id: number, teams: Array<\{ id: number; name\?: string; accessExpiresAt\?: string \}>\)/.test(samplingClient)
+  && /`\/api\/sampling\/games\/\$\{id\}\/teams\/\$\{teamId\}`/.test(samplingClient)
+  && /`\/api\/sampling\/games\/\$\{id\}\/teams`/.test(samplingClient));
+check('each team card offers its own edit form',
+  /data-testid=\{`sampling-team-edit-\$\{team\.id\}`\}/.test(workspaceUi)
+  && /data-testid=\{`sampling-team-name-\$\{team\.id\}`\}/.test(workspaceUi)
+  && /data-testid=\{`sampling-team-save-\$\{team\.id\}`\}/.test(workspaceUi));
+check('the whole list can be edited in one form',
+  /data-testid="sampling-teams-edit-toggle"/.test(workspaceUi)
+  && /data-testid=\{`sampling-bulk-name-\$\{row\.id\}`\}/.test(workspaceUi)
+  && /data-testid="sampling-teams-save"/.test(workspaceUi)
+  && /data-testid="sampling-teams-reset"/.test(workspaceUi));
+check('only changed teams are sent, so an untouched team is never rewritten',
+  /const dirty = rows\.filter\(\(row\) => \{/.test(workspaceUi)
+  && /row\.name !== team\.name \? \{ name: row\.name \} : \{\}/.test(workspaceUi.replace(/\n\s*/g, ' '))
+  && /row\.expiry !== currentExpiry \? \{ accessExpiresAt: row\.expiry \} : \{\}/.test(workspaceUi.replace(/\n\s*/g, ' ')));
+check('the editor is disabled on an archived game',
+  /disabled=\{Boolean\(archived\)\}/.test(workspaceUi)
+  && /disabled=\{Boolean\(archived\) \|\| team\.status === 'revoked'\}/.test(workspaceUi));
+check('the organiser is told what changed, in words',
+  /Team renamed to “\$\{renamed\.name\}”\./.test(workspaceUi)
+  && /\$\{result\.changed\.length\} team\$\{result\.changed\.length === 1 \? '' : 's'\} updated\./.test(workspaceUi));
+check('the editor never mints or rotates a link',
+  !/regenerate|newTeamToken/.test(workspaceUi.slice(workspaceUi.indexOf('const TeamsEditor'), workspaceUi.indexOf('const TeamProgress'))));
+
 // ===========================================================================
 console.log(`\nSAMPLING UI TESTS: ${passed} passed, ${failures.length} failed`);
 if (failures.length) {
