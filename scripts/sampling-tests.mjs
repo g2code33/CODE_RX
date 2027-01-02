@@ -205,7 +205,7 @@ check('the sampling tables exist (phase 1 + M2 + M3 + M10/M11)',
   JSON.stringify(samplingTables) === JSON.stringify([
     'sampling_bulk_plans', 'sampling_claims', 'sampling_consignments', 'sampling_draws',
     'sampling_events', 'sampling_games', 'sampling_invitations', 'sampling_number_consignments',
-    'sampling_participants', 'sampling_teams',
+    'sampling_participants', 'sampling_spin_approvals', 'sampling_teams',
   ]),
   samplingTables.join(','));
 check('a member can hold only one participation per game (partial unique index)',
@@ -1694,6 +1694,409 @@ check('a participant id from another game is a 404, not a cross-game read',
   (await memberCall('PATCH', `/api/sampling/games/${gated}/participants/${otherJoin.json?.data?.participant}`, { status: 'active' }, ownerToken)).status === 404);
 check('a participant from another game cannot be erased through this game\'s id either',
   (await memberCall('POST', `/api/sampling/games/${guestGame}/participants/${chidiId}/erase`, {}, ownerToken)).status === 404);
+
+
+// ===========================================================================
+// M13 — flexible team spinning
+// ===========================================================================
+// One helper creates a live game with a policy, so every section below plays a
+// real game over the real API rather than poking at the service.
+const newSpinGame = async (options = {}) => {
+  const body = {
+    title: options.title || `Flex ${Math.random().toString(36).slice(2, 8)}`,
+    totalNumbers: options.totalNumbers ?? 12,
+    teamNames: options.teams || ['Alpha', 'Beta', 'Gamma'],
+  };
+  if (options.policy !== undefined) body.spinPolicy = options.policy;
+  const created = await memberCall('POST', '/api/sampling/games', body, ownerToken);
+  const id = Number(created.json?.data?.game?.id);
+  const tokens = (created.json?.data?.teams || []).map((team) => String(team.link).split('#sampling/team/')[1]);
+  return { created, id, tokens, spin: (index, key) => teamCall('POST', `/api/sampling/team/${tokens[index]}/spin`, key ? { requestId: key } : {}) };
+};
+
+const startSpinGame = (id) => memberCall('POST', `/api/sampling/games/${id}/start`, {}, ownerToken);
+
+section('18. M13 — the spinning rules are validated, versioned and backward compatible');
+
+const defaultGame = await newSpinGame();
+check('a game created without rules carries the shipped policy',
+  defaultGame.created.json?.data?.game?.spinning?.anytime === false
+  && defaultGame.created.json?.data?.game?.spinning?.maxSpins === null
+  && Array.isArray(defaultGame.created.json?.data?.game?.spinning?.conditions)
+  && defaultGame.created.json.data.game.spinning.conditions.length === 0,
+  defaultGame.created.text?.slice(0, 200));
+check('the policy is stored as a versioned document',
+  JSON.parse(String(q1('SELECT spin_policy FROM sampling_games WHERE id = ?', defaultGame.id).spin_policy)).version === 1);
+check('every existing game row reads as turn order with no limit (backward compatibility)',
+  q('SELECT spin_policy FROM sampling_games WHERE spin_policy IS NOT NULL')
+    .every((row) => JSON.parse(row.spin_policy).anytime === false
+      && JSON.parse(row.spin_policy).maxSpins === null));
+
+const anytimeGame = await newSpinGame({ policy: { anytime: true, maxSpins: 3 } });
+check('a game can be created with spin-anytime on and a maximum',
+  anytimeGame.created.status === 200
+  && anytimeGame.created.json?.data?.game?.spinning?.anytime === true
+  && anytimeGame.created.json?.data?.game?.spinning?.maxSpins === 3,
+  anytimeGame.created.text?.slice(0, 200));
+check('creation with rules is recorded in the game history',
+  Boolean(q1("SELECT id FROM sampling_events WHERE game_id = ? AND action = 'spin_policy_updated'", anytimeGame.id)));
+
+const badAnyTime = await memberCall('POST', '/api/sampling/games',
+  { title: 'Bad', totalNumbers: 10, teamNames: ['A'], spinPolicy: { anytime: 'maybe' } }, ownerToken);
+check('a non-boolean spin-anytime value is refused', badAnyTime.status === 400, `status ${badAnyTime.status}`);
+
+for (const [label, value] of [['zero', 0], ['negative', -3], ['fractional', 2.5], ['text', 'lots']]) {
+  const bad = await memberCall('POST', '/api/sampling/games',
+    { title: `Bad ${label}`, totalNumbers: 10, teamNames: ['A'], spinPolicy: { maxSpins: value } }, ownerToken);
+  check(`a ${label} maximum is refused rather than read as unlimited`, bad.status === 400, `${label} → ${bad.status}`);
+}
+const tooBig = await memberCall('POST', '/api/sampling/games',
+  { title: 'Too big', totalNumbers: 10, teamNames: ['A'], spinPolicy: { maxSpins: 11 } }, ownerToken);
+check('a maximum larger than the number pool is refused', tooBig.status === 400 && /cannot spin more than/i.test(tooBig.json?.error || ''),
+  tooBig.text?.slice(0, 160));
+const unknownCondition = await memberCall('POST', '/api/sampling/games',
+  { title: 'Unknown', totalNumbers: 10, teamNames: ['A'], spinPolicy: { conditions: [{ type: 'weather_is_nice' }] } }, ownerToken);
+check('an unsupported condition type is refused, not ignored', unknownCondition.status === 400, `status ${unknownCondition.status}`);
+const taskCondition = await memberCall('POST', '/api/sampling/games',
+  { title: 'Task', totalNumbers: 10, teamNames: ['A'], spinPolicy: { conditions: [{ type: 'previous_task_completed' }] } }, ownerToken);
+check('a task condition is refused because SAMPLING has no task engine',
+  taskCondition.status === 400 && /not supported/i.test(taskCondition.json?.error || ''), taskCondition.text?.slice(0, 160));
+const shortWait = await memberCall('POST', '/api/sampling/games',
+  { title: 'Wait', totalNumbers: 10, teamNames: ['A'], spinPolicy: { conditions: [{ type: 'min_wait_seconds', seconds: 1 }] } }, ownerToken);
+check('a waiting period below the floor is refused', shortWait.status === 400, `status ${shortWait.status}`);
+const badMode = await memberCall('POST', '/api/sampling/games',
+  { title: 'Mode', totalNumbers: 10, teamNames: ['A'], spinPolicy: { conditionMode: 'either' } }, ownerToken);
+check('an unknown condition mode is refused', badMode.status === 400, `status ${badMode.status}`);
+const duplicate = await memberCall('POST', '/api/sampling/games',
+  { title: 'Dup', totalNumbers: 10, teamNames: ['A'], spinPolicy: { conditions: [{ type: 'another_team_spun' }, { type: 'another_team_spun' }] } }, ownerToken);
+check('the same condition twice is refused', duplicate.status === 400, `status ${duplicate.status}`);
+check('a refused policy creates no game at all',
+  Number(q1("SELECT COUNT(*) c FROM sampling_games WHERE title IN ('Bad zero','Task','Unknown')").c) === 0);
+
+const liveRules = await newSpinGame();
+const savedRules = await memberCall('PATCH', `/api/sampling/games/${liveRules.id}/spin-policy`,
+  { anytime: true, maxSpins: 2, conditionMode: 'any', conditions: [{ type: 'another_team_spun' }, { type: 'min_wait_seconds', seconds: 10 }] }, ownerToken);
+check('the organiser can change the rules of a game that has not started', savedRules.status === 200
+  && savedRules.json?.data?.game?.spinning?.anytime === true
+  && savedRules.json?.data?.game?.spinning?.maxSpins === 2
+  && savedRules.json?.data?.game?.spinning?.conditionMode === 'any', savedRules.text?.slice(0, 200));
+check('the saved rules are in the history with the organiser named',
+  Boolean(q1("SELECT id FROM sampling_events WHERE game_id = ? AND action='spin_policy_updated' AND actor_label = 'Sam Organizer'", liveRules.id)));
+check('the rules summary is plain language, not internals',
+  typeof savedRules.json?.data?.game?.spinning?.summary === 'string'
+  && !/conditionMode|policy_snapshot/.test(String(savedRules.json?.data?.game?.spinning?.summary)));
+
+section('19. M13 — spin-anytime lets a team spin out of turn, and only when it is eligible');
+
+const uptoUs = await newSpinGame({ policy: { anytime: true } });
+await startSpinGame(uptoUs.id);
+const betaFirst = await uptoUs.spin(1, 'anytime-b-1');
+check('with spin-anytime on, Team Beta may spin while it is Team Alpha’s turn',
+  betaFirst.status === 200 && Number(betaFirst.json?.data?.draw?.teamId) === Number(q1('SELECT id FROM sampling_teams WHERE game_id=? AND position=2', uptoUs.id).id)
+  , betaFirst.text?.slice(0, 200));
+check('the turn pointer is not rewritten by an out-of-turn spin',
+  Number(q1('SELECT current_team_id FROM sampling_games WHERE id = ?', uptoUs.id).current_team_id)
+  === Number(q1('SELECT id FROM sampling_teams WHERE game_id=? AND position=1', uptoUs.id).id));
+check('the spin still consumed exactly one number and one sequence position',
+  Number(q1('SELECT COUNT(*) c FROM sampling_draws WHERE game_id = ?', uptoUs.id).c) === 1
+  && Number(q1('SELECT current_turn FROM sampling_games WHERE id = ?', uptoUs.id).current_turn) === 1);
+const gammaSecond = await uptoUs.spin(2, 'anytime-g-1');
+check('and Team Gamma may spin next without waiting for a turn',
+  gammaSecond.status === 200, gammaSecond.text?.slice(0, 160));
+const uptoView = await teamCall('GET', `/api/sampling/team/${uptoUs.tokens[0]}`);
+check('the team screen states that any team may spin anytime',
+  uptoView.json?.data?.spin?.anytime === true
+  && /any team may spin/i.test(String(uptoView.json?.data?.game?.spinning?.summary || '')));
+check('and it does not claim it is waiting for a turn',
+  uptoView.json?.data?.spin?.turnRequired === false
+  && (uptoView.json?.data?.spin?.reasons || []).every((reason) => reason.code !== 'WAITING_FOR_TURN'));
+
+const orderedGame = await newSpinGame({ policy: { anytime: false } });
+await startSpinGame(orderedGame.id);
+const outOfTurn = await orderedGame.spin(1, 'ordered-b-1');
+check('with spin-anytime off the shipped turn order is still enforced',
+  outOfTurn.status === 409 && outOfTurn.json?.reason === 'WAITING_FOR_TURN', outOfTurn.text?.slice(0, 160));
+check('the refusal still reports the legacy code the old clients expect',
+  outOfTurn.json?.code === 'not_your_turn');
+check('and it carries the eligibility the screen needs to explain why',
+  outOfTurn.json?.eligibility?.code === 'WAITING_FOR_TURN'
+  && typeof outOfTurn.json?.eligibility?.message === 'string');
+check('nothing was written by the refused spin',
+  Number(q1('SELECT COUNT(*) c FROM sampling_draws WHERE game_id = ?', orderedGame.id).c) === 0);
+
+section('20. M13 — each team has its own counter, and a limit is a wall');
+
+const limited = await newSpinGame({ totalNumbers: 10, policy: { anytime: true, maxSpins: 2 } });
+await startSpinGame(limited.id);
+const firstL = await limited.spin(0, 'lim-a-1');
+const secondL = await limited.spin(0, 'lim-a-2');
+const thirdL = await limited.spin(0, 'lim-a-3');
+check('a team can reach its configured maximum', firstL.status === 200 && secondL.status === 200,
+  `${firstL.status}/${secondL.status}`);
+check('the spin after the maximum is refused with the limit named',
+  thirdL.status === 409 && thirdL.json?.reason === 'SPIN_LIMIT_REACHED' && thirdL.json?.code === 'limit',
+  thirdL.text?.slice(0, 180));
+check('the refusal says how many spins were allowed',
+  /2/.test(String(thirdL.json?.error || '')) && thirdL.json?.eligibility?.maxSpins === 2);
+check('the refused spin consumed nothing',
+  Number(q1('SELECT COUNT(*) c FROM sampling_draws WHERE game_id = ? AND team_id = (SELECT id FROM sampling_teams WHERE game_id=? AND position=1)', limited.id, limited.id).c) === 2);
+check('the stored counter agrees with the draw history',
+  Number(q1('SELECT draw_count FROM sampling_teams WHERE game_id=? AND position=1', limited.id).draw_count) === 2);
+const otherTeam = await limited.spin(1, 'lim-b-1');
+check('another team’s counter is independent of the exhausted team', otherTeam.status === 200);
+const otherView = await teamCall('GET', `/api/sampling/team/${limited.tokens[1]}`);
+check('a limited team can see its own remaining spins',
+  otherView.json?.data?.spin?.maxSpins === 2 && otherView.json?.data?.spin?.remaining === 1
+  && otherView.json?.data?.spin?.spinCount === 1);
+const exhaustedView = await teamCall('GET', `/api/sampling/team/${limited.tokens[0]}`);
+check('an exhausted team is told it has used all its spins',
+  exhaustedView.json?.data?.spin?.exhausted === true
+  && exhaustedView.json?.data?.spin?.remaining === 0
+  && exhaustedView.json?.data?.spin?.code === 'SPIN_LIMIT_REACHED');
+
+const unlimited = await newSpinGame({ totalNumbers: 10, policy: { anytime: true } });
+await startSpinGame(unlimited.id);
+const unlimitedSpins = [];
+for (let index = 0; index < 4; index += 1) unlimitedSpins.push(await unlimited.spin(0, `unl-a-${index}`));
+check('without a maximum a team may spin again and again',
+  unlimitedSpins.every((spin) => spin.status === 200), unlimitedSpins.map((spin) => spin.status).join(','));
+check('an unlimited team reports no artificial ceiling',
+  (await teamCall('GET', `/api/sampling/team/${unlimited.tokens[0]}`)).json?.data?.spin?.maxSpins === null);
+
+const failedCount = Number(q1('SELECT COUNT(*) c FROM sampling_draws WHERE game_id = ?', unlimited.id).c);
+await unlimited.spin(0, 'unl-a-3'); // duplicate request id — must replay, not draw
+check('a duplicate request produces no second spin', Number(q1('SELECT COUNT(*) c FROM sampling_draws WHERE game_id = ?', unlimited.id).c) === failedCount);
+
+const raced = await newSpinGame({ totalNumbers: 12, policy: { anytime: true, maxSpins: 1 } });
+await startSpinGame(raced.id);
+const m13RaceResults = await Promise.all([
+  raced.spin(0, 'race-a-1'), raced.spin(0, 'race-a-2'), raced.spin(0, 'race-a-3'),
+]);
+const m13RaceWins = m13RaceResults.filter((result) => result.status === 200).length;
+check('three simultaneous spins against a limit of 1 produce exactly one draw',
+  m13RaceWins === 1 && Number(q1('SELECT COUNT(*) c FROM sampling_draws WHERE game_id = ? AND team_id = (SELECT id FROM sampling_teams WHERE game_id=? AND position=1)', raced.id, raced.id).c) === 1,
+  `${m13RaceWins} wins`);
+
+const parallel = await newSpinGame({ totalNumbers: 12, policy: { anytime: true } });
+await startSpinGame(parallel.id);
+const m13ParallelResults = await Promise.all([parallel.spin(0, 'par-a'), parallel.spin(1, 'par-b'), parallel.spin(2, 'par-c')]);
+check('three different teams spinning at once all land, each once',
+  m13ParallelResults.every((result) => result.status === 200)
+  && Number(q1('SELECT COUNT(*) c FROM sampling_draws WHERE game_id = ?', parallel.id).c) === 3,
+  m13ParallelResults.map((result) => result.status).join(','));
+check('every one of those draws has a unique sequence position',
+  Number(q1('SELECT COUNT(DISTINCT turn_index) c FROM sampling_draws WHERE game_id = ?', parallel.id).c) === 3);
+
+section('21. M13 — next-spin conditions, ALL and ANY, and a first spin that is never blocked');
+
+// --- first spin is never blocked by a condition
+const firstSpinGame = await newSpinGame({
+  policy: { anytime: true, conditions: [{ type: 'organiser_approval' }, { type: 'another_team_spun' }] },
+});
+await startSpinGame(firstSpinGame.id);
+const firstEver = await firstSpinGame.spin(0, 'cond-first');
+check('the first spin is never blocked by previous-spin conditions', firstEver.status === 200, firstEver.text?.slice(0, 200));
+
+// --- organiser m13Approval
+const approvalGame = await newSpinGame({ policy: { anytime: true, conditions: [{ type: 'organiser_approval' }] } });
+await startSpinGame(approvalGame.id);
+const approvalFirst = await approvalGame.spin(0, 'appr-a-1');
+check('the first spin needs no m13Approval', approvalFirst.status === 200);
+const needApproval = await approvalGame.spin(0, 'appr-a-2');
+check('the next spin is refused until the organiser approves',
+  needApproval.status === 409 && needApproval.json?.reason === 'ORGANISER_APPROVAL_REQUIRED',
+  needApproval.text?.slice(0, 180));
+check('the team is told m13Approval is pending',
+  (await teamCall('GET', `/api/sampling/team/${approvalGame.tokens[0]}`)).json?.data?.spin?.approvalPending === true);
+const teamIdA = Number(q1('SELECT id FROM sampling_teams WHERE game_id=? AND position=1', approvalGame.id).id);
+const m13Approval = await memberCall('POST', `/api/sampling/games/${approvalGame.id}/teams/${teamIdA}/spin-approval`, {}, ownerToken);
+check('the organiser can approve that team’s next spin', m13Approval.status === 200 && m13Approval.json?.data?.approval?.teamId === teamIdA,
+  m13Approval.text?.slice(0, 160));
+check('the approval is recorded against the team’s previous spin',
+  Number(m13Approval.json?.data?.approval?.afterTurn) === 0);
+check('approving is in the game history',
+  Boolean(q1("SELECT id FROM sampling_events WHERE game_id=? AND action='spin_approval_granted'", approvalGame.id)));
+const approvedSpin = await approvalGame.spin(0, 'appr-a-3');
+check('the approved spin goes through', approvedSpin.status === 200, approvedSpin.text?.slice(0, 160));
+check('the approval was spent by that spin, not left lying around',
+  Number(q1('SELECT COUNT(*) c FROM sampling_spin_approvals WHERE game_id=? AND team_id=? AND consumed_draw_id IS NOT NULL', approvalGame.id, teamIdA).c) === 1);
+const afterSpend = await approvalGame.spin(0, 'appr-a-4');
+check('a spent approval does not authorise the next spin', afterSpend.status === 409 && afterSpend.json?.reason === 'ORGANISER_APPROVAL_REQUIRED');
+const secondApproval = await memberCall('POST', `/api/sampling/games/${approvalGame.id}/teams/${teamIdA}/spin-approval`, {}, ownerToken);
+check('a fresh approval is issued for the new position', secondApproval.status === 200);
+const m13Revoked = await memberCall('POST', `/api/sampling/games/${approvalGame.id}/teams/${teamIdA}/spin-approval/revoke`, {}, ownerToken);
+check('the organiser can withdraw an approval before it is used', m13Revoked.status === 200 && Number(m13Revoked.json?.data?.revoked) === 1);
+check('a withdrawn approval no longer authorises anything',
+  (await approvalGame.spin(0, 'appr-a-5')).json?.reason === 'ORGANISER_APPROVAL_REQUIRED');
+check('an m13Approval for one team cannot be used by another',
+  (await teamCall('GET', `/api/sampling/team/${approvalGame.tokens[1]}`)).json?.data?.spin?.approvalPending === true);
+
+// --- another team has spun
+const otherSpunGame = await newSpinGame({ policy: { anytime: true, conditions: [{ type: 'another_team_spun' }] } });
+await startSpinGame(otherSpunGame.id);
+await otherSpunGame.spin(0, 'ot-a-1');
+const needsOther = await otherSpunGame.spin(0, 'ot-a-2');
+check('a team must wait for another team to spin',
+  needsOther.status === 409 && needsOther.json?.reason === 'ANOTHER_TEAM_SPIN_REQUIRED', needsOther.text?.slice(0, 160));
+await otherSpunGame.spin(1, 'ot-b-1');
+const afterOther = await otherSpunGame.spin(0, 'ot-a-3');
+check('once another team has spun, the condition is satisfied', afterOther.status === 200, afterOther.text?.slice(0, 160));
+const needsOtherAgain = await otherSpunGame.spin(0, 'ot-a-4');
+check('and the condition is about the window since the team’s own last spin',
+  needsOtherAgain.status === 409 && needsOtherAgain.json?.reason === 'ANOTHER_TEAM_SPIN_REQUIRED');
+
+// --- minimum waiting period, on server time
+const waitGame = await newSpinGame({ policy: { anytime: true, conditions: [{ type: 'min_wait_seconds', seconds: 30 }] } });
+await startSpinGame(waitGame.id);
+await waitGame.spin(0, 'wait-a-1');
+const tooSoon = await waitGame.spin(0, 'wait-a-2');
+check('a waiting period blocks the next spin',
+  tooSoon.status === 409 && tooSoon.json?.reason === 'WAITING_PERIOD_NOT_ELAPSED', tooSoon.text?.slice(0, 160));
+check('the refusal says how long is left, from the server clock',
+  Number(tooSoon.json?.retryAfterSeconds) > 0 && Number(tooSoon.json?.retryAfterSeconds) <= 30);
+const waitView = await teamCall('GET', `/api/sampling/team/${waitGame.tokens[0]}`);
+check('the team screen shows the waiting period as unsatisfied',
+  (waitView.json?.data?.spin?.conditions || []).some((condition) => condition.type === 'min_wait_seconds' && condition.satisfied === false));
+const waitTeamId = Number(q1('SELECT id FROM sampling_teams WHERE game_id=? AND position=1', waitGame.id).id);
+sqlite.prepare("UPDATE sampling_draws SET drawn_at = datetime('now','-120 seconds') WHERE game_id = ? AND team_id = ?").run(waitGame.id, waitTeamId);
+const afterWait = await waitGame.spin(0, 'wait-a-3');
+check('once the server clock says the wait is over, the spin lands', afterWait.status === 200, afterWait.text?.slice(0, 160));
+
+// --- ALL versus ANY
+const allGame = await newSpinGame({
+  policy: {
+    anytime: true, conditionMode: 'all',
+    conditions: [{ type: 'another_team_spun' }, { type: 'min_wait_seconds', seconds: 60 }],
+  },
+});
+await startSpinGame(allGame.id);
+await allGame.spin(0, 'all-a-1');
+await allGame.spin(1, 'all-b-1'); // satisfies "another team spun" only
+const allBlocked = await allGame.spin(0, 'all-a-2');
+check('ALL requires every condition, so one satisfied is not enough',
+  allBlocked.status === 409 && allBlocked.json?.reason === 'WAITING_PERIOD_NOT_ELAPSED', allBlocked.text?.slice(0, 160));
+
+const anyGame = await newSpinGame({
+  policy: {
+    anytime: true, conditionMode: 'any',
+    conditions: [{ type: 'another_team_spun' }, { type: 'min_wait_seconds', seconds: 60 }],
+  },
+});
+await startSpinGame(anyGame.id);
+await anyGame.spin(0, 'any-a-1');
+const anyBlocked = await anyGame.spin(0, 'any-a-2');
+check('ANY still blocks while no condition is satisfied',
+  anyBlocked.status === 409, anyBlocked.text?.slice(0, 160));
+await anyGame.spin(1, 'any-b-1');
+const anyAllowed = await anyGame.spin(0, 'any-a-3');
+check('ANY allows the spin once a single condition is satisfied', anyAllowed.status === 200, anyAllowed.text?.slice(0, 160));
+
+// --- previous outcome resolved
+const outcomeGame = await newSpinGame({ totalNumbers: 2, policy: { anytime: true, conditions: [] } });
+for (const number of [1, 2]) {
+  const attached = await memberCall('PUT', `/api/sampling/games/${outcomeGame.id}/numbers/${number}/consignment`,
+    { title: `Claim reward ${number}`, claimPolicy: 'claim', visibility: 'hidden' }, ownerToken);
+  check(`a claimable reward can be attached to number ${number}`, attached.status === 200, attached.text?.slice(0, 160));
+}
+await startSpinGame(outcomeGame.id);
+const outcomeFirst = await outcomeGame.spin(0, 'out-a-1');
+check('the reward spin produces a claim for the team',
+  outcomeFirst.status === 200 && Boolean(q1("SELECT id FROM sampling_claims WHERE game_id=? AND status='pending'", outcomeGame.id)));
+const withCondition = await memberCall('PATCH', `/api/sampling/games/${outcomeGame.id}/spin-policy`,
+  { anytime: true, conditions: [{ type: 'previous_outcome_resolved' }] }, ownerToken);
+check('the organiser can add the outcome condition mid-game', withCondition.status === 200);
+const blockedByClaim = await outcomeGame.spin(0, 'out-a-2');
+check('an unclaimed reward from the last number blocks the next spin',
+  blockedByClaim.status === 409 && blockedByClaim.json?.reason === 'PREVIOUS_OUTCOME_PENDING', blockedByClaim.text?.slice(0, 180));
+const openClaim = q1("SELECT id FROM sampling_claims WHERE game_id=? AND status='pending' ORDER BY id DESC LIMIT 1", outcomeGame.id);
+const claimed = await teamCall('POST', `/api/sampling/team/${outcomeGame.tokens[0]}/claims/${openClaim.id}/claim`, {});
+check('the team can claim its own reward', claimed.status === 200, claimed.text?.slice(0, 140));
+const afterClaim = await outcomeGame.spin(0, 'out-a-3');
+check('claiming settles the condition for the team', afterClaim.status === 200, afterClaim.text?.slice(0, 160));
+
+// --- empty conditions: subsequent spins allowed subject to the other rules
+const emptyCond = await newSpinGame({ policy: { anytime: true, conditions: [] } });
+await startSpinGame(emptyCond.id);
+const e1 = await emptyCond.spin(0, 'empty-1');
+const e2 = await emptyCond.spin(0, 'empty-2');
+check('an empty condition list imposes no extra blocker', e1.status === 200 && e2.status === 200);
+
+// --- changing rules never rewrites history
+const historyGame = await newSpinGame({ totalNumbers: 10, policy: { anytime: true } });
+await startSpinGame(historyGame.id);
+await historyGame.spin(0, 'hist-1');
+await historyGame.spin(1, 'hist-2');
+const drawsBefore = JSON.stringify(q('SELECT id, team_id, number, turn_index FROM sampling_draws WHERE game_id=? ORDER BY id', historyGame.id));
+const eventsBefore = Number(q1('SELECT COUNT(*) c FROM sampling_events WHERE game_id = ?', historyGame.id).c);
+await memberCall('PATCH', `/api/sampling/games/${historyGame.id}/spin-policy`, { anytime: false, maxSpins: 4 }, ownerToken);
+check('changing the rules does not rewrite a single historical draw',
+  JSON.stringify(q('SELECT id, team_id, number, turn_index FROM sampling_draws WHERE game_id=? ORDER BY id', historyGame.id)) === drawsBefore);
+check('and the change is a new history entry, not a replacement',
+  Number(q1('SELECT COUNT(*) c FROM sampling_events WHERE game_id = ?', historyGame.id).c) > eventsBefore);
+check('the rules in force at the time are recorded on the draw event',
+  q("SELECT detail_json FROM sampling_events WHERE game_id=? AND action='number_drawn'", historyGame.id)
+    .every((row) => JSON.parse(row.detail_json).anytime !== undefined));
+
+section('22. M13 — nobody but the organiser can change the rules, and the limits never end a game');
+
+const guardGame = await newSpinGame({ policy: { anytime: true } });
+await startSpinGame(guardGame.id);
+const strangerRules = await memberCall('PATCH', `/api/sampling/games/${guardGame.id}/spin-policy`, { anytime: false }, strangerToken);
+check('another member cannot change this game’s rules', strangerRules.status === 403, `status ${strangerRules.status}`);
+const teamRules = await teamCall('PATCH', `/api/sampling/games/${guardGame.id}/spin-policy`, { anytime: false });
+check('a team link cannot reach the organiser rules endpoint', teamRules.status === 401 || teamRules.status === 404, `status ${teamRules.status}`);
+const teamApprove = await teamCall('POST', `/api/sampling/games/${guardGame.id}/teams/1/spin-approval`, {});
+check('a team link cannot approve its own spin', teamApprove.status === 401 || teamApprove.status === 404, `status ${teamApprove.status}`);
+const anonRules = await call('PATCH', `/api/sampling/games/${guardGame.id}/spin-policy`, { anytime: false });
+check('a signed-out visitor cannot change the rules', anonRules.status === 401);
+const spoofCount = await teamCall('POST', `/api/sampling/team/${guardGame.tokens[0]}/spin`,
+  { requestId: 'spoof-1', drawCount: 99, spinCount: 0, maxSpins: null, anytime: true, teamId: 1 });
+check('a crafted spin body cannot set counters or the team identity',
+  spoofCount.status === 200
+  && Number(q1('SELECT draw_count FROM sampling_teams WHERE game_id=? AND position=1', guardGame.id).draw_count) === 1
+  && Number(q1('SELECT team_id FROM sampling_draws WHERE game_id=? ORDER BY id DESC LIMIT 1', guardGame.id).team_id)
+    === Number(q1('SELECT id FROM sampling_teams WHERE game_id=? AND position=1', guardGame.id).id));
+const spoofSameTeam = await teamCall('POST', `/api/sampling/team/${guardGame.tokens[1]}/spin`,
+  { requestId: 'spoof-2', teamId: Number(q1('SELECT id FROM sampling_teams WHERE game_id=? AND position=1', guardGame.id).id) });
+check('a team cannot submit a spin as another team',
+  spoofSameTeam.status === 200
+  && Number(q1('SELECT team_id FROM sampling_draws WHERE game_id=? ORDER BY id DESC LIMIT 1', guardGame.id).team_id)
+    === Number(q1('SELECT id FROM sampling_teams WHERE game_id=? AND position=2', guardGame.id).id));
+
+// --- completion stays with the organiser
+const finishGame = await newSpinGame({ totalNumbers: 9, policy: { anytime: true, maxSpins: 1 } });
+await startSpinGame(finishGame.id);
+await Promise.all([finishGame.spin(0, 'fin-a'), finishGame.spin(1, 'fin-b'), finishGame.spin(2, 'fin-c')]);
+check('every team exhausting its spins leaves the game in play',
+  q1('SELECT status FROM sampling_games WHERE id = ?', finishGame.id).status === 'active');
+const bundleAfterExhaust = await memberCall('GET', `/api/sampling/games/${finishGame.id}`, undefined, ownerToken);
+check('the monitor reports that every team has exhausted its spins',
+  bundleAfterExhaust.json?.data?.spinning?.summary?.allExhausted === true
+  && bundleAfterExhaust.json?.data?.spinning?.summary?.exhausted === 3);
+check('the monitor says plainly that only the organiser ends the game',
+  /organiser/i.test(String(bundleAfterExhaust.json?.data?.spinning?.summary?.completion || ''))
+  && bundleAfterExhaust.json?.data?.spinning?.summary?.gameStillRunning === true);
+const blockedAfterExhaust = await finishGame.spin(0, 'fin-a-2');
+check('an exhausted team still cannot spin after everyone else has too',
+  blockedAfterExhaust.status === 409 && blockedAfterExhaust.json?.reason === 'SPIN_LIMIT_REACHED');
+const organiserEnds = await memberCall('POST', `/api/sampling/games/${finishGame.id}/end`, { confirm: true }, ownerToken);
+check('the organiser still ends the game through the existing workflow',
+  organiserEnds.status === 200 && organiserEnds.json?.data?.game?.status === 'ended', organiserEnds.text?.slice(0, 160));
+check('ending a game with exhausted teams is audited like any other ending',
+  Boolean(q1("SELECT id FROM sampling_events WHERE game_id=? AND action='game_ended'", finishGame.id)));
+
+const skipInAnytime = await newSpinGame({ policy: { anytime: true } });
+await startSpinGame(skipInAnytime.id);
+const skipRefused = await memberCall('POST', `/api/sampling/games/${skipInAnytime.id}/skip`, { confirm: true, expectedTurn: 0 }, ownerToken);
+check('“skip turn” is refused when there is no turn order to skip',
+  skipRefused.status === 409 && /turn order is switched off/i.test(skipRefused.json?.error || ''), skipRefused.text?.slice(0, 160));
+const frozen = await newSpinGame();
+await startSpinGame(frozen.id);
+await memberCall('POST', `/api/sampling/games/${frozen.id}/end`, { confirm: true }, ownerToken);
+const frozenRules = await memberCall('PATCH', `/api/sampling/games/${frozen.id}/spin-policy`, { anytime: true }, ownerToken);
+check('a finished game’s rules are frozen', frozenRules.status === 409, `status ${frozenRules.status}`);
+
+// ===========================================================================
 
 // ---------------------------------------------------------------------------
 console.log(`\nSAMPLING TESTS: ${passed} passed, ${failures.length} failed`);

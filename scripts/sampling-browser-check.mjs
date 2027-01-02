@@ -778,6 +778,118 @@ check('a guest session cannot open the organiser monitor',
 for (const page of [journeyHome, joinPage, guestHome, roster, guestMonitor]) page.close?.();
 
 // ---------------------------------------------------------------------------
+// 12. M13 — flexible spinning, played in a real DOM: out-of-turn spins, a
+//     counter that runs out, an organiser approval, and a game that stays open.
+// ---------------------------------------------------------------------------
+section('12. Flexible team spinning — out of turn, out of spins, and approved by the organiser');
+
+const flex = await api('POST', '/api/sampling/games', {
+  title: `Flex ${stamp}`, totalNumbers: 8, teamNames: ['Flex One', 'Flex Two', 'Flex Three'],
+  spinPolicy: { anytime: true, maxSpins: 1, conditionMode: 'all', conditions: [] },
+}, memberToken);
+const flexId = Number(flex.json?.data?.game?.id);
+const flexTeams = (flex.json?.data?.teams || []).map((team) => ({
+  id: Number(team.id), name: team.name, token: String(team.link).split('#sampling/team/')[1],
+}));
+check('a game is created with spin-anytime on and one spin per team',
+  flex.status === 200 && flex.json?.data?.game?.spinning?.anytime === true
+  && flex.json?.data?.game?.spinning?.maxSpins === 1, flex.text?.slice(0, 200));
+
+const flexStarted = await api('POST', `/api/sampling/games/${flexId}/start`, {}, memberToken);
+check('the game starts with Team One on the clock', flexStarted.status === 200);
+
+// Team Two is NOT on the clock, yet it is allowed to spin.
+const flexTeamPage = await boot(`#sampling/team/${flexTeams[1].token}`, { label: 'flex team' });
+const spinCard = await flexTeamPage.waitForElement(() => flexTeamPage.testId('sampling-team-spins'), 25_000);
+check('the team page carries the spinning rules and this team’s counter', Boolean(spinCard),
+  flexTeamPage.body().slice(0, 220));
+check('the counter reads 0 of 1', /0 of 1/.test(String(spinCard?.textContent || '')),
+  String(spinCard?.textContent || '').slice(0, 120));
+check('the screen does not say “wait for your turn” in anytime mode',
+  !/Wait for your turn/.test(flexTeamPage.body()));
+check('the screen offers the spin action out of turn',
+  await flexTeamPage.waitForElement(() => flexTeamPage.testId('sampling-spin'), 20_000));
+await flexTeamPage.click('sampling-spin');
+check('the out-of-turn spin really lands',
+  await flexTeamPage.waitForElement(() => flexTeamPage.testId('sampling-reveal'), 25_000),
+  flexTeamPage.body().slice(-200));
+const afterSpin = await flexTeamPage.waitForElement(() => {
+  const card = flexTeamPage.testId('sampling-team-spins');
+  return card && /1 of 1/.test(card.textContent || '') ? card : null;
+}, 20_000);
+check('the counter moves to 1 of 1 after the spin', Boolean(afterSpin),
+  String(flexTeamPage.testId('sampling-team-spins')?.textContent || '').slice(0, 140));
+check('the exhausted team is told its spins are used, without claiming the game is over',
+  /All spins used/.test(String(afterSpin?.textContent || '')) && !/Game completed/.test(flexTeamPage.body()),
+  String(afterSpin?.textContent || '').slice(0, 160));
+check('the spin button is gone once the spins are used',
+  !flexTeamPage.testId('sampling-spin'));
+
+const flexMonitor = await boot(`#sampling/game/${flexId}`, { memberToken, label: 'flex monitor' });
+check('the monitor carries the flexible spinning panel',
+  await flexMonitor.waitForElement(() => flexMonitor.testId('sampling-spin-panel'), 30_000),
+  flexMonitor.body().slice(-200));
+const twoState = await flexMonitor.waitForElement(() => flexMonitor.testId(`sampling-spin-team-state-${flexTeams[1].id}`), 20_000);
+check('the monitor names the exhausted team “Out of spins”', /Out of spins/.test(String(twoState?.textContent || '')),
+  String(twoState?.textContent || ''));
+const oneState = await flexMonitor.waitForElement(() => flexMonitor.testId(`sampling-spin-team-state-${flexTeams[0].id}`), 10_000);
+check('and still shows the other team as able to spin', /Can spin/.test(String(oneState?.textContent || '')),
+  String(oneState?.textContent || ''));
+check('the monitor says the game stays open until the organiser ends it',
+  /stays open|only the organiser/i.test(String(flexMonitor.testId('sampling-spin-completion-note')?.textContent || '')));
+
+// Turn on "organiser approval" from the UI and save it.
+const approvalToggle = flexMonitor.testId('sampling-rules-condition-organiser_approval');
+approvalToggle?.querySelector('input')?.click();
+// The proof the organiser can see: the preview names the condition they chose.
+const approvalPreviewed = await flexMonitor.waitFor(/Organiser approval/, 10_000);
+check('selecting the approval condition updates the summary the organiser reads',
+  approvalPreviewed,
+  String(flexMonitor.testId('sampling-rules-summary')?.textContent || '').slice(0, 200));
+await flexMonitor.click('sampling-spin-save');
+check('saving the rules is confirmed to the organiser',
+  await flexMonitor.waitFor(/rules saved/i, 25_000), flexMonitor.body().slice(0, 200));
+check('the approval controls appear for every team',
+  await flexMonitor.waitForElement(() => flexMonitor.testId(`sampling-spin-approve-${flexTeams[0].id}`), 20_000));
+
+// The first spin is never blocked by a condition, so Team Three spins freely
+// now — and it is its SECOND spin that will have to be approved.
+const flexThree = await boot(`#sampling/team/${flexTeams[2].token}`, { label: 'flex three' });
+check('the third team can take its first spin without approval',
+  await flexThree.waitForElement(() => flexThree.testId('sampling-spin'), 25_000));
+await flexThree.click('sampling-spin');
+check('the first spin lands', await flexThree.waitForElement(() => flexThree.testId('sampling-reveal'), 25_000));
+
+// Give Team Three room (its limit is 1, so raise it) and watch approval gate it.
+const raisedRules = await api('PATCH', `/api/sampling/games/${flexId}/spin-policy`, {
+  anytime: true, maxSpins: 3, conditions: [{ type: 'organiser_approval' }],
+}, memberToken);
+check('the organiser can raise the limit and add approval', raisedRules.status === 200,
+  raisedRules.text?.slice(0, 160));
+const threeReloaded = await boot(`#sampling/team/${flexTeams[2].token}`, { label: 'flex three again' });
+check('the team page now waits for the organiser’s approval',
+  await threeReloaded.waitForElement(() => threeReloaded.testId('sampling-team-approval'), 25_000),
+  threeReloaded.body().slice(0, 240));
+check('and the spin button is withheld while approval is pending',
+  !threeReloaded.testId('sampling-spin'));
+
+const approveNow = await boot(`#sampling/game/${flexId}`, { memberToken, label: 'flex monitor 2' });
+const approveButton = await approveNow.waitForElement(() => approveNow.testId(`sampling-spin-approve-${flexTeams[2].id}`), 30_000);
+check('the monitor offers approval for that team', Boolean(approveButton));
+approveButton?.click();
+check('approving is confirmed and scoped to one spin',
+  await approveNow.waitFor(/Approved Flex Three/i, 20_000), approveNow.body().slice(0, 200));
+check('the team row now shows an approved state',
+  await approveNow.waitForElement(() => approveNow.testId(`sampling-spin-revoke-${flexTeams[2].id}`), 15_000));
+
+const approvedTeamPage = await boot(`#sampling/team/${flexTeams[2].token}`, { label: 'flex three approved' });
+check('the approved team can spin again',
+  await approvedTeamPage.waitForElement(() => approvedTeamPage.testId('sampling-spin'), 25_000),
+  approvedTeamPage.body().slice(0, 240));
+
+for (const page of [flexTeamPage, flexMonitor, flexThree, threeReloaded, approveNow, approvedTeamPage]) page.close?.();
+
+// ---------------------------------------------------------------------------
 console.log(`\nSAMPLING BROWSER CHECKS: ${passed} passed, ${failures.length} failed`);
 if (failures.length) {
   console.log('Failures:');
