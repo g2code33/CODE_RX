@@ -6,9 +6,11 @@ import {
 import { appDialog } from '../AppDialog';
 import {
   copyText, downloadText, goToSampling, sampling, shareLink,
-  type OrganizerGameBundle, type SamplingGameSummary, type SamplingTeamSummary, type SamplingWorkspace as WorkspaceData,
+  type OrganizerGameBundle, type SamplingGameSummary, type SamplingTeamSummary,
+  type SamplingWorkspace as WorkspaceData,
 } from '../../lib/sampling';
 import { SamplingSetup } from './SamplingSetup';
+import { SamplingConsignments } from './SamplingConsignments';
 
 /**
  * CODE Rx — SAMPLING workspace.
@@ -443,6 +445,17 @@ const GameView = ({ gameId, onBack, onOpenNew }: { gameId: number; onBack: () =>
     await run('skip', () => sampling.skip(bundle.game.id, bundle.game.turn, reason), `${team}'s turn was skipped and recorded.`);
   };
 
+  const archiveGame = async () => {
+    if (!bundle) return;
+    const confirmed = await appDialog.confirm({
+      title: 'Archive this game?',
+      message: 'The results and the full history are kept exactly as they are, and the game moves to your archive. Nothing is deleted.',
+      confirmLabel: 'Archive game',
+    });
+    if (!confirmed) return;
+    await run('archive', () => sampling.archive(bundle.game.id), 'The game was archived with its results intact.');
+  };
+
   const endGame = async () => {
     if (!bundle) return;
     const confirmed = await appDialog.confirm({
@@ -505,10 +518,12 @@ const GameView = ({ gameId, onBack, onOpenNew }: { gameId: number; onBack: () =>
 
   const game = bundle.game;
   const finished = game.status === 'completed' || game.status === 'ended';
+  const archived = Boolean(game.archivedAt);
   const canSkip = game.status === 'active' && Boolean(game.currentTeamName);
 
   return (
-    <div data-testid="sampling-game" data-status={game.status} data-game-id={game.id}>
+    <div data-testid="sampling-game" data-status={game.status} data-game-id={game.id}
+      data-lifecycle={game.lifecycle || game.status}>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
         <button type="button" className="sampling-button sampling-button--ghost" onClick={onBack} data-testid="sampling-game-back">
           <ArrowLeft className="h-3.5 w-3.5" /> All games
@@ -541,9 +556,14 @@ const GameView = ({ gameId, onBack, onOpenNew }: { gameId: number; onBack: () =>
               <Flag className="h-3.5 w-3.5" /> Skip turn
             </button>
           )}
-          {!finished && (
+          {!finished && !archived && (
             <button type="button" className="sampling-button sampling-button--danger" disabled={busy === 'end'} onClick={endGame} data-testid="sampling-end">
               End game
+            </button>
+          )}
+          {finished && !archived && (
+            <button type="button" className="sampling-button" disabled={busy === 'archive'} onClick={archiveGame} data-testid="sampling-archive">
+              {busy === 'archive' ? 'Archiving…' : 'Archive'}
             </button>
           )}
           <button type="button" className="sampling-button" disabled={busy === 'export'} onClick={exportResults} data-testid="sampling-export">
@@ -585,6 +605,35 @@ const GameView = ({ gameId, onBack, onOpenNew }: { gameId: number; onBack: () =>
       </section>
 
       {toast && <div className="sampling-toast" role="status" data-testid="sampling-toast">{toast}</div>}
+
+      {archived && (
+        <p className="mt-3 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700" data-testid="sampling-archived-note">
+          Archived. This board is a historical record — its numbers, consignments and history can no longer change.
+        </p>
+      )}
+
+      <section className="sampling-card mt-3" data-testid="sampling-consignment-entry">
+        <div className="sampling-row">
+          <div className="min-w-0">
+            <p className="flex items-center gap-1.5 text-sm font-black text-slate-900">
+              <Sparkles className="h-3.5 w-3.5 text-amber-500" /> Consignments
+            </p>
+            <p className="text-[11px] font-semibold text-slate-500" data-testid="sampling-consignment-summary">
+              {bundle.consignments
+                ? `${bundle.consignments.coverage.assigned} of ${bundle.consignments.coverage.total} numbers have a purpose${bundle.consignments.coverage.required ? ' · every number is required' : ''}`
+                : 'Attach rewards, tasks and questions to numbers.'}
+            </p>
+            {bundle.consignments?.locked && (
+              <p className="text-[10px] font-bold uppercase tracking-wider text-amber-700">Locked — the game has started</p>
+            )}
+          </div>
+          <button type="button" className="sampling-button sampling-button--gold"
+            onClick={() => goToSampling({ page: 'game', id: game.id, view: 'consignments' })}
+            data-testid="sampling-open-consignments">
+            <Sparkles className="h-3.5 w-3.5" /> {game.status === 'draft' ? 'Assign consignments' : 'View consignments'}
+          </button>
+        </div>
+      </section>
 
       {game.status === 'draft' && (
         <p className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800" data-testid="sampling-draft-note">
@@ -692,7 +741,7 @@ const GameView = ({ gameId, onBack, onOpenNew }: { gameId: number; onBack: () =>
 // ---------------------------------------------------------------------------
 
 export const SamplingWorkspace = ({ route, onExit }: {
-  route: { page: 'home' } | { page: 'game'; id: number };
+  route: { page: 'home' } | { page: 'game'; id: number; view?: 'monitor' | 'consignments' };
   onExit: () => void;
 }) => {
   const [data, setData] = useState<WorkspaceData | null>(null);
@@ -773,11 +822,19 @@ export const SamplingWorkspace = ({ route, onExit }: {
       {header}
       <main className="sampling-main">
         {route.page === 'game' ? (
-          <GameView
-            gameId={route.id}
-            onBack={() => goToSampling({ page: 'home' })}
-            onOpenNew={() => { goToSampling({ page: 'home' }); setSettingUp(true); }}
-          />
+          route.view === 'consignments' ? (
+            <SamplingConsignments
+              gameId={route.id}
+              onBack={() => goToSampling({ page: 'game', id: route.id })}
+              onOpenMonitor={() => goToSampling({ page: 'game', id: route.id })}
+            />
+          ) : (
+            <GameView
+              gameId={route.id}
+              onBack={() => goToSampling({ page: 'home' })}
+              onOpenNew={() => { goToSampling({ page: 'home' }); setSettingUp(true); }}
+            />
+          )
         ) : (
           <HomeView
             data={data}

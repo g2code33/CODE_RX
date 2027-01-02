@@ -38,6 +38,16 @@ CREATE TABLE IF NOT EXISTS sampling_games (
   paused_at DATETIME,
   completed_at DATETIME,
   ended_at DATETIME,
+  -- M1 lifecycle (spec section 15). The play state lives in the status column
+  -- and keeps its shipped meaning; these timestamps derive the publication
+  -- lifecycle without rebuilding a table whose CHECK is already live.
+  published_at DATETIME,
+  archived_at DATETIME,
+  require_consignments INTEGER NOT NULL DEFAULT 0,
+  default_consignment_visibility TEXT NOT NULL DEFAULT 'hidden'
+    CHECK (default_consignment_visibility IN ('public','hidden','organizer')),
+  game_mode TEXT NOT NULL DEFAULT 'competitive'
+    CHECK (game_mode IN ('competitive','fair_selection')),
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -81,6 +91,74 @@ CREATE TABLE IF NOT EXISTS sampling_events (
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY(game_id) REFERENCES sampling_games(id)
 );
+
+-- ---------------------------------------------------------------------------
+-- M2 — consignment engine
+-- ---------------------------------------------------------------------------
+-- One row per ASSIGNMENT, not per shared definition: bulk generation creates an
+-- instance per number (tagged with the run's batch_id), so editing one number
+-- afterwards can never rewrite another number's outcome. See
+-- docs/sampling/M0-DISCOVERY-AND-ARCHITECTURE.md §3.3 for the reasoning.
+CREATE TABLE IF NOT EXISTS sampling_consignments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  game_id INTEGER NOT NULL,
+  batch_id TEXT,
+  title TEXT NOT NULL,
+  description TEXT,
+  category TEXT NOT NULL DEFAULT 'custom',
+  category_label TEXT,
+  instructions TEXT,
+  reward_value TEXT,
+  reward_points INTEGER NOT NULL DEFAULT 0,
+  image_url TEXT,
+  document_url TEXT,
+  claim_policy TEXT NOT NULL DEFAULT 'claim'
+    CHECK (claim_policy IN ('none','claim','verify')),
+  fulfilment_requirements TEXT,
+  expires_at DATETIME,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','retired')),
+  organizer_notes TEXT,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(game_id) REFERENCES sampling_games(id)
+);
+
+-- The binding owns visibility: spec §2.2 requires it per NUMBER, and the unique
+-- index is what makes "at most one active consignment per number" (spec §13.1)
+-- a database rule rather than a convention.
+CREATE TABLE IF NOT EXISTS sampling_number_consignments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  game_id INTEGER NOT NULL,
+  number INTEGER NOT NULL CHECK (number >= 1),
+  consignment_id INTEGER NOT NULL,
+  visibility TEXT NOT NULL DEFAULT 'hidden'
+    CHECK (visibility IN ('public','hidden','organizer')),
+  reveal_audience TEXT NOT NULL DEFAULT 'everyone'
+    CHECK (reveal_audience IN ('everyone','team','organizer')),
+  assignment_method TEXT NOT NULL DEFAULT 'manual'
+    CHECK (assignment_method IN ('manual','bulk_random','bulk_controlled')),
+  batch_id TEXT,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(game_id) REFERENCES sampling_games(id),
+  FOREIGN KEY(consignment_id) REFERENCES sampling_consignments(id)
+);
+
+-- Bulk distribution is previewed before it is applied. The stored allocation is
+-- the one the organizer approved, so the browser can never influence it, and a
+-- plan can only be applied once.
+CREATE TABLE IF NOT EXISTS sampling_bulk_plans (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  game_id INTEGER NOT NULL,
+  plan_token TEXT NOT NULL UNIQUE,
+  spec_json TEXT NOT NULL,
+  allocation_json TEXT NOT NULL,
+  seed TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'preview' CHECK (status IN ('preview','applied','superseded')),
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  applied_at DATETIME,
+  FOREIGN KEY(game_id) REFERENCES sampling_games(id)
+);
 `;
 
 export const SAMPLING_INDEXES = `
@@ -93,4 +171,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_sampling_draw_request ON sampling_draws(ga
 CREATE INDEX IF NOT EXISTS idx_sampling_draw_team ON sampling_draws(game_id, team_id);
 CREATE INDEX IF NOT EXISTS idx_sampling_event_game ON sampling_events(game_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_sampling_game_owner ON sampling_games(owner_user_id, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sampling_number_consignment ON sampling_number_consignments(game_id, number);
+CREATE INDEX IF NOT EXISTS idx_sampling_binding_consignment ON sampling_number_consignments(consignment_id);
+CREATE INDEX IF NOT EXISTS idx_sampling_consignment_game ON sampling_consignments(game_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_sampling_consignment_batch ON sampling_consignments(game_id, batch_id);
+CREATE INDEX IF NOT EXISTS idx_sampling_bulk_plan_game ON sampling_bulk_plans(game_id, status, id DESC);
 `;

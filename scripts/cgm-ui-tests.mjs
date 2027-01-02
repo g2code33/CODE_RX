@@ -1172,7 +1172,9 @@ check('a re-choose request, a sensitive change and a dispute each raise a PHANTO
   && /source: 'cgm_report'/.test(src('functions/lib/cgm/routes-student.ts')));
 check('the class & group table count is pinned for the attention watermark',
   /cgm_phantom_attention/.test(src('functions/lib/cgm/schema.ts'))
-  && /2026-12-16-cgm-collections-v1/.test(src('functions/lib/schema.ts')));
+  // The stamp moved with SAMPLING Phase 2's additive consignment columns; the
+  // pin is maintained with the platform version, not frozen in the past.
+  && /2027-01-02-sampling-consignments-v1/.test(src('functions/lib/schema.ts')));
 
 section("27. Moves & swaps: PHANTOM decides, and a decision stays visible");
 

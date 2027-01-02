@@ -762,8 +762,10 @@ const main = async () => {
     lifecycleSql.includes('published') && lifecycleSql.includes('in_review') && lifecycleSql.includes('unpublished'));
   // The marker moves whenever a new additive migration lands. The current
   // marker includes the Phase 6 collection schema addition.
+  // 2027-01-02: SAMPLING Phase 2 (M1/M2) landed the lifecycle and consignment
+  // columns and moved the shared marker with them.
   check('schema version marker was advanced',
-    db.query("SELECT setting_value FROM system_settings WHERE setting_key = 'vault_schema_version'")[0].setting_value.includes('2026-12-16-cgm-collections-v1'));
+    db.query("SELECT setting_value FROM system_settings WHERE setting_key = 'vault_schema_version'")[0].setting_value.includes('2027-01-02-sampling-consignments-v1'));
   // Phase 20 adds the review section's own table: one row per answer, so a
   // client who changes their mind leaves a trail instead of overwriting.
   // Phase 20 adds the review table, the signature table and the message table:
@@ -805,9 +807,11 @@ const main = async () => {
   const businessTableCount = db.query(
     "SELECT COUNT(*) AS c FROM sqlite_master WHERE type='table' AND name LIKE 'business%'",
   )[0].c;
+  // SAMPLING Phase 2 adds three tables of its own (consignments, per-number
+  // bindings and stored bulk plans), so the sampling term is 4 + 3.
   check('the 63 pre-existing tables are untouched and the later modules were added',
-    allTables.length === 63 + 11 + 3 + 64 + 4 + 1 + 1 + Number(businessTableCount),
-    `${allTables.length} user tables (63 base + 11 client + 3 inbox + 64 CGM + 4 sampling + 1 founders + 1 diagnostics + ${businessTableCount} business)`);
+    allTables.length === 63 + 11 + 3 + 64 + 7 + 1 + 1 + Number(businessTableCount),
+    `${allTables.length} user tables (63 base + 11 client + 3 inbox + 64 CGM + 7 sampling + 1 founders + 1 diagnostics + ${businessTableCount} business)`);
   check('the self-test has a table of its own to write to', allTables.includes('diagnostic_heartbeats'));
   check('the signature table hangs off the document, the client and the project',
     db.query('PRAGMA foreign_key_list(client_document_signatures)').length === 3);
@@ -841,8 +845,11 @@ const main = async () => {
   const samplingIndexes = db.query(
     `SELECT COUNT(*) AS c FROM sqlite_master WHERE type='index' AND name LIKE 'idx_sampling%'`,
   )[0].c;
-  check('Sampling indexes enforce one number and one turn per game',
-    Number(samplingIndexes) === 9, `${samplingIndexes} sampling indexes`);
+  // 2027-01-02: SAMPLING Phase 2 added the consignment binding, batch and bulk
+  // plan indexes (five more). The pin is maintained deliberately so a dropped
+  // index is caught rather than silently tolerated.
+  check('Sampling indexes enforce one number, one turn and one consignment per number',
+    Number(samplingIndexes) === 14, `${samplingIndexes} sampling indexes`);
 
   const portalDark = await request('GET', '/api/client/me', {});
   check('portal is dark until PHANTOM enables it (404)', portalDark.status === 404, `got ${portalDark.status}`);

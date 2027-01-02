@@ -359,6 +359,12 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
   // reveal and the "next up" line always name the same team.
   const upNext = game.currentTeamName || null;
   const idleReel = !rolling && !won && display === '?';
+  // The consignment engine, as this team is allowed to see it. The server has
+  // already removed anything hidden, so there is nothing here to filter.
+  const revealed = bundle.consignments?.revealed || [];
+  const upcoming = bundle.consignments?.upcoming || [];
+  const lastOutcome = lastDraw ? revealed.find((entry) => entry.number === Number(lastDraw.number)) || null : null;
+  const myOutcomes = revealed.filter((entry) => Number(entry.drawnByTeamId) === Number(team.id));
 
   return (
     <div className="sampling-stage" data-testid="sampling-team-page" data-phase={phase} data-team={team.name}>
@@ -436,6 +442,19 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
             <p className="sampling-stage-note mt-0.5" data-testid="sampling-next">
               {upNext ? `Next up: ${upNext}` : 'That was the last number.'}
             </p>
+            {lastOutcome && (
+              <div className="sampling-stage-outcome" data-testid="sampling-reveal-consignment" data-category={lastOutcome.category}>
+                <span className="sampling-stage-outcome-tag">{lastOutcome.categoryLabel}</span>
+                <p className="sampling-stage-outcome-title">{lastOutcome.title}</p>
+                {lastOutcome.rewardValue && (
+                  <p className="sampling-stage-outcome-reward">{lastOutcome.rewardValue}</p>
+                )}
+                {lastOutcome.description && <p className="sampling-stage-note">{lastOutcome.description}</p>}
+                {lastOutcome.instructions && (
+                  <p className="sampling-stage-outcome-task">{lastOutcome.instructions}</p>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -472,6 +491,41 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
             )) : <span className="sampling-stage-empty">Nothing yet — your first draw is coming.</span>}
           </div>
         </div>
+
+        {myOutcomes.length > 0 && (
+          <div className="sampling-stage-card" data-testid="sampling-team-outcomes">
+            <h2>What you have won or taken on</h2>
+            {myOutcomes.map((entry) => (
+              <div key={entry.number} className="sampling-stage-outcome sampling-stage-outcome--row">
+                <span className="sampling-chip sampling-chip--gold">{entry.number}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="sampling-stage-outcome-tag">{entry.categoryLabel}</span>
+                  <p className="sampling-stage-outcome-title">{entry.title}</p>
+                  {entry.rewardValue && <p className="sampling-stage-outcome-reward">{entry.rewardValue}</p>}
+                  {entry.instructions && <p className="sampling-stage-note">{entry.instructions}</p>}
+                </span>
+              </div>
+            ))}
+            <p className="sampling-stage-note mt-1">
+              A drawn number is recorded. Collecting a physical reward is confirmed by the organizer, so ask at the desk.
+            </p>
+          </div>
+        )}
+
+        {upcoming.length > 0 && (
+          <div className="sampling-stage-card" data-testid="sampling-team-upcoming">
+            <h2>Visible before drawing</h2>
+            {upcoming.slice(0, 8).map((entry) => (
+              <div key={entry.number} className="sampling-stage-stat">
+                <span className="truncate">{entry.title}</span>
+                <b>{entry.number}</b>
+              </div>
+            ))}
+            <p className="sampling-stage-note mt-1">
+              These are public. Hidden consignments appear only after their number is drawn.
+            </p>
+          </div>
+        )}
 
         <div className="sampling-stage-card">
           <h2>Board</h2>

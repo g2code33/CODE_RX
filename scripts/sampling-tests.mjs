@@ -201,9 +201,22 @@ const strangerToken = await makeMember('other.organizer@example.com', 'Other Org
 check('two independent organizer sessions exist', Boolean(ownerToken) && Boolean(strangerToken));
 
 const samplingTables = q("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'sampling_%' ORDER BY name").map((row) => row.name);
-check('the sampling tables exist (games, teams, draws, events)',
-  JSON.stringify(samplingTables) === JSON.stringify(['sampling_draws', 'sampling_events', 'sampling_games', 'sampling_teams']),
+check('the sampling tables exist (phase 1 + M2 consignment engine)',
+  JSON.stringify(samplingTables) === JSON.stringify([
+    'sampling_bulk_plans', 'sampling_consignments', 'sampling_draws', 'sampling_events',
+    'sampling_games', 'sampling_number_consignments', 'sampling_teams',
+  ]),
   samplingTables.join(','));
+check('one consignment per number is a database rule, not a convention',
+  Boolean(q1("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_sampling_number_consignment'"))
+  && /UNIQUE INDEX/.test(String(q1("SELECT sql FROM sqlite_master WHERE name='idx_sampling_number_consignment'")?.sql || '')));
+check('a bulk plan token is unique across the platform',
+  Boolean(q1("SELECT name FROM sqlite_master WHERE type='index' AND name='sqlite_autoindex_sampling_bulk_plans_1'")));
+const gameColumns = q('PRAGMA table_info(sampling_games)').map((row) => row.name);
+check('the lifecycle and consignment columns are on sampling_games',
+  ['published_at', 'archived_at', 'require_consignments', 'default_consignment_visibility', 'game_mode']
+    .every((column) => gameColumns.includes(column)),
+  gameColumns.join(','));
 check('the pool is protected by a UNIQUE(game_id, number) index',
   Boolean(q1("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_sampling_draw_number'")));
 check('one draw per turn is protected by a UNIQUE(game_id, turn_index) index',
@@ -720,6 +733,348 @@ const missingCollectionTables = requiredCollectionTables.filter((name) => !q1("S
 check('the complete CGM inventory and every shared-workspace table are present',
   cgmTableCount === 64 && missingCollectionTables.length === 0,
   `found ${cgmTableCount} tables; missing: ${missingCollectionTables.join(', ') || 'none'}`);
+
+// ---------------------------------------------------------------------------
+// 12. M2 — lifecycle + consignment engine
+// ---------------------------------------------------------------------------
+section('12. M2 — consignment engine, mixed visibility and the publication gate');
+
+const cg = await memberCall('POST', '/api/sampling/games', {
+  title: 'Consignment Lab',
+  totalNumbers: 10,
+  teamNames: ['Alpha Team', 'Beta Team'],
+}, ownerToken);
+const cgId = Number(cg.json?.data?.game?.id);
+const cgLinks = cg.json.data.teams.map((team) => String(team.link).split('#sampling/team/')[1]);
+const cgTeamIds = cg.json.data.teams.map((team) => Number(team.id));
+check('a draft game derives the draft lifecycle', cg.json?.data?.game?.lifecycle === 'draft'
+  && cg.json.data.game.publishedAt === null);
+
+const boardEmpty = await memberCall('GET', `/api/sampling/games/${cgId}/consignments`, undefined, ownerToken);
+check('the studio lists the configurable categories', boardEmpty.status === 200
+  && ['cash_reward', 'physical_gift', 'airtime_data', 'points', 'bonus_points', 'question', 'challenge',
+    'task', 'penalty', 'privilege', 'mystery_reward', 'group_assignment', 'custom']
+    .every((id) => (boardEmpty.json?.data?.categories || []).some((category) => category.id === id)),
+  (boardEmpty.json?.data?.categories || []).map((category) => category.id).join(','));
+check('an empty board reports zero coverage and stays editable',
+  boardEmpty.json?.data?.coverage?.assigned === 0 && boardEmpty.json.data.coverage.total === 10
+  && boardEmpty.json.data.locked === false && boardEmpty.json.data.consignments.length === 0);
+check('the default visibility is hidden until drawing',
+  boardEmpty.json?.data?.game?.defaultConsignmentVisibility === 'hidden');
+
+const manualHidden = await memberCall('PUT', `/api/sampling/games/${cgId}/numbers/3/consignment`, {
+  title: 'Cash reward', category: 'cash_reward', description: 'GHS 50 at the Pharmacy Week desk',
+  rewardValue: 'GHS 50', visibility: 'hidden', revealAudience: 'team', organizerNotes: 'Paid from petty cash',
+}, ownerToken);
+check('a number can be given a consignment individually',
+  manualHidden.status === 200 && manualHidden.json?.data?.coverage?.assigned === 1
+  && manualHidden.json.data.consignment.number === 3
+  && manualHidden.json.data.consignment.assignmentMethod === 'manual',
+  manualHidden.text?.slice(0, 180));
+const manualPublic = await memberCall('PUT', `/api/sampling/games/${cgId}/numbers/5/consignment`, {
+  title: 'Sticker pack', category: 'physical_gift', visibility: 'public',
+}, ownerToken);
+const manualOrganizer = await memberCall('PUT', `/api/sampling/games/${cgId}/numbers/7/consignment`, {
+  title: 'Internal reserve', category: 'privilege', visibility: 'organizer', organizerNotes: 'Only the committee sees this',
+}, ownerToken);
+check('public and organiser-only visibility are stored per number',
+  manualPublic.json?.data?.consignment?.visibility === 'public'
+  && manualOrganizer.json?.data?.consignment?.visibility === 'organizer');
+check('three numbers now carry a consignment', Number(q1(
+  'SELECT COUNT(*) c FROM sampling_number_consignments WHERE game_id = ?', cgId).c) === 3);
+
+const blankTitle = await memberCall('PUT', `/api/sampling/games/${cgId}/numbers/4/consignment`, { title: '  ' }, ownerToken);
+check('a consignment without a title is refused', blankTitle.status === 400 && /title/i.test(blankTitle.json?.error || ''));
+const outsideRange = await memberCall('PUT', `/api/sampling/games/${cgId}/numbers/11/consignment`, { title: 'Off board' }, ownerToken);
+check('a number outside the board is refused', outsideRange.status === 400 && /1 to 10/.test(outsideRange.json?.error || ''));
+const badUrl = await memberCall('PUT', `/api/sampling/games/${cgId}/numbers/4/consignment`, {
+  title: 'Flyer', documentUrl: 'javascript:alert(1)',
+}, ownerToken);
+check('a non-http link is refused', badUrl.status === 400 && /http/i.test(badUrl.json?.error || ''));
+check('nothing was written by the refused requests', Number(q1(
+  'SELECT COUNT(*) c FROM sampling_number_consignments WHERE game_id = ?', cgId).c) === 3);
+
+// --- the projection: hidden content never reaches a team --------------------
+const beforeA = await teamCall('GET', `/api/sampling/team/${cgLinks[0]}`);
+const beforeText = String(beforeA.text || '');
+check('public consignments are visible to a team before drawing',
+  (beforeA.json?.data?.consignments?.upcoming || []).length === 1
+  && beforeA.json.data.consignments.upcoming[0].number === 5
+  && beforeA.json.data.consignments.upcoming[0].title === 'Sticker pack');
+check('a hidden consignment is absent from the team payload, not merely hidden by CSS',
+  !beforeText.includes('Cash reward') && !beforeText.includes('GHS 50'));
+check('an organiser-only consignment never reaches a team',
+  !beforeText.includes('Internal reserve') && !beforeText.includes('Only the committee sees this'));
+check('nothing is reported as revealed before any draw',
+  (beforeA.json?.data?.consignments?.revealed || []).length === 0);
+
+const previewAsTeam = await memberCall('GET', `/api/sampling/games/${cgId}/consignments/preview`, undefined, ownerToken);
+check('the participant preview uses the same projection as the team API',
+  previewAsTeam.status === 200 && previewAsTeam.json?.data?.projection?.upcoming?.length === 1
+  && previewAsTeam.json.data.projection.revealed.length === 0);
+check('the participant preview does not leak hidden or organiser-only content',
+  !previewAsTeam.text.includes('Cash reward') && !previewAsTeam.text.includes('Internal reserve'));
+
+const organizerBoard = await memberCall('GET', `/api/sampling/games/${cgId}/consignments`, undefined, ownerToken);
+check('the organiser sees every consignment, including the organiser-only one and its notes',
+  (organizerBoard.json?.data?.consignments || []).length === 3
+  && organizerBoard.json.data.consignments.some((entry) => entry.organizerNotes === 'Paid from petty cash'));
+const strangerBoard = await memberCall('GET', `/api/sampling/games/${cgId}/consignments`, undefined, strangerToken);
+check('another organizer cannot open the consignment board (IDOR refused)', strangerBoard.status === 403);
+
+// --- bulk: preview, supersede, apply ---------------------------------------
+const bulkPreview = await memberCall('POST', `/api/sampling/games/${cgId}/consignments/bulk/preview`, {
+  definitions: [
+    { title: 'Bonus points', category: 'bonus_points', rewardValue: '+5 points', quantity: 3, visibility: 'hidden' },
+    { title: 'Mystery gift', category: 'mystery_reward', quantity: 2, visibility: 'hidden' },
+  ],
+  mode: 'random',
+}, ownerToken);
+const planA = String(bulkPreview.json?.data?.planToken || '');
+check('a bulk distribution can be previewed', bulkPreview.status === 200
+  && bulkPreview.json?.data?.required === 5 && bulkPreview.json.data.rows.length === 5, bulkPreview.text?.slice(0, 160));
+check('the preview only uses free numbers', bulkPreview.json?.data?.rows?.every((row) => ![3, 5, 7].includes(row.number)));
+check('the preview never invents a number', bulkPreview.json?.data?.rows?.every((row) => row.number >= 1 && row.number <= 10));
+check('previewing writes nothing', Number(q1(
+  'SELECT COUNT(*) c FROM sampling_number_consignments WHERE game_id = ?', cgId).c) === 3);
+check('the preview is reproducible from a stored plan and seed',
+  /^[0-9a-f]{32}$/.test(String(bulkPreview.json?.data?.seed || ''))
+  && Number(q1("SELECT COUNT(*) c FROM sampling_bulk_plans WHERE game_id = ? AND status = 'preview'", cgId).c) === 1);
+
+const bulkPreviewB = await memberCall('POST', `/api/sampling/games/${cgId}/consignments/bulk/preview`, {
+  definitions: [{ title: 'Bonus points', category: 'bonus_points', quantity: 3 }, { title: 'Mystery gift', category: 'mystery_reward', quantity: 2 }],
+  mode: 'random',
+}, ownerToken);
+const planB = String(bulkPreviewB.json?.data?.planToken || '');
+check('a fresh preview supersedes the previous one', planA !== planB
+  && Number(q1("SELECT COUNT(*) c FROM sampling_bulk_plans WHERE game_id = ? AND plan_token = ? AND status = 'superseded'", cgId, planA).c) === 1);
+const staleApply = await memberCall('POST', `/api/sampling/games/${cgId}/consignments/bulk/apply`, { planToken: planA }, ownerToken);
+check('a superseded preview cannot be applied', staleApply.status === 409, `status ${staleApply.status}`);
+
+const appliedBulk = await memberCall('POST', `/api/sampling/games/${cgId}/consignments/bulk/apply`, { planToken: planB }, ownerToken);
+const previewTitles = new Map((bulkPreviewB.json?.data?.rows || []).map((row) => [Number(row.number), row.title]));
+const appliedMismatches = q('SELECT nc.number, c.title FROM sampling_number_consignments nc JOIN sampling_consignments c ON c.id = nc.consignment_id WHERE nc.game_id = ?', cgId)
+  .filter((row) => previewTitles.has(Number(row.number)) && previewTitles.get(Number(row.number)) !== row.title);
+check('the applied board is exactly the previewed board', appliedMismatches.length === 0,
+  JSON.stringify([...previewTitles.entries()]) + ' vs ' + JSON.stringify(appliedMismatches));
+check('applying the previewed distribution writes it', appliedBulk.status === 200
+  && appliedBulk.json?.data?.applied === 5 && appliedBulk.json.data.coverage.assigned === 8,
+  appliedBulk.text?.slice(0, 160));
+check('every bulk binding points at a real consignment', Number(q1(
+  'SELECT COUNT(*) c FROM sampling_number_consignments nc LEFT JOIN sampling_consignments c ON c.id = nc.consignment_id WHERE nc.game_id = ? AND c.id IS NULL', cgId).c) === 0,
+  JSON.stringify(q('SELECT nc.number, nc.consignment_id FROM sampling_number_consignments nc LEFT JOIN sampling_consignments c ON c.id = nc.consignment_id WHERE nc.game_id = ? AND c.id IS NULL', cgId)));
+check('every bulk consignment is tagged with its batch and method',
+  Number(q1("SELECT COUNT(*) c FROM sampling_number_consignments WHERE game_id = ? AND batch_id IS NOT NULL AND assignment_method = 'bulk_random'", cgId).c) === 5);
+check('bulk rows carry the quantities from the request',
+  Number(q1("SELECT COUNT(*) c FROM sampling_consignments WHERE game_id = ? AND title = 'Bonus points'", cgId).c) === 3
+  && Number(q1("SELECT COUNT(*) c FROM sampling_consignments WHERE game_id = ? AND title = 'Mystery gift'", cgId).c) === 2);
+check('numbers never receive two consignments',
+  Number(q1('SELECT COUNT(*) c FROM (SELECT number FROM sampling_number_consignments WHERE game_id = ? GROUP BY number HAVING COUNT(*) > 1)', cgId).c) === 0);
+const reapply = await memberCall('POST', `/api/sampling/games/${cgId}/consignments/bulk/apply`, { planToken: planB }, ownerToken);
+check('the same preview cannot be applied twice', reapply.status === 409, `status ${reapply.status}`);
+
+const overflow = await memberCall('POST', `/api/sampling/games/${cgId}/consignments/bulk/preview`, {
+  definitions: [{ title: 'Too many', category: 'points', quantity: 90 }],
+  mode: 'random',
+}, ownerToken);
+check('quantities that do not fit the board are refused with the shortfall named',
+  overflow.status === 400 && /need 90 numbers but only 2 are free/i.test(overflow.json?.error || ''),
+  overflow.json?.error);
+const zeroQuantity = await memberCall('POST', `/api/sampling/games/${cgId}/consignments/bulk/preview`, {
+  definitions: [{ title: 'Nothing', category: 'points', quantity: 0 }],
+}, ownerToken);
+check('a zero quantity is refused', zeroQuantity.status === 400);
+
+// --- mixed manual + bulk ---------------------------------------------------
+// Pick a bulk number that actually carries the 3-of-a-kind consignment, so the
+// "edit one, keep the neighbours" assertion is about the edit and not luck.
+const bulkNumber = Number(q1(
+  `SELECT nc.number FROM sampling_number_consignments nc
+     JOIN sampling_consignments c ON c.id = nc.consignment_id
+    WHERE nc.game_id = ? AND nc.assignment_method = 'bulk_random' AND c.title = 'Bonus points'
+    ORDER BY nc.number LIMIT 1`, cgId).number);
+const editedBulk = await memberCall('PUT', `/api/sampling/games/${cgId}/numbers/${bulkNumber}/consignment`, {
+  title: 'Bonus points — edited', category: 'bonus_points', rewardValue: '+10 points', visibility: 'public',
+}, ownerToken);
+check('a bulk number can be edited individually afterwards',
+  editedBulk.status === 200
+  && editedBulk.json?.data?.consignment?.title === 'Bonus points — edited'
+  && editedBulk.json.data.consignment.visibility === 'public'
+  && editedBulk.json.data.consignment.assignmentMethod === 'manual');
+check('editing one number did not rewrite its neighbours',
+  Number(q1("SELECT COUNT(*) c FROM sampling_consignments WHERE game_id = ? AND title = 'Bonus points'", cgId).c) === 2,
+  `bulkNumber=${bulkNumber} rows=${q('SELECT nc.number, nc.consignment_id, nc.assignment_method, c.title FROM sampling_number_consignments nc JOIN sampling_consignments c ON c.id = nc.consignment_id WHERE nc.game_id = ? ORDER BY nc.number', cgId).map((row) => `${row.number}:${row.consignment_id}:${row.assignment_method}:${row.title}`).join(' | ')}`);
+
+// --- set-all visibility ----------------------------------------------------
+const setAll = await memberCall('POST', `/api/sampling/games/${cgId}/consignments/visibility`, {
+  visibility: 'hidden', revealAudience: 'team',
+}, ownerToken);
+check('visibility can be set on the whole board at once', setAll.status === 200
+  && setAll.json?.data?.updated === 8
+  && setAll.json.data.board.consignments.every((entry) => entry.visibility === 'hidden' && entry.revealAudience === 'team'),
+  JSON.stringify(setAll.json?.data?.updated));
+const setOne = await memberCall('POST', `/api/sampling/games/${cgId}/consignments/visibility`, {
+  visibility: 'public', numbers: [5],
+}, ownerToken);
+check('a single number can be overridden after the bulk change',
+  setOne.json?.data?.updated === 1
+  && setOne.json.data.board.consignments.find((entry) => entry.number === 5).visibility === 'public');
+const badVisibility = await memberCall('POST', `/api/sampling/games/${cgId}/consignments/visibility`, { visibility: 'leaky' }, ownerToken);
+check('an unknown visibility value is refused', badVisibility.status === 400);
+
+// --- publication gate ------------------------------------------------------
+await memberCall('PATCH', `/api/sampling/games/${cgId}/settings`, { requireConsignments: true }, ownerToken);
+const gatedPublish = await memberCall('POST', `/api/sampling/games/${cgId}/publish`, {}, ownerToken);
+check('publishing is refused while the board demands coverage it does not have',
+  gatedPublish.status === 409 && /2 of 10/.test(gatedPublish.json?.error || ''),
+  gatedPublish.json?.error);
+const missingNumbers = Array.from({ length: 10 }, (_, index) => index + 1)
+  .filter((number) => !q1('SELECT number FROM sampling_number_consignments WHERE game_id = ? AND number = ?', cgId, number));
+for (const number of missingNumbers) {
+  await memberCall('PUT', `/api/sampling/games/${cgId}/numbers/${number}/consignment`, {
+    title: `Filler ${number}`, category: 'points', visibility: 'hidden',
+  }, ownerToken);
+}
+const finalVisibility = await memberCall('POST', `/api/sampling/games/${cgId}/consignments/visibility`, {
+  visibility: 'hidden', revealAudience: 'team',
+}, ownerToken);
+check('one audience can be re-applied to the whole board before play',
+  finalVisibility.status === 200 && finalVisibility.json?.data?.updated === 10,
+  String(finalVisibility.json?.data?.updated));
+const completePublish = await memberCall('POST', `/api/sampling/games/${cgId}/publish`, {}, ownerToken);
+check('once every number has a consignment the game publishes', completePublish.status === 200
+  && completePublish.json?.data?.game?.lifecycle === 'ready'
+  && Boolean(completePublish.json.data.game.publishedAt), completePublish.text?.slice(0, 180));
+const publishAgain = await memberCall('POST', `/api/sampling/games/${cgId}/publish`, {}, ownerToken);
+check('publishing twice is idempotent', publishAgain.status === 200 && publishAgain.json?.data?.game?.lifecycle === 'ready');
+
+// --- replace-existing respects a manual edit -------------------------------
+const manualRow = q1(
+  "SELECT nc.number, c.title FROM sampling_number_consignments nc JOIN sampling_consignments c ON c.id = nc.consignment_id WHERE nc.game_id = ? AND nc.assignment_method = 'manual' ORDER BY nc.number LIMIT 1", cgId);
+const manualNumberBefore = Number(manualRow.number);
+const manualTitleBefore = String(manualRow.title);
+const manualCount = Number(q1(
+  "SELECT COUNT(*) c FROM sampling_number_consignments WHERE game_id = ? AND assignment_method = 'manual'", cgId).c);
+const replacePreview = await memberCall('POST', `/api/sampling/games/${cgId}/consignments/bulk/preview`, {
+  definitions: [{ title: 'Replacement', category: 'points', quantity: 10 - manualCount }],
+  mode: 'controlled',
+  replaceExisting: true,
+}, ownerToken);
+check('a replace-existing run leaves manually assigned numbers out of its plan',
+  replacePreview.status === 200
+  && !replacePreview.json.data.rows.some((row) => row.number === manualNumberBefore),
+  replacePreview.text?.slice(0, 200));
+const replaceApplied = await memberCall('POST', `/api/sampling/games/${cgId}/consignments/bulk/apply`, {
+  planToken: replacePreview.json?.data?.planToken,
+}, ownerToken);
+check('a replace-existing run fills the rest of the board',
+  replaceApplied.status === 200 && replaceApplied.json?.data?.coverage?.assigned === 10
+  && replaceApplied.json.data.applied === 10 - manualCount,
+  replaceApplied.text?.slice(0, 180));
+const manualTitleAfter = String(q1(
+  'SELECT c.title FROM sampling_number_consignments nc JOIN sampling_consignments c ON c.id = nc.consignment_id WHERE nc.game_id = ? AND nc.number = ?',
+  cgId, manualNumberBefore)?.title);
+check('the organizer\'s manual consignment survives a bulk replacement',
+  manualTitleAfter === manualTitleBefore, `${manualTitleBefore} → ${manualTitleAfter}`);
+check('a manual number that was not a bulk target is still untouched',
+  String(q1('SELECT c.title FROM sampling_number_consignments nc JOIN sampling_consignments c ON c.id = nc.consignment_id WHERE nc.game_id = ? AND nc.number = 3', cgId)?.title) === 'Cash reward');
+const restoreBulk = await memberCall('POST', `/api/sampling/games/${cgId}/consignments/bulk/apply`, {
+  planToken: bulkPreviewB.json?.data?.planToken,
+}, ownerToken);
+check('an applied plan cannot be resurrected by a later apply', restoreBulk.status === 409);
+
+// A bulk replacement writes its own visibility; the set-all control still rules.
+const postReplaceVisibility = await memberCall('POST', `/api/sampling/games/${cgId}/consignments/visibility`, {
+  visibility: 'hidden', revealAudience: 'team',
+}, ownerToken);
+check('visibility can be re-applied to the whole board after a bulk replacement',
+  postReplaceVisibility.status === 200 && postReplaceVisibility.json?.data?.updated === 10,
+  String(postReplaceVisibility.json?.data?.updated));
+
+
+// --- the lock --------------------------------------------------------------
+const lockedEdit = await memberCall('PUT', `/api/sampling/games/${cgId}/numbers/1/consignment`, {
+  title: 'Late change', visibility: 'hidden', revealAudience: 'team',
+}, ownerToken);
+check('a published, unstarted game can still be corrected before play', lockedEdit.status === 200);
+
+await memberCall('POST', `/api/sampling/games/${cgId}/start`, {}, ownerToken);
+const afterStart = await memberCall('PUT', `/api/sampling/games/${cgId}/numbers/1/consignment`, { title: 'Mid-game change' }, ownerToken);
+check('consignments are locked the moment the game starts',
+  afterStart.status === 409 && /locked/i.test(afterStart.json?.error || ''), afterStart.json?.error);
+const afterStartBulk = await memberCall('POST', `/api/sampling/games/${cgId}/consignments/bulk/preview`, {
+  definitions: [{ title: 'Sneaky', category: 'points', quantity: 1 }],
+}, ownerToken);
+check('a bulk run cannot be planned mid-game', afterStartBulk.status === 409);
+const afterStartRemove = await memberCall('DELETE', `/api/sampling/games/${cgId}/numbers/2/consignment`, undefined, ownerToken);
+check('a consignment cannot be removed mid-game', afterStartRemove.status === 409);
+const afterStartVisibility = await memberCall('POST', `/api/sampling/games/${cgId}/consignments/visibility`, { visibility: 'public' }, ownerToken);
+check('visibility cannot be changed mid-game', afterStartVisibility.status === 409);
+
+// --- the reveal ------------------------------------------------------------
+const drawA = await teamCall('POST', `/api/sampling/team/${cgLinks[0]}/spin`, { requestId: 'cg-draw-1' });
+check('the first team draws after publication', drawA.status === 200, drawA.text?.slice(0, 160));
+const drawnNumber = Number(drawA.json?.data?.draw?.number);
+const drawnConsignment = q1('SELECT c.title FROM sampling_number_consignments nc JOIN sampling_consignments c ON c.id = nc.consignment_id WHERE nc.game_id = ? AND nc.number = ?', cgId, drawnNumber);
+const aAfter = await teamCall('GET', `/api/sampling/team/${cgLinks[0]}`);
+const bAfter = await teamCall('GET', `/api/sampling/team/${cgLinks[1]}`);
+check('the team that drew sees its consignment revealed',
+  (aAfter.json?.data?.consignments?.revealed || []).length === 1
+  && aAfter.json.data.consignments.revealed[0].number === drawnNumber
+  && aAfter.json.data.consignments.revealed[0].title === drawnConsignment.title,
+  JSON.stringify(aAfter.json?.data?.consignments?.revealed || []).slice(0, 200));
+check('a reveal with audience "team" stays with the team that drew it',
+  (bAfter.json?.data?.consignments?.revealed || []).length === 0);
+check('the revealing payload names the owner of the outcome',
+  Number(aAfter.json?.data?.consignments?.revealed?.[0]?.drawnByTeamId) === cgTeamIds[0]
+  && aAfter.json.data.consignments.revealed[0].drawnByTeamName === 'Alpha Team');
+check('a revealed payload still carries no organiser notes',
+  !String(aAfter.text || '').includes('Paid from petty cash'));
+
+// --- audience "everyone" ---------------------------------------------------
+const eg = await memberCall('POST', '/api/sampling/games', { title: 'Everyone Draw', totalNumbers: 3, teamNames: ['One', 'Two'] }, ownerToken);
+const egId = Number(eg.json?.data?.game?.id);
+const egLinks = eg.json.data.teams.map((team) => String(team.link).split('#sampling/team/')[1]);
+for (const number of [1, 2, 3]) {
+  await memberCall('PUT', `/api/sampling/games/${egId}/numbers/${number}/consignment`, {
+    title: `Shared ${number}`, category: 'challenge', visibility: 'hidden', revealAudience: 'everyone',
+  }, ownerToken);
+}
+await memberCall('POST', `/api/sampling/games/${egId}/start`, {}, ownerToken);
+const egDraw = await teamCall('POST', `/api/sampling/team/${egLinks[0]}/spin`, { requestId: 'eg-1' });
+const egDrawn = Number(egDraw.json?.data?.draw?.number);
+const egOther = await teamCall('GET', `/api/sampling/team/${egLinks[1]}`);
+check('an audience of "everyone" reveals the outcome to every team',
+  (egOther.json?.data?.consignments?.revealed || []).some((entry) => entry.number === egDrawn),
+  JSON.stringify(egOther.json?.data?.consignments?.revealed || []).slice(0, 160));
+
+// --- archive ---------------------------------------------------------------
+const egFinish = await memberCall('POST', `/api/sampling/games/${egId}/end`, { confirm: true }, ownerToken);
+check('the second game is cancelled (ended)', egFinish.json?.data?.game?.lifecycle === 'cancelled');
+const archived = await memberCall('POST', `/api/sampling/games/${egId}/archive`, { confirm: true }, ownerToken);
+check('a cancelled game can be archived', archived.status === 200 && archived.json?.data?.game?.lifecycle === 'archived');
+const archivedAgain = await memberCall('POST', `/api/sampling/games/${egId}/archive`, { confirm: true }, ownerToken);
+check('archiving is idempotent', archivedAgain.status === 200 && archivedAgain.json?.data?.game?.lifecycle === 'archived');
+const archiveUnconfirmed = await memberCall('POST', `/api/sampling/games/${cgId}/archive`, {}, ownerToken);
+check('archiving needs confirmation', archiveUnconfirmed.status === 400);
+const liveArchive = await memberCall('POST', `/api/sampling/games/${cgId}/archive`, { confirm: true }, ownerToken);
+check('an active game cannot be archived', liveArchive.status === 409);
+
+const reviewAfterArchive = await memberCall('GET', `/api/sampling/games/${egId}`, undefined, ownerToken);
+check('an archived game keeps its results and its full history',
+  reviewAfterArchive.status === 200 && reviewAfterArchive.json.data.game.lifecycle === 'archived'
+  && (reviewAfterArchive.json.data.draws || []).length === 1
+  && (reviewAfterArchive.json.data.events || []).some((event) => event.action === 'game_archived'));
+
+// --- audit -----------------------------------------------------------------
+const auditActions = q('SELECT action FROM sampling_events WHERE game_id = ?', cgId).map((row) => row.action);
+check('every consignment action is in the game history',
+  ['consignment_assigned', 'consignment_bulk_previewed', 'consignment_bulk_applied',
+    'consignment_visibility_set', 'game_published', 'game_settings_updated']
+    .every((action) => auditActions.includes(action)),
+  auditActions.join(','));
+check('the platform audit trail records the same organizer actions',
+  Number(q1("SELECT COUNT(*) c FROM audit_logs WHERE action LIKE 'sampling.%' AND subject_type = 'sampling_game' AND subject_id = ?", String(cgId)).c) > 0);
 
 // ---------------------------------------------------------------------------
 console.log(`\nSAMPLING TESTS: ${passed} passed, ${failures.length} failed`);

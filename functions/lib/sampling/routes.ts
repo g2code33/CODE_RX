@@ -17,6 +17,11 @@ import { linkOrigin } from '../link-address';
 import { checkRateLimit } from '../rate-limit';
 import { newTeamToken, teamTokenHash } from './tokens';
 import {
+  applyBulkPlan,
+  archiveGame,
+  assignNumberConsignment,
+  coverageForGame,
+  createBulkPlan,
   getEvents,
   getGame,
   getTeams,
@@ -26,28 +31,38 @@ import {
   drawNumber,
   endGame,
   gamePublicState,
+  lifecycleOf,
   organizerBundle,
+  organizerConsignmentBoard,
   oneRow,
   auditOrganizer,
   pauseGame,
+  publishGame,
   recordEvent,
   regenerateTeamToken,
+  removeNumberConsignment,
   resumeGame,
   resultsCsv,
   samplingOrganizer,
   samplingThrottle,
+  setConsignmentVisibility,
   setTeamStatus,
   skipTurn,
   startGame,
   teamBundle,
+  teamConsignmentBoard,
+  updateGameSettings,
   type GameRow,
   type TeamRow,
 } from './service';
 import { parseGameConfig } from './core';
 
-const fail = (c: any, message: string, status = 400) =>
+// Typed as `Response` on purpose: with `any` here, TypeScript could not narrow
+// `withManagedGame`'s union by `managed.error`, so every managed route read
+// `managed.game` as possibly undefined.
+const fail = (c: any, message: string, status = 400): Response =>
   c.json({ success: false, error: message }, status);
-const ok = (c: any, data: unknown) => c.json({ success: true, data });
+const ok = (c: any, data: unknown): Response => c.json({ success: true, data });
 
 const readJson = async (c: any): Promise<Record<string, unknown>> => {
   try { return await c.req.json() as Record<string, unknown>; } catch { return {}; }
@@ -70,7 +85,7 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     if (!checkRateLimit(c, 240, 60)) return fail(c, 'Too many requests. Give it a second.', 429);
 
     // PHANTOM oversight may inspect every game; an organizer sees their own.
-    const statement = organizer.isPhantom
+    const statement: D1PreparedStatement = organizer.isPhantom
       ? c.env.DB.prepare('SELECT * FROM sampling_games ORDER BY id DESC LIMIT 100')
       : c.env.DB.prepare('SELECT * FROM sampling_games WHERE owner_user_id = ? ORDER BY id DESC LIMIT 100').bind(organizer.userId);
     const rows = (await statement.all<GameRow>()).results || [];
@@ -337,6 +352,182 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     c.header('Content-Type', 'text/csv; charset=utf-8');
     c.header('Content-Disposition', `attachment; filename="${safeTitle}-results.csv"`);
     return c.body(csv);
+  });
+
+  // -------------------------------------------------------------------------
+  // M1 — publication lifecycle
+  // -------------------------------------------------------------------------
+
+  /** Draft → Ready. Validates consignment coverage when the game demands it. */
+  app.post('/api/sampling/games/:id/publish', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    if (!checkRateLimit(c, 60, 60)) return fail(c, 'Too many requests. Give it a second.', 429);
+    const result = await publishGame(c.env.DB, managed.game);
+    if (!result.ok) return fail(c, result.message, result.status);
+    return finish(c, result.game, 'game_published', managed.organizer, {
+      lifecycle: lifecycleOf(result.game),
+      coverage: result.coverage,
+    });
+  });
+
+  /** Completed or cancelled → Archived. Results and history are kept. */
+  app.post('/api/sampling/games/:id/archive', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    const body = await readJson(c);
+    if (body.confirm !== true) {
+      return fail(c, 'Confirm the archive — an archived game is a historical record.', 400);
+    }
+    const result = await archiveGame(c.env.DB, Number(managed.game.id));
+    if (!result.ok) return fail(c, result.message, result.status);
+    return finish(c, result.game, 'game_archived', managed.organizer, {});
+  });
+
+  /** Game-level consignment rules: required coverage, default visibility, mode. */
+  app.patch('/api/sampling/games/:id/settings', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    const body = await readJson(c);
+    const result = await updateGameSettings(c.env.DB, managed.game, body);
+    if (!result.ok) return fail(c, result.message, result.status);
+    return finish(c, result.game, 'game_settings_updated', managed.organizer, {
+      requireConsignments: Boolean(Number(result.game.require_consignments || 0)),
+      defaultConsignmentVisibility: result.game.default_consignment_visibility,
+      gameMode: result.game.game_mode,
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // M2 — consignment studio (organizer)
+  // -------------------------------------------------------------------------
+
+  /** The whole board plus its rules: every number's consignment and visibility. */
+  app.get('/api/sampling/games/:id/consignments', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    if (!checkRateLimit(c, 240, 60)) return fail(c, 'Too many requests. Give it a second.', 429);
+    return ok(c, await organizerConsignmentBoard(c.env.DB, managed.game));
+  });
+
+  const numberFrom = (c: any): number => {
+    const parsed = Number(c.req.param('number'));
+    return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+  };
+
+  /** Manual assignment: create or edit the consignment of ONE number. */
+  app.put('/api/sampling/games/:id/numbers/:number/consignment', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    if (!checkRateLimit(c, 120, 60)) return fail(c, 'Too many requests. Give it a second.', 429);
+    const body = await readJson(c);
+    const result = await assignNumberConsignment(c.env.DB, managed.game, numberFrom(c), body);
+    if (!result.ok) return fail(c, result.message, result.status);
+    await finish(c, managed.game, 'consignment_assigned', managed.organizer, {
+      number: result.number,
+      title: result.view.title,
+      category: result.view.category,
+      visibility: result.view.visibility,
+      revealAudience: result.view.revealAudience,
+      assignmentMethod: result.view.assignmentMethod,
+    });
+    return ok(c, {
+      consignment: result.view,
+      coverage: result.coverage,
+      board: await organizerConsignmentBoard(c.env.DB, (await getGame(c.env.DB, Number(managed.game.id))) as GameRow),
+    });
+  });
+
+  app.delete('/api/sampling/games/:id/numbers/:number/consignment', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    const result = await removeNumberConsignment(c.env.DB, managed.game, numberFrom(c));
+    if (!result.ok) return fail(c, result.message, result.status);
+    await finish(c, managed.game, 'consignment_removed', managed.organizer, { number: numberFrom(c) });
+    return ok(c, {
+      coverage: result.coverage,
+      board: await organizerConsignmentBoard(c.env.DB, (await getGame(c.env.DB, Number(managed.game.id))) as GameRow),
+    });
+  });
+
+  /** Per-number visibility for a selection, or for the whole board ("set all"). */
+  app.post('/api/sampling/games/:id/consignments/visibility', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    const body = await readJson(c);
+    const result = await setConsignmentVisibility(c.env.DB, managed.game, body);
+    if (!result.ok) return fail(c, result.message, result.status);
+    await finish(c, managed.game, 'consignment_visibility_set', managed.organizer, {
+      visibility: String(body.visibility || ''),
+      revealAudience: String(body.revealAudience ?? body.reveal_audience ?? 'everyone'),
+      numbers: Array.isArray(body.numbers) ? body.numbers.length : 'all',
+      updated: result.updated,
+    });
+    return ok(c, {
+      updated: result.updated,
+      coverage: result.coverage,
+      board: await organizerConsignmentBoard(c.env.DB, (await getGame(c.env.DB, Number(managed.game.id))) as GameRow),
+    });
+  });
+
+  /** Preview a bulk distribution. Nothing is written. */
+  app.post('/api/sampling/games/:id/consignments/bulk/preview', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    if (!checkRateLimit(c, 60, 60)) return fail(c, 'Too many requests. Give it a second.', 429);
+    const body = await readJson(c);
+    const result = await createBulkPlan(c.env.DB, managed.game, body);
+    if (!result.ok) return fail(c, result.message, result.status);
+    await finish(c, managed.game, 'consignment_bulk_previewed', managed.organizer, {
+      mode: result.preview.mode,
+      required: result.preview.required,
+      available: result.preview.available,
+      planToken: result.preview.planToken.slice(0, 24),
+    });
+    return ok(c, result.preview);
+  });
+
+  /** Apply the previewed distribution exactly once. */
+  app.post('/api/sampling/games/:id/consignments/bulk/apply', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    if (!checkRateLimit(c, 60, 60)) return fail(c, 'Too many requests. Give it a second.', 429);
+    const body = await readJson(c);
+    const token = String(body.planToken || body.plan_token || '').trim();
+    const result = await applyBulkPlan(c.env.DB, managed.game, token);
+    if (!result.ok) return fail(c, result.message, result.status);
+    await finish(c, managed.game, 'consignment_bulk_applied', managed.organizer, {
+      applied: result.applied,
+      batchId: result.batchId,
+    });
+    return ok(c, {
+      applied: result.applied,
+      batchId: result.batchId,
+      coverage: result.coverage,
+      board: await organizerConsignmentBoard(c.env.DB, (await getGame(c.env.DB, Number(managed.game.id))) as GameRow),
+    });
+  });
+
+  /**
+   * "Preview as a participant": exactly the projection a team would receive for
+   * the chosen game, built by the same resolver as the team API. Used by the
+   * creation wizard and by the studio, so the organizer can see what a team will
+   * and will not learn.
+   */
+  app.get('/api/sampling/games/:id/consignments/preview', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    const teams = await getTeams(c.env.DB, Number(managed.game.id));
+    const requested = Number(c.req.query('teamId'));
+    const team = Number.isFinite(requested) && requested > 0
+      ? teams.find((entry) => Number(entry.id) === requested) || null
+      : teams[0] || null;
+    if (!team) return fail(c, 'Add a team first — the participant preview needs one.', 400);
+    return ok(c, {
+      team: { id: Number(team.id), name: team.name, position: Number(team.position) },
+      projection: await teamConsignmentBoard(c.env.DB, managed.game, Number(team.id)),
+      coverage: await coverageForGame(c.env.DB, managed.game),
+    });
   });
 
   // -------------------------------------------------------------------------

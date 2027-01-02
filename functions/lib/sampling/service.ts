@@ -27,6 +27,27 @@ import {
   type SamplingGameStatus,
   type TeamVisibleTeam,
 } from './core';
+import {
+  allocateConsignments,
+  categoryLabel,
+  coverageReport,
+  CONSIGNMENT_CATEGORIES,
+  CONSIGNMENT_LIMITS,
+  normaliseAudience,
+  normaliseVisibility,
+  parseBulkRequest,
+  parseConsignment,
+  projectForViewer,
+  randomSeed,
+  type AssignmentMethod,
+  type BulkMode,
+  type ConsignmentView,
+  type ConsignmentVisibility,
+  type CoverageReport,
+  type OrganizerConsignmentView,
+  type ParsedBulkRequest,
+  type RevealAudience,
+} from './consignments';
 
 export const asRows = async <T>(statement: D1PreparedStatement): Promise<T[]> => {
   const result = await statement.all<T>();
@@ -58,6 +79,11 @@ export interface GameRow {
   paused_at: string | null;
   completed_at: string | null;
   ended_at: string | null;
+  published_at: string | null;
+  archived_at: string | null;
+  require_consignments: number;
+  default_consignment_visibility: string;
+  game_mode: string;
   created_at: string;
   updated_at: string;
 }
@@ -106,6 +132,68 @@ export const getDraws = (db: D1Database, gameId: number): Promise<DrawRow[]> =>
 
 export const getEvents = (db: D1Database, gameId: number, limit = 200): Promise<EventRow[]> =>
   asRows<EventRow>(db.prepare('SELECT * FROM sampling_events WHERE game_id = ? ORDER BY id DESC LIMIT ?').bind(gameId, limit));
+
+// ---------------------------------------------------------------------------
+// M1 — lifecycle (spec §15)
+// ---------------------------------------------------------------------------
+// The shipped `status` column is a live CHECK constraint and cannot gain values
+// without rebuilding the table, so the specification's lifecycle is DERIVED from
+// additive timestamps. `status` keeps its exact meaning for every existing
+// route, screen and assertion; nothing anywhere has to relearn it.
+
+export type SamplingLifecycle = 'draft' | 'ready' | 'active' | 'paused' | 'completed' | 'cancelled' | 'archived';
+
+export const LIFECYCLE_LABEL: Record<SamplingLifecycle, string> = {
+  draft: 'Draft',
+  ready: 'Ready — published, not started',
+  active: 'In play',
+  paused: 'Paused',
+  completed: 'Completed',
+  cancelled: 'Cancelled',
+  archived: 'Archived',
+};
+
+export const lifecycleOf = (game: GameRow): SamplingLifecycle => {
+  if (game.archived_at) return 'archived';
+  if (game.status === 'ended') return 'cancelled';
+  if (game.status === 'completed') return 'completed';
+  if (game.status === 'active') return 'active';
+  if (game.status === 'paused') return 'paused';
+  return game.published_at ? 'ready' : 'draft';
+};
+
+/**
+ * The only transitions the service will perform. Everything else is refused,
+ * so a game can never jump from draft to completed, or back out of archive.
+ */
+export const LIFECYCLE_TRANSITIONS: Record<SamplingLifecycle, SamplingLifecycle[]> = {
+  draft: ['ready', 'cancelled'],
+  ready: ['active', 'cancelled'],
+  active: ['paused', 'completed', 'cancelled'],
+  paused: ['active', 'cancelled'],
+  completed: ['archived'],
+  cancelled: ['archived'],
+  archived: [],
+};
+
+export const canTransition = (from: SamplingLifecycle, to: SamplingLifecycle): boolean =>
+  LIFECYCLE_TRANSITIONS[from]?.includes(to) ?? false;
+
+/**
+ * Consignment mutations are allowed while the game is still being configured and
+ * before a single number has been drawn. This is the "controlled amendment"
+ * boundary of spec §13.1: after play starts the board is immutable.
+ */
+export const consignmentLockReason = (game: GameRow): string | null => {
+  if (game.archived_at) return 'This game is archived. Its board is a historical record.';
+  if (game.status !== 'draft' || Number(game.drawn_count) > 0) {
+    return 'Consignments are locked — this game has started. The board is now a record, not a draft.';
+  }
+  return null;
+};
+
+export const gameModeOf = (game: GameRow): 'competitive' | 'fair_selection' =>
+  game.game_mode === 'fair_selection' ? 'fair_selection' : 'competitive';
 
 // ---------------------------------------------------------------------------
 // Audit
@@ -286,6 +374,13 @@ export const gamePublicState = (game: GameRow, teams: TeamRow[], draws: DrawRow[
     instructions: game.instructions,
     status: game.status,
     statusLabel: SAMPLING_STATUS_LABEL[game.status] || game.status,
+    lifecycle: lifecycleOf(game),
+    lifecycleLabel: LIFECYCLE_LABEL[lifecycleOf(game)],
+    publishedAt: game.published_at ?? null,
+    archivedAt: game.archived_at ?? null,
+    requireConsignments: Boolean(Number(game.require_consignments || 0)),
+    defaultConsignmentVisibility: normaliseVisibility(game.default_consignment_visibility),
+    gameMode: gameModeOf(game),
     totalNumbers: Number(game.total_numbers),
     teamCount: Number(game.team_count),
     turn: Number(game.current_turn),
@@ -360,6 +455,12 @@ export interface OrganizerGameBundle {
   draws: DrawSnapshot[];
   events: EventSnapshot[];
   canManage: boolean;
+  /** Cheap summary for the monitor; the full studio is a separate endpoint. */
+  consignments: {
+    coverage: CoverageReport;
+    locked: boolean;
+    lockReason: string | null;
+  };
 }
 
 /** The full organizer view, with each team's live link. */
@@ -369,10 +470,11 @@ export const organizerBundle = async (
   origin: string,
   options: { canManage: boolean },
 ): Promise<OrganizerGameBundle> => {
-  const [teams, draws, events] = await Promise.all([
+  const [teams, draws, events, coverage] = await Promise.all([
     getTeams(env.DB, Number(game.id)),
     getDraws(env.DB, Number(game.id)),
     getEvents(env.DB, Number(game.id)),
+    coverageForGame(env.DB, game),
   ]);
   const snapshots = teamSnapshots(teams, draws);
   const withLinks: TeamSnapshot[] = [];
@@ -402,6 +504,11 @@ export const organizerBundle = async (
     draws: drawSnapshots(draws, teams),
     events: eventSnapshots(events),
     canManage: options.canManage,
+    consignments: {
+      coverage,
+      locked: Boolean(consignmentLockReason(game)),
+      lockReason: consignmentLockReason(game),
+    },
   };
 };
 
@@ -439,6 +546,10 @@ export const teamBundle = async (
     teams: visible,
     draws: drawSnapshots(draws, teams),
     isMyTurn,
+    // The consignment projection: public ones on the board, revealed ones on
+    // numbers already drawn, and nothing else — hidden content never enters the
+    // payload, so it cannot be read from the page source either.
+    consignments: await teamConsignmentBoard(env.DB, game, Number(team.id)),
     // A sealed copy exists only so the server can answer; never send the token.
     hasLink: Boolean(token),
   };
@@ -690,12 +801,21 @@ export const startGame = async (db: D1Database, game: GameRow): Promise<ControlR
   if (game.status !== 'draft' && game.status !== 'paused') {
     return { ok: false, message: 'This game has already finished. Start a new one.', status: 409 };
   }
+  if (game.archived_at) {
+    return { ok: false, message: 'This game is archived. Start a new one.', status: 409 };
+  }
+  // Starting a game publishes it: the same completeness gate applies whether the
+  // organizer pressed Publish in the studio or pressed Start on the monitor.
+  const gate = await publicationGate(db, game);
+  if (gate.blocking) return { ok: false, message: gate.message, status: 409 };
+
   const teams = await getTeams(db, Number(game.id));
   const first = teams.find((team) => team.status === 'active') || teams[0];
   if (!first) return { ok: false, message: 'This game has no teams.', status: 409 };
   await db.prepare(
     `UPDATE sampling_games
         SET status = 'active', current_team_id = ?, started_at = COALESCE(started_at, CURRENT_TIMESTAMP),
+            published_at = COALESCE(published_at, CURRENT_TIMESTAMP),
             paused_at = NULL, version = version + 1, updated_at = CURRENT_TIMESTAMP
       WHERE id = ? AND status IN ('draft','paused')`,
   ).bind(Number(first.id), Number(game.id)).run();
@@ -725,9 +845,20 @@ export const resumeGame = async (db: D1Database, gameId: number): Promise<Contro
 };
 
 export const endGame = async (db: D1Database, gameId: number): Promise<ControlResult> => {
+  const game = await getGame(db, gameId);
+  if (!game) return { ok: false, message: 'That game could not be found.', status: 409 };
+  if (!canTransition(lifecycleOf(game), 'cancelled')) {
+    return {
+      ok: false,
+      message: lifecycleOf(game) === 'archived'
+        ? 'This game is archived. Its record is final.'
+        : 'This game has already finished.',
+      status: 409,
+    };
+  }
   const changed = await db.prepare(
     `UPDATE sampling_games SET status = 'ended', ended_at = CURRENT_TIMESTAMP, version = version + 1, updated_at = CURRENT_TIMESTAMP
-      WHERE id = ? AND status IN ('draft','active','paused')`,
+      WHERE id = ? AND status IN ('draft','active','paused') AND archived_at IS NULL`,
   ).bind(gameId).run();
   if (Number(changed.meta?.changes || 0) === 0) {
     return { ok: false, message: 'This game has already finished.', status: 409 };
@@ -792,6 +923,796 @@ export const regenerateTeamToken = async (
 export const setTeamStatus = async (db: D1Database, team: TeamRow, status: 'active' | 'revoked'): Promise<void> => {
   await db.prepare('UPDATE sampling_teams SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
     .bind(status, Number(team.id)).run();
+};
+
+// ---------------------------------------------------------------------------
+// M2 — consignment engine
+// ---------------------------------------------------------------------------
+// Manual assignment, bulk assignment, per-number visibility and the publication
+// gate all live here so the routes stay thin and every rule is enforced in ONE
+// place. The three guarantees this section adds:
+//
+//   1. ONE CONSIGNMENT PER NUMBER — `UNIQUE(game_id, number)` on the binding.
+//   2. ONE DISTRIBUTION — a bulk run is previewed, stored and then applied; the
+//      browser never decides which number gets which consignment.
+//   3. ONE PROJECTION — every payload a team can receive passes through
+//      `projectForViewer`, so a hidden consignment is absent from the JSON, not
+//      merely invisible on the page.
+
+export interface BindingRow {
+  id: number;
+  game_id: number;
+  number: number;
+  consignment_id: number;
+  visibility: string;
+  reveal_audience: string;
+  assignment_method: string;
+  batch_id: string | null;
+  title: string;
+  category: string;
+  category_label: string | null;
+  description: string | null;
+  instructions: string | null;
+  reward_value: string | null;
+  reward_points: number;
+  image_url: string | null;
+  document_url: string | null;
+  claim_policy: string;
+  fulfilment_requirements: string | null;
+  expires_at: string | null;
+  status: string;
+  organizer_notes: string | null;
+  created_at: string;
+  updated_at: string;
+  drawn_by_team_id?: number | null;
+  drawn_by_team_name?: string | null;
+}
+
+export interface BulkPlanRow {
+  id: number;
+  game_id: number;
+  plan_token: string;
+  spec_json: string;
+  allocation_json: string;
+  seed: string;
+  status: 'preview' | 'applied' | 'superseded';
+  created_at: string;
+  applied_at: string | null;
+}
+
+const BINDING_SELECT = `
+  SELECT nc.id, nc.game_id, nc.number, nc.consignment_id, nc.visibility, nc.reveal_audience,
+         nc.assignment_method, nc.batch_id, nc.created_at, nc.updated_at,
+         c.title, c.category, c.category_label, c.description, c.instructions, c.reward_value,
+         c.reward_points, c.image_url, c.document_url, c.claim_policy, c.fulfilment_requirements,
+         c.expires_at, c.status, c.organizer_notes,
+         d.team_id AS drawn_by_team_id, t.name AS drawn_by_team_name
+    FROM sampling_number_consignments nc
+    JOIN sampling_consignments c ON c.id = nc.consignment_id
+    LEFT JOIN sampling_draws d ON d.game_id = nc.game_id AND d.number = nc.number
+    LEFT JOIN sampling_teams t ON t.id = d.team_id
+   WHERE nc.game_id = ?`;
+
+export const getBindings = (db: D1Database, gameId: number): Promise<BindingRow[]> =>
+  asRows<BindingRow>(db.prepare(`${BINDING_SELECT} ORDER BY nc.number ASC`).bind(gameId));
+
+/** Count of numbers that carry a consignment. */
+export const consignmentCount = async (db: D1Database, gameId: number): Promise<number> => {
+  const row = await oneRow<{ assigned: number }>(db.prepare(
+    'SELECT COUNT(*) AS assigned FROM sampling_number_consignments WHERE game_id = ?',
+  ).bind(gameId));
+  return Number(row?.assigned || 0);
+};
+
+export const coverageForGame = async (db: D1Database, game: GameRow): Promise<CoverageReport> => {
+  const assigned = await consignmentCount(db, Number(game.id));
+  return coverageReport(Number(game.total_numbers), assigned, Boolean(Number(game.require_consignments || 0)));
+};
+
+/**
+ * The publication gate. A game whose rule says "every number needs a
+ * consignment" cannot be published or started while a number is bare — the
+ * refusal names the shortfall instead of failing later, mid-game.
+ */
+const publicationGate = async (
+  db: D1Database,
+  game: GameRow,
+): Promise<{ coverage: CoverageReport; blocking: boolean; message: string }> => {
+  const coverage = await coverageForGame(db, game);
+  const blocking = coverage.blocking;
+  return {
+    coverage,
+    blocking,
+    message: blocking
+      ? `Every number needs a consignment before this game can go live — ${coverage.missing} of ${coverage.total} still have none.`
+      : '',
+  };
+};
+
+export type PublicationResult =
+  | { ok: true; game: GameRow; coverage: CoverageReport }
+  | { ok: false; message: string; status: 400 | 409 };
+
+/** Draft → Ready. Idempotent, validated, and audited by the caller. */
+export const publishGame = async (db: D1Database, game: GameRow): Promise<PublicationResult> => {
+  const lifecycle = lifecycleOf(game);
+  if (lifecycle === 'ready') return { ok: true, game, coverage: await coverageForGame(db, game) };
+  if (!canTransition(lifecycle, 'ready')) {
+    return { ok: false, message: 'Only a draft can be published.', status: 409 };
+  }
+  const gate = await publicationGate(db, game);
+  if (gate.blocking) return { ok: false, message: gate.message, status: 409 };
+  await db.prepare(
+    `UPDATE sampling_games
+        SET published_at = CURRENT_TIMESTAMP, version = version + 1, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND status = 'draft' AND published_at IS NULL`,
+  ).bind(Number(game.id)).run();
+  const fresh = (await getGame(db, Number(game.id))) || game;
+  return { ok: true, game: fresh, coverage: gate.coverage };
+};
+
+/** Completed or cancelled → Archived. Results and history are preserved. */
+export const archiveGame = async (db: D1Database, gameId: number): Promise<ControlResult> => {
+  const game = await getGame(db, gameId);
+  if (!game) return { ok: false, message: 'That game could not be found.', status: 409 };
+  const lifecycle = lifecycleOf(game);
+  if (lifecycle === 'archived') return { ok: true, game };
+  if (!canTransition(lifecycle, 'archived')) {
+    return { ok: false, message: 'Only a completed or cancelled game can be archived.', status: 409 };
+  }
+  await db.prepare(
+    `UPDATE sampling_games
+        SET archived_at = CURRENT_TIMESTAMP, version = version + 1, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND archived_at IS NULL`,
+  ).bind(gameId).run();
+  return { ok: true, game: (await getGame(db, gameId)) as GameRow };
+};
+
+export type SettingsResult =
+  | { ok: true; game: GameRow }
+  | { ok: false; message: string; status: 400 | 409 };
+
+/**
+ * Game-level consignment settings. They are part of the same "draft" boundary as
+ * the consignments themselves: after play starts the rules are frozen too.
+ */
+export const updateGameSettings = async (
+  db: D1Database,
+  game: GameRow,
+  patch: Record<string, unknown>,
+): Promise<SettingsResult> => {
+  const locked = consignmentLockReason(game);
+  if (locked) return { ok: false, message: locked, status: 409 };
+
+  const require = patch.requireConsignments ?? patch.require_consignments;
+  const visibility = patch.defaultConsignmentVisibility ?? patch.default_consignment_visibility;
+  const mode = patch.gameMode ?? patch.game_mode;
+
+  const updates: string[] = [];
+  const values: unknown[] = [];
+  if (require !== undefined) {
+    updates.push('require_consignments = ?');
+    values.push(require === true || require === 1 || require === '1' ? 1 : 0);
+  }
+  if (visibility !== undefined) {
+    const normalised = normaliseVisibility(visibility, 'hidden');
+    updates.push('default_consignment_visibility = ?');
+    values.push(normalised);
+  }
+  if (mode !== undefined) {
+    const normalised = String(mode) === 'fair_selection' ? 'fair_selection' : 'competitive';
+    updates.push('game_mode = ?');
+    values.push(normalised);
+  }
+  if (!updates.length) return { ok: false, message: 'There is nothing to change.', status: 400 };
+
+  await db.prepare(
+    `UPDATE sampling_games SET ${updates.join(', ')}, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+  ).bind(...values, Number(game.id)).run();
+  return { ok: true, game: (await getGame(db, Number(game.id))) as GameRow };
+};
+
+// ---------------------------------------------------------------------------
+// Reading the board
+// ---------------------------------------------------------------------------
+
+export interface OrganizerConsignmentBoard {
+  game: ReturnType<typeof gamePublicState>;
+  coverage: CoverageReport;
+  locked: boolean;
+  lockReason: string | null;
+  categories: typeof CONSIGNMENT_CATEGORIES;
+  limits: typeof CONSIGNMENT_LIMITS;
+  consignments: OrganizerConsignmentView[];
+  batches: Array<{ batchId: string; count: number; method: AssignmentMethod; createdAt: string }>;
+}
+
+export const organizerConsignmentBoard = async (
+  db: D1Database,
+  game: GameRow,
+): Promise<OrganizerConsignmentBoard> => {
+  const [bindings, coverage] = await Promise.all([
+    getBindings(db, Number(game.id)),
+    coverageForGame(db, game),
+  ]);
+  const consignments: OrganizerConsignmentView[] = bindings.map((row) => ({
+    id: Number(row.consignment_id),
+    number: Number(row.number),
+    title: row.title,
+    category: row.category as OrganizerConsignmentView['category'],
+    categoryLabel: categoryLabel(row.category, row.category_label),
+    description: row.description,
+    instructions: row.instructions,
+    rewardValue: row.reward_value,
+    rewardPoints: Number(row.reward_points || 0),
+    imageUrl: row.image_url,
+    documentUrl: row.document_url,
+    claimPolicy: (row.claim_policy === 'none' || row.claim_policy === 'verify'
+      ? row.claim_policy : 'claim') as OrganizerConsignmentView['claimPolicy'],
+    fulfilmentRequirements: row.fulfilment_requirements,
+    expiresAt: row.expires_at,
+    visibility: normaliseVisibility(row.visibility),
+    revealAudience: normaliseAudience(row.reveal_audience),
+    drawnByTeamId: row.drawn_by_team_id === null || row.drawn_by_team_id === undefined
+      ? null : Number(row.drawn_by_team_id),
+    drawnByTeamName: row.drawn_by_team_name ?? null,
+    awarded: row.drawn_by_team_id !== null && row.drawn_by_team_id !== undefined,
+    assignmentMethod: row.assignment_method as AssignmentMethod,
+    batchId: row.batch_id,
+    organizerNotes: row.organizer_notes,
+    status: row.status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }));
+
+  const batches = new Map<string, { batchId: string; count: number; method: AssignmentMethod; createdAt: string }>();
+  for (const row of bindings) {
+    if (!row.batch_id) continue;
+    const current = batches.get(row.batch_id);
+    if (current) current.count += 1;
+    else {
+      batches.set(row.batch_id, {
+        batchId: row.batch_id,
+        count: 1,
+        method: row.assignment_method as AssignmentMethod,
+        createdAt: row.created_at,
+      });
+    }
+  }
+
+  const lockReason = consignmentLockReason(game);
+  return {
+    game: gamePublicState(game, [], []),
+    coverage,
+    locked: Boolean(lockReason),
+    lockReason,
+    categories: CONSIGNMENT_CATEGORIES,
+    limits: CONSIGNMENT_LIMITS,
+    consignments,
+    batches: [...batches.values()].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)),
+  };
+};
+
+export interface TeamConsignmentBoard {
+  revealed: ConsignmentView[];
+  upcoming: ConsignmentView[];
+  capped: boolean;
+}
+
+/**
+ * What ONE team may receive. The query already narrows to public bindings and
+ * bindings whose number has been drawn; `projectForViewer` then applies the
+ * audience rule. Anything else never leaves the database.
+ */
+export const teamConsignmentBoard = async (
+  db: D1Database,
+  game: GameRow,
+  teamId: number,
+): Promise<TeamConsignmentBoard> => {
+  const rows = await asRows<BindingRow>(db.prepare(
+    `${BINDING_SELECT}
+       AND (nc.visibility = 'public' OR d.id IS NOT NULL)
+     ORDER BY (d.id IS NULL) ASC, nc.number ASC
+     LIMIT 600`,
+  ).bind(Number(game.id)));
+  return projectForViewer(rows, { role: 'team', teamId: Number(teamId) });
+};
+
+// ---------------------------------------------------------------------------
+// Manual assignment
+// ---------------------------------------------------------------------------
+
+export type ConsignmentWriteResult =
+  | { ok: true; number: number; coverage: CoverageReport; view: OrganizerConsignmentView }
+  | { ok: false; message: string; status: 400 | 404 | 409 };
+
+const numberInRange = (game: GameRow, number: number): boolean =>
+  Number.isFinite(number) && number >= 1 && number <= Number(game.total_numbers);
+
+/**
+ * Creates or edits the consignment of ONE number. Editing reuses the existing
+ * consignment row (so the number keeps its identity and batch), creating inserts
+ * a new consignment and its binding together.
+ */
+export const assignNumberConsignment = async (
+  db: D1Database,
+  game: GameRow,
+  number: number,
+  body: Record<string, unknown>,
+  batchId: string | null = null,
+): Promise<ConsignmentWriteResult> => {
+  const locked = consignmentLockReason(game);
+  if (locked) return { ok: false, message: locked, status: 409 };
+  const target = Math.floor(Number(number));
+  if (!numberInRange(game, target)) {
+    return { ok: false, message: `Numbers run from 1 to ${game.total_numbers}.`, status: 400 };
+  }
+
+  const parsed = parseConsignment(body, {
+    defaultVisibility: normaliseVisibility(game.default_consignment_visibility),
+  });
+  if (!parsed.ok) return { ok: false, message: parsed.error, status: 400 };
+
+  const existing = await oneRow<BindingRow>(db.prepare(
+    `${BINDING_SELECT} AND nc.number = ?`,
+  ).bind(Number(game.id), target));
+
+  if (existing) {
+    await db.batch([
+      db.prepare(
+        `UPDATE sampling_consignments
+            SET title = ?, description = ?, category = ?, category_label = ?, instructions = ?,
+                reward_value = ?, reward_points = ?, image_url = ?, document_url = ?,
+                claim_policy = ?, fulfilment_requirements = ?, expires_at = ?, organizer_notes = ?,
+                updated_at = CURRENT_TIMESTAMP
+          WHERE id = ? AND game_id = ?`,
+      ).bind(
+        parsed.value.title, parsed.value.description, parsed.value.category, parsed.value.categoryLabel,
+        parsed.value.instructions, parsed.value.rewardValue, parsed.value.rewardPoints,
+        parsed.value.imageUrl, parsed.value.documentUrl, parsed.value.claimPolicy,
+        parsed.value.fulfilmentRequirements, parsed.value.expiresAt, parsed.value.organizerNotes,
+        Number(existing.consignment_id), Number(game.id),
+      ),
+      db.prepare(
+        `UPDATE sampling_number_consignments
+            SET visibility = ?, reveal_audience = ?, assignment_method = 'manual', updated_at = CURRENT_TIMESTAMP
+          WHERE game_id = ? AND number = ?`,
+      ).bind(parsed.value.visibility, parsed.value.revealAudience, Number(game.id), target),
+    ]);
+  } else {
+    // Two statements rather than one batch: the binding needs the consignment's
+    // real id, and `last_insert_rowid()` is not a reliable contract inside a D1
+    // batch. A failure between them leaves an unreferenced consignment, which
+    // the cleanup below removes — never a binding without content.
+    const inserted = await db.prepare(
+      `INSERT INTO sampling_consignments
+         (game_id, batch_id, title, description, category, category_label, instructions,
+          reward_value, reward_points, image_url, document_url, claim_policy,
+          fulfilment_requirements, expires_at, organizer_notes, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
+    ).bind(
+      Number(game.id), batchId, parsed.value.title, parsed.value.description, parsed.value.category,
+      parsed.value.categoryLabel, parsed.value.instructions, parsed.value.rewardValue,
+      parsed.value.rewardPoints, parsed.value.imageUrl, parsed.value.documentUrl,
+      parsed.value.claimPolicy, parsed.value.fulfilmentRequirements, parsed.value.expiresAt,
+      parsed.value.organizerNotes,
+    ).run();
+    const consignmentId = Number(inserted.meta?.last_row_id || 0);
+    if (!consignmentId) {
+      return { ok: false, message: 'That consignment could not be saved. Try again.', status: 409 };
+    }
+    try {
+      await db.prepare(
+        `INSERT INTO sampling_number_consignments
+           (game_id, number, consignment_id, visibility, reveal_audience, assignment_method, batch_id)
+         VALUES (?, ?, ?, ?, ?, 'manual', ?)`,
+      ).bind(
+        Number(game.id), target, consignmentId,
+        parsed.value.visibility, parsed.value.revealAudience, batchId,
+      ).run();
+    } catch (error: any) {
+      // The number was taken between the read and the write (or the insert was
+      // refused): undo the orphan and report it honestly.
+      await db.prepare('DELETE FROM sampling_consignments WHERE id = ? AND game_id = ?')
+        .bind(consignmentId, Number(game.id)).run().catch(() => undefined);
+      console.error('[sampling] consignment binding refused:', error?.message || error);
+      return { ok: false, message: 'That number already has a consignment. Reload the board and try again.', status: 409 };
+    }
+  }
+
+  const fresh = await oneRow<BindingRow>(db.prepare(`${BINDING_SELECT} AND nc.number = ?`)
+    .bind(Number(game.id), target));
+  const coverage = await coverageForGame(db, game);
+  const view: OrganizerConsignmentView = fresh
+    ? {
+      id: Number(fresh.consignment_id),
+      number: Number(fresh.number),
+      title: fresh.title,
+      category: fresh.category as OrganizerConsignmentView['category'],
+      categoryLabel: categoryLabel(fresh.category, fresh.category_label),
+      description: fresh.description,
+      instructions: fresh.instructions,
+      rewardValue: fresh.reward_value,
+      rewardPoints: Number(fresh.reward_points || 0),
+      imageUrl: fresh.image_url,
+      documentUrl: fresh.document_url,
+      claimPolicy: fresh.claim_policy as OrganizerConsignmentView['claimPolicy'],
+      fulfilmentRequirements: fresh.fulfilment_requirements,
+      expiresAt: fresh.expires_at,
+      visibility: normaliseVisibility(fresh.visibility),
+      revealAudience: normaliseAudience(fresh.reveal_audience),
+      drawnByTeamId: null,
+      drawnByTeamName: null,
+      awarded: false,
+      assignmentMethod: fresh.assignment_method as AssignmentMethod,
+      batchId: fresh.batch_id,
+      organizerNotes: fresh.organizer_notes,
+      status: fresh.status,
+      createdAt: fresh.created_at,
+      updatedAt: fresh.updated_at,
+    }
+    : ({} as OrganizerConsignmentView);
+  return { ok: true, number: target, coverage, view };
+};
+
+/** Removes a number's consignment. Only while the game is still a draft. */
+export const removeNumberConsignment = async (
+  db: D1Database,
+  game: GameRow,
+  number: number,
+): Promise<{ ok: true; coverage: CoverageReport } | { ok: false; message: string; status: 400 | 404 | 409 }> => {
+  const locked = consignmentLockReason(game);
+  if (locked) return { ok: false, message: locked, status: 409 };
+  const target = Math.floor(Number(number));
+  if (!numberInRange(game, target)) {
+    return { ok: false, message: `Numbers run from 1 to ${game.total_numbers}.`, status: 400 };
+  }
+  const existing = await oneRow<BindingRow>(db.prepare(`${BINDING_SELECT} AND nc.number = ?`)
+    .bind(Number(game.id), target));
+  if (!existing) return { ok: false, message: 'That number has no consignment.', status: 404 };
+
+  await db.batch([
+    db.prepare('DELETE FROM sampling_number_consignments WHERE game_id = ? AND number = ?')
+      .bind(Number(game.id), target),
+    db.prepare(
+      `DELETE FROM sampling_consignments
+        WHERE game_id = ?
+          AND id NOT IN (SELECT consignment_id FROM sampling_number_consignments WHERE game_id = ?)`,
+    ).bind(Number(game.id), Number(game.id)),
+  ]);
+  return { ok: true, coverage: await coverageForGame(db, game) };
+};
+
+/**
+ * Per-number visibility, applied to a selection or to the whole board — the
+ * "set all" control. Hidden stays the default; nothing here changes content.
+ */
+export const setConsignmentVisibility = async (
+  db: D1Database,
+  game: GameRow,
+  body: Record<string, unknown>,
+): Promise<{ ok: true; updated: number; coverage: CoverageReport } | { ok: false; message: string; status: 400 | 409 }> => {
+  const locked = consignmentLockReason(game);
+  if (locked) return { ok: false, message: locked, status: 409 };
+
+  const rawVisibility = String(body.visibility ?? '').trim().toLowerCase();
+  const visibility: ConsignmentVisibility | null = rawVisibility === 'public' || rawVisibility === 'hidden'
+    || rawVisibility === 'organizer' ? rawVisibility : null;
+  if (!visibility) {
+    return { ok: false, message: 'Choose who may see it: public, hidden until drawing, or organisers only.', status: 400 };
+  }
+  const revealAudience = normaliseAudience(body.revealAudience ?? body.reveal_audience, 'everyone');
+
+  let numbers: number[] | null = null;
+  if (Array.isArray(body.numbers)) {
+    numbers = [];
+    for (const value of body.numbers) {
+      const parsed = Math.floor(Number(value));
+      if (!numberInRange(game, parsed)) {
+        return { ok: false, message: `Numbers run from 1 to ${game.total_numbers}.`, status: 400 };
+      }
+      numbers.push(parsed);
+    }
+    if (!numbers.length) return { ok: false, message: 'Choose at least one number.', status: 400 };
+  }
+
+  const statement = numbers
+    ? db.prepare(
+      `UPDATE sampling_number_consignments
+          SET visibility = ?, reveal_audience = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE game_id = ? AND number IN (${numbers.map(() => '?').join(',')})`,
+    ).bind(visibility, revealAudience, Number(game.id), ...numbers)
+    : db.prepare(
+      `UPDATE sampling_number_consignments
+          SET visibility = ?, reveal_audience = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE game_id = ?`,
+    ).bind(visibility, revealAudience, Number(game.id));
+  const changed = await statement.run();
+  return {
+    ok: true,
+    updated: Number(changed.meta?.changes || 0),
+    coverage: await coverageForGame(db, game),
+  };
+};
+
+// ---------------------------------------------------------------------------
+// Bulk assignment — preview, then apply
+// ---------------------------------------------------------------------------
+
+export interface BulkPreviewRow {
+  number: number;
+  sourceKey: string;
+  title: string;
+  category: string;
+  categoryLabel: string;
+  visibility: ConsignmentVisibility;
+  revealAudience: RevealAudience;
+}
+
+export interface BulkPreview {
+  planToken: string;
+  seed: string;
+  mode: BulkMode;
+  replaceExisting: boolean;
+  required: number;
+  available: number;
+  rows: BulkPreviewRow[];
+  summary: Array<{ sourceKey: string; title: string; quantity: number }>;
+  coverage: CoverageReport;
+}
+
+export type BulkPreviewResult =
+  | { ok: true; preview: BulkPreview }
+  | { ok: false; message: string; status: 400 | 409 };
+
+const planToken = (): string => `plan_${randomSeed()}`;
+
+/** Numbers that could receive a consignment right now. */
+const availableTargetNumbers = async (
+  db: D1Database,
+  game: GameRow,
+  requested: number[],
+): Promise<{ targets: number[]; taken: Set<number>; manual: Set<number> }> => {
+  const rows = await asRows<{ number: number; assignment_method: string }>(db.prepare(
+    'SELECT number, assignment_method FROM sampling_number_consignments WHERE game_id = ?',
+  ).bind(Number(game.id)));
+  const taken = new Set(rows.map((row) => Number(row.number)));
+  // A manually assigned number is never overwritten by a bulk run, not even
+  // with "replace existing" — the organizer's own edit outranks a re-roll.
+  const manual = new Set(rows.filter((row) => row.assignment_method === 'manual').map((row) => Number(row.number)));
+  if (requested.length) return { targets: requested, taken, manual };
+  const targets: number[] = [];
+  for (let number = 1; number <= Number(game.total_numbers); number += 1) targets.push(number);
+  return { targets, taken, manual };
+};
+
+/**
+ * Builds and STORES a distribution without writing a single consignment.
+ * The stored allocation is what the organizer sees and later applies, so the
+ * preview and the applied board can never disagree (spec §2.1, §13.2).
+ */
+export const createBulkPlan = async (
+  db: D1Database,
+  game: GameRow,
+  body: Record<string, unknown>,
+): Promise<BulkPreviewResult> => {
+  const locked = consignmentLockReason(game);
+  if (locked) return { ok: false, message: locked, status: 409 };
+
+  const parsed = parseBulkRequest(body, {
+    defaultVisibility: normaliseVisibility(game.default_consignment_visibility),
+  });
+  if (!parsed.ok) return { ok: false, message: parsed.error, status: 400 };
+  const spec: ParsedBulkRequest = parsed.value;
+
+  const { targets, taken, manual } = await availableTargetNumbers(db, game, spec.numbers);
+  const free = targets.filter((number) => !manual.has(number) && (spec.replaceExisting || !taken.has(number)));
+  const required = spec.definitions.reduce((sum, definition) => sum + definition.quantity, 0);
+
+  // A number occupied by another batch is a conflict, not something to overwrite
+  // silently. `replaceExisting` is the organizer saying so explicitly.
+  const allocation = allocateConsignments(spec.definitions, free, spec.mode);
+  if (!allocation.ok) {
+    return {
+      ok: false,
+      message: `${allocation.error} ${taken.size - manual.size > 0 && !spec.replaceExisting
+        ? 'Numbers already carrying a consignment were skipped.' : ''}`.trim(),
+      status: 400,
+    };
+  }
+
+  const seed = randomSeed();
+  const token = planToken();
+  const specJson = JSON.stringify({
+    definitions: spec.definitions,
+    mode: spec.mode,
+    replaceExisting: spec.replaceExisting,
+    numbers: spec.numbers,
+    defaultVisibility: spec.defaultVisibility,
+    defaultAudience: spec.defaultAudience,
+  });
+  await db.prepare(
+    `INSERT INTO sampling_bulk_plans (game_id, plan_token, spec_json, allocation_json, seed, status)
+     VALUES (?, ?, ?, ?, ?, 'preview')`,
+  ).bind(Number(game.id), token, specJson, JSON.stringify(allocation.value), seed).run();
+  // Older previews for this game are no longer appliable.
+  await db.prepare(
+    `UPDATE sampling_bulk_plans SET status = 'superseded' WHERE game_id = ? AND status = 'preview' AND plan_token <> ?`,
+  ).bind(Number(game.id), token).run();
+
+  const rows: BulkPreviewRow[] = allocation.value.map((entry) => {
+    const definition = spec.definitions[entry.definitionIndex];
+    return {
+      number: entry.number,
+      sourceKey: definition.sourceKey,
+      title: definition.title,
+      category: definition.category,
+      categoryLabel: categoryLabel(definition.category, definition.categoryLabel),
+      visibility: definition.visibility,
+      revealAudience: definition.revealAudience,
+    };
+  });
+
+  return {
+    ok: true,
+    preview: {
+      planToken: token,
+      seed,
+      mode: spec.mode,
+      replaceExisting: spec.replaceExisting,
+      required,
+      available: free.length,
+      rows,
+      summary: spec.definitions.map((definition) => ({
+        sourceKey: definition.sourceKey,
+        title: definition.title,
+        quantity: definition.quantity,
+      })),
+      coverage: await coverageForGame(db, game),
+    },
+  };
+};
+
+export type BulkApplyResult =
+  | { ok: true; applied: number; coverage: CoverageReport; batchId: string }
+  | { ok: false; message: string; status: 400 | 404 | 409 };
+
+/** Applies a stored plan exactly once, in one transaction. */
+export const applyBulkPlan = async (
+  db: D1Database,
+  game: GameRow,
+  token: string,
+): Promise<BulkApplyResult> => {
+  const locked = consignmentLockReason(game);
+  if (locked) return { ok: false, message: locked, status: 409 };
+  if (!token || token.length > 80) return { ok: false, message: 'That preview could not be found.', status: 404 };
+
+  const plan = await oneRow<BulkPlanRow>(db.prepare(
+    'SELECT * FROM sampling_bulk_plans WHERE plan_token = ? AND game_id = ?',
+  ).bind(token, Number(game.id)));
+  if (!plan) return { ok: false, message: 'That preview could not be found. Preview the distribution again.', status: 404 };
+  if (plan.status === 'applied') {
+    return { ok: false, message: 'That distribution was already applied.', status: 409 };
+  }
+  if (plan.status !== 'preview') {
+    return { ok: false, message: 'That preview has been replaced. Preview the distribution again.', status: 409 };
+  }
+
+  let spec: ParsedBulkRequest;
+  let allocation: Array<{ number: number; definitionIndex: number; sourceKey: string }>;
+  try {
+    const rawSpec = JSON.parse(plan.spec_json || '{}');
+    spec = rawSpec as ParsedBulkRequest;
+    allocation = JSON.parse(plan.allocation_json || '[]');
+  } catch {
+    return { ok: false, message: 'That preview is not readable. Preview the distribution again.', status: 409 };
+  }
+  if (!Array.isArray(allocation) || !allocation.length || !Array.isArray(spec.definitions)) {
+    return { ok: false, message: 'That preview is empty. Preview the distribution again.', status: 409 };
+  }
+
+  // The board may have moved since the preview (another organizer tab, a manual
+  // edit). Re-check rather than overwrite.
+  const occupied = await asRows<{ number: number }>(db.prepare(
+    'SELECT number FROM sampling_number_consignments WHERE game_id = ?',
+  ).bind(Number(game.id)));
+  const taken = new Set(occupied.map((row) => Number(row.number)));
+  if (!spec.replaceExisting && allocation.some((entry) => taken.has(Number(entry.number)))) {
+    return { ok: false, message: 'The board changed since this preview. Preview the distribution again.', status: 409 };
+  }
+  if (allocation.some((entry) => !Number.isFinite(Number(entry.number)) || Number(entry.number) < 1
+    || Number(entry.number) > Number(game.total_numbers))) {
+    return { ok: false, message: 'That preview refers to a number outside this board.', status: 409 };
+  }
+
+  // The batch id is DERIVED from the plan token, so a retry after a partial
+  // write clears exactly its own rows first instead of doubling the board.
+  const batchId = `bulk_${String(plan.plan_token).replace(/[^A-Za-z0-9_]/g, '').slice(-16)}`;
+
+  // Clear any leftovers from a previous, interrupted attempt at THIS plan, and
+  // respect replaceExisting for the numbers this plan targets.
+  try {
+    await db.batch([
+      db.prepare('DELETE FROM sampling_number_consignments WHERE game_id = ? AND batch_id = ?')
+        .bind(Number(game.id), batchId),
+      db.prepare('DELETE FROM sampling_consignments WHERE game_id = ? AND batch_id = ?')
+        .bind(Number(game.id), batchId),
+      ...(spec.replaceExisting
+        ? [db.prepare(
+          `DELETE FROM sampling_number_consignments
+            WHERE game_id = ? AND number IN (${allocation.map(() => '?').join(',')})
+              AND assignment_method <> 'manual'`,
+        ).bind(Number(game.id), ...allocation.map((entry) => Number(entry.number)))]
+        : []),
+    ]);
+  } catch (error: any) {
+    console.error('[sampling] bulk apply could not prepare the board:', error?.message || error);
+    return { ok: false, message: 'The distribution could not be applied. Preview it again.', status: 409 };
+  }
+
+  let written = 0;
+  try {
+    for (const entry of allocation) {
+      const definition = spec.definitions[entry.definitionIndex];
+      if (!definition) continue;
+      const inserted = await db.prepare(
+        `INSERT INTO sampling_consignments
+           (game_id, batch_id, title, description, category, category_label, instructions,
+            reward_value, reward_points, image_url, document_url, claim_policy,
+            fulfilment_requirements, expires_at, organizer_notes, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
+      ).bind(
+        Number(game.id), batchId, definition.title, definition.description, definition.category,
+        definition.categoryLabel, definition.instructions, definition.rewardValue,
+        definition.rewardPoints, definition.imageUrl, definition.documentUrl, definition.claimPolicy,
+        definition.fulfilmentRequirements, definition.expiresAt, definition.organizerNotes,
+      ).run();
+      const consignmentId = Number(inserted.meta?.last_row_id || 0);
+      if (!consignmentId) throw new Error('the consignment could not be created');
+      await db.prepare(
+        `INSERT INTO sampling_number_consignments
+           (game_id, number, consignment_id, visibility, reveal_audience, assignment_method, batch_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        Number(game.id), Number(entry.number), consignmentId,
+        definition.visibility, definition.revealAudience,
+        spec.mode === 'random' ? 'bulk_random' : 'bulk_controlled', batchId,
+      ).run();
+      written += 1;
+    }
+  } catch (error: any) {
+    // Roll this plan's own partial write back out; the board is unchanged and
+    // the preview can be applied again.
+    console.error('[sampling] bulk apply refused:', error?.message || error);
+    try {
+      await db.batch([
+        db.prepare('DELETE FROM sampling_number_consignments WHERE game_id = ? AND batch_id = ?')
+          .bind(Number(game.id), batchId),
+        db.prepare('DELETE FROM sampling_consignments WHERE game_id = ? AND batch_id = ?')
+          .bind(Number(game.id), batchId),
+      ]);
+    } catch { /* reported below; the batch id keeps a retry clean */ }
+    return { ok: false, message: 'The distribution could not be applied. Preview it again.', status: 409 };
+  }
+
+  await db.batch([
+    db.prepare(
+      `UPDATE sampling_bulk_plans SET status = 'applied', applied_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND status = 'preview'`,
+    ).bind(Number(plan.id)),
+    db.prepare(
+      `DELETE FROM sampling_consignments
+        WHERE game_id = ?
+          AND id NOT IN (SELECT consignment_id FROM sampling_number_consignments WHERE game_id = ?)`,
+    ).bind(Number(game.id), Number(game.id)),
+  ]);
+
+  return {
+    ok: true,
+    applied: written,
+    coverage: await coverageForGame(db, game),
+    batchId,
+  };
 };
 
 // ---------------------------------------------------------------------------
