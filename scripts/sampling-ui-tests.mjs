@@ -333,6 +333,213 @@ check('the route file exports exactly one registration function',
   /export const registerSamplingRoutes|export function registerSamplingRoutes/.test(routesSrc));
 
 // ===========================================================================
+section('10. M2 — consignment studio, mixed visibility, publication gate');
+const studioSrc = src('src/components/Sampling/SamplingConsignments.tsx');
+const consignmentsSrc = src('functions/lib/sampling/consignments.ts');
+
+check('the studio is a sub-view of one game, not a fourth credential surface',
+  /view\?:\s*SamplingGameView/.test(lib) && /'consignments'/.test(lib)
+  && /sampling\/game\/\$\{route\.id\}\/consignments/.test(lib));
+check('the hash parser still accepts the original two shapes and the new sub-view',
+  /kind === 'game'/.test(lib) && /kind === 'team'/.test(lib) && /consignments/.test(lib));
+check('the game screen opens the studio', /data-testid="sampling-open-consignments"/.test(workspaceSrc)
+  && /view: 'consignments'/.test(workspaceSrc));
+check('the monitor shows a cheap coverage summary rather than the whole board',
+  /data-testid="sampling-consignment-summary"/.test(workspaceSrc)
+  && /coverage\.assigned/.test(workspaceSrc));
+check('the studio renders its own root, loader and failure states',
+  /data-testid="sampling-consignments"/.test(studioSrc)
+  && /data-testid="sampling-consignments-loading"/.test(studioSrc)
+  && /data-testid="sampling-consignments-error"/.test(studioSrc));
+check('coverage is shown as a real meter with its own test hook',
+  /data-testid="sampling-consignment-coverage"/.test(studioSrc) && /role="progressbar"/.test(studioSrc)
+  && /sampling-progress/.test(studioSrc));
+check('a locked board says so instead of failing at the last click',
+  /data-testid="sampling-consignment-lock"/.test(studioSrc) && /lockReason/.test(studioSrc));
+check('the board can demand a consignment on every number',
+  /data-testid="sampling-require-consignments"/.test(studioSrc) && /requireConsignments/.test(studioSrc));
+check('the default visibility is a stored, per-game setting',
+  /defaultConsignmentVisibility/.test(workspaceSrc + studioSrc)
+  && /sampling-default-visibility-/.test(studioSrc));
+check('there is a set-all visibility control in addition to per-number settings',
+  /data-testid="sampling-visibility-apply-all"/.test(studioSrc)
+  && /idPrefix="sampling-all"/.test(studioSrc)
+  && /setVisibility/.test(studioSrc));
+check('every number is individually selectable on the grid',
+  /data-testid={`sampling-number-cell-\$\{number\}`}/.test(studioSrc)
+  && /data-consigned=/.test(studioSrc) && /data-visibility=/.test(studioSrc));
+check('the per-number editor covers the whole consignment model',
+  /data-testid="sampling-consignment-title"/.test(studioSrc)
+  && /data-testid="sampling-consignment-category"/.test(studioSrc)
+  && /data-testid="sampling-consignment-description"/.test(studioSrc)
+  && /data-testid="sampling-consignment-reward"/.test(studioSrc)
+  && /data-testid="sampling-consignment-notes"/.test(studioSrc)
+  && /claimPolicy/.test(studioSrc) && /fulfilmentRequirements|expiresAt/.test(studioSrc));
+check('a number can be assigned and cleared before the game starts',
+  /data-testid="sampling-consignment-save"/.test(studioSrc)
+  && /data-testid="sampling-consignment-remove"/.test(studioSrc));
+check('the bulk workflow offers quantities, random and controlled distribution',
+  /sampling-bulk-definition-/.test(studioSrc)
+  && /data-testid="sampling-bulk-mode-random"/.test(studioSrc)
+  && /data-testid="sampling-bulk-mode-controlled"/.test(studioSrc)
+  && /quantity/.test(studioSrc) && /data-testid="sampling-bulk-replace"/.test(studioSrc));
+check('the bulk workflow previews before it applies, and can preview again',
+  /data-testid="sampling-bulk-preview"/.test(studioSrc)
+  && /data-testid="sampling-bulk-apply"/.test(studioSrc)
+  && /Preview again/.test(studioSrc));
+check('the preview states that the server decides the distribution',
+  /does not decide/.test(studioSrc) && /server/i.test(studioSrc));
+check('the participant preview is the real projection, not a mock',
+  /data-testid="sampling-participant-preview"/.test(studioSrc)
+  && /sampling.participantPreview/.test(studioSrc)
+  && /data-testid="sampling-preview-revealed"/.test(studioSrc)
+  && /data-testid="sampling-preview-upcoming"/.test(studioSrc));
+check('the studio talks only to the sampling API', /sampling\./.test(studioSrc)
+  && !/fetch\(/.test(studioSrc) && !/Math\.random/.test(studioSrc));
+check('publish and archive are offered where they belong',
+  /data-testid="sampling-publish"/.test(studioSrc) && /data-testid="sampling-archive"/.test(workspaceSrc));
+check('an archived game is described as a historical record',
+  /data-testid="sampling-archived-note"/.test(workspaceSrc));
+
+check('the consignment rules live on the server', /CONSIGNMENT_CATEGORIES/.test(consignmentsSrc)
+  && /parseConsignment/.test(consignmentsSrc) && /allocateConsignments/.test(consignmentsSrc)
+  && /coverageReport/.test(consignmentsSrc) && /mayReveal/.test(consignmentsSrc));
+check('the distribution is shuffled with the platform CSPRNG, never Math.random',
+  /shuffleWithCsp/.test(consignmentsSrc) && /uniformIndex/.test(consignmentsSrc)
+  && !/Math\.random/.test(withoutComments(consignmentsSrc)));
+check('hidden-until-drawing is the stated default', /DEFAULT_VISIBILITY[^=]*=\s*'hidden'/.test(consignmentsSrc)
+  && /Hidden until drawing/.test(consignmentsSrc));
+check('organiser notes are a first-class, never-shared field',
+  /organizerNotes/.test(consignmentsSrc) && /never shown to teams/i.test(studioSrc));
+check('the schema protects one consignment per number with a unique index',
+  /UNIQUE INDEX IF NOT EXISTS idx_sampling_number_consignment ON sampling_number_consignments\(game_id, number\)/.test(schemaSrc));
+check('bulk plans are stored so the preview and the application cannot disagree',
+  /sampling_bulk_plans/.test(schemaSrc) && /plan_token TEXT NOT NULL UNIQUE/.test(schemaSrc));
+check('the new columns are added to live databases, not only fresh ones',
+  /column: 'published_at'/.test(platformSchema) && /column: 'require_consignments'/.test(platformSchema)
+  && /column: 'default_consignment_visibility'/.test(platformSchema));
+check('the schema version was bumped with the columns', /VAULT_SCHEMA_VERSION = '\d{4}-\d{2}-\d{2}-sampling-[a-z0-9-]+-v1'/.test(platformSchema));
+check('consignment changes are refused once the game has started',
+  /consignmentLockReason/.test(serviceSrc) && /Consignments are locked/.test(serviceSrc));
+check('the lifecycle is derived rather than rebuilding a table',
+  /lifecycleOf/.test(serviceSrc) && /published_at/.test(serviceSrc) && /archived_at/.test(serviceSrc));
+check('the team payload is filtered by one resolver', /projectForViewer/.test(serviceSrc)
+  && /teamConsignmentBoard/.test(serviceSrc));
+check('the team stage reveals the consignment of the number it drew',
+  /data-testid="sampling-reveal-consignment"/.test(teamSrc) && /lastOutcome/.test(teamSrc));
+check('the team stage lists its own claims and the public board entries',
+  /data-testid="sampling-team-claims"/.test(teamSrc) && /data-testid="sampling-team-upcoming"/.test(teamSrc)
+  && /data-testid="sampling-draw-history"/.test(teamSrc));
+check('the team stage never offers organizer controls for consignments',
+  !/sampling-consignment-save|sampling-bulk-apply/.test(teamSrc));
+check('the reveal is honest that fulfilment is the organizer\'s confirmation',
+  /confirmed by the organizer/.test(teamSrc));
+check('the studio styling is part of the workspace design system',
+  /\.sampling-number-grid\s*\{/.test(css) && /\.sampling-number-cell\s*\{/.test(css)
+  && /\.sampling-tabbar\s*\{/.test(css) && /\.sampling-stage-outcome\s*\{/.test(css));
+check('the number grid and controls keep accessible labels and roles',
+  /role="radiogroup"/.test(studioSrc) && /aria-checked=/.test(studioSrc)
+  && /aria-label={`Number \$\{number\}/.test(studioSrc) && /role="tab"/.test(studioSrc));
+check('the studio respects the existing reduced-motion rules',
+  /prefers-reduced-motion/.test(css));
+
+// ===========================================================================
+section('11. M3 — two-beat reveal, participant claims, link expiry');
+
+const claimsSrc = src('functions/lib/sampling/claims.ts');
+
+check('the reveal is animated in two deliberate beats',
+  /OUTCOME_DELAY_MS\s*=\s*\d+/.test(teamSrc) && /setOutcomeStage\('outcome'\)/.test(teamSrc)
+  && /data-stage=\{outcomeStage\}/.test(teamSrc));
+check('the outcome arrives as a transition, not as a second screen',
+  /sampling-outcome-in/.test(teamSrc) && /@keyframes samplingOutcomeIn/.test(css)
+  && /\.sampling-outcome-in\s*\{[^}]*animation:/.test(css));
+check('the two-beat reveal is skipped for reduced motion and by Skip animation',
+  /reducedMotion\(\)/.test(teamSrc) && /skipAnimation/.test(teamSrc)
+  && /prefers-reduced-motion: reduce\)\s*\{\s*\.sampling-outcome-in \{ animation: none; \}/.test(css));
+check('the reveal never races itself — the outcome beat is cancelled with its own timer',
+  /outcomeTimer/.test(teamSrc) && /clearTimeout\(outcomeTimer\.current\)/.test(teamSrc));
+check('a claim is chip-labelled with the shared server vocabulary',
+  /sampling-claim-chip/.test(teamSrc) && /claim\.statusShort/.test(teamSrc)
+  && /participantClaimView = \(/.test(claimsSrc));
+check('every claim status has a chip tone that the stylesheet defines',
+  ['pending', 'claimed', 'fulfilled', 'muted', 'disputed'].every((tone) => new RegExp(`\\.sampling-claim-chip\\.is-${tone}\\s*\\{`).test(css))
+  && /CLAIM_STATUS_TONE/.test(claimsSrc));
+check('the participant dashboard lists claims with the number and the reward',
+  /data-testid="sampling-team-claims"/.test(teamSrc) && /data-testid=\{`sampling-claim-\$\{claim\.id\}`\}/.test(teamSrc)
+  && /claim\.outcome\?\.title/.test(teamSrc) && /sampling-stage-stat/.test(teamSrc));
+check('the dashboard counts what is open and what has been claimed',
+  /data-testid="sampling-claims-pending"/.test(teamSrc) && /pendingClaims\.length/.test(teamSrc)
+  && /claimedCount/.test(teamSrc));
+check('the dashboard contains a claim action only when the rule allows it',
+  /claim\.canClaim && \(/.test(teamSrc) && /data-testid=\{`sampling-claim-button-\$\{claim\.id\}`\}/.test(teamSrc));
+check('the claim button is disabled while a claim is in flight',
+  /disabled=\{claimBusy !== null\}/.test(teamSrc) && /Claiming…/.test(teamSrc));
+check('the reveal offers the claim inline for the number just drawn',
+  /data-testid="sampling-claim-reveal"/.test(teamSrc));
+check('a sealed reward is described without ever showing its content',
+  /claim\.sealed/.test(teamSrc) && /held privately by the organizer/.test(teamSrc)
+  && /sealed: options\.outcome === null/.test(claimsSrc) && /mayReveal/.test(serviceSrc));
+check('an outcome the team may not see does not silently turn into a blank card',
+  /lastClaim\?\.sealed \?/.test(teamSrc) && /lastOutcome \?/.test(teamSrc));
+check('a verification-required claim has no participant claim action',
+  /verificationRequired/.test(claimsSrc) && /participantCanClaim/.test(claimsSrc)
+  && /The organizer confirms this one at the desk\./.test(teamSrc));
+check('claiming reports the result honestly instead of a silent refresh',
+  /data-testid="sampling-claim-notice"/.test(teamSrc) && /claimNotice/.test(teamSrc)
+  && /samplingTeam\.claim\(/.test(teamSrc));
+check('the dashboard keeps a per-team draw history with the outcome for each number',
+  /data-testid="sampling-draw-history"/.test(teamSrc) && /outcomeForNumber/.test(teamSrc)
+  && /myDrawHistory/.test(teamSrc));
+check('the participant copy never implies the reward has been delivered',
+  /not a delivered prize/i.test(teamSrc) && /confirmed by the organizer/.test(teamSrc));
+check('the team screen still has no organizer controls after M3',
+  !/sampling\.(start|pause|resume|skip|end)\(/.test(teamSrc)
+  && !/setTeamAccessExpiry/.test(teamSrc) && !/sampling-claims-board/.test(teamSrc));
+
+check('the organizer board shows claim counts per status',
+  /data-testid="sampling-claims-board"/.test(workspaceSrc)
+  && /data-testid=\{`sampling-claim-count-\$\{status\}`\}/.test(workspaceSrc)
+  && /summary\.byStatus\[status\]/.test(workspaceSrc));
+check('the organizer board lists the latest claims with team, number and state',
+  /sampling-organizer-claim-\$\{claim\.id\}/.test(workspaceSrc) && /claim\.teamName/.test(workspaceSrc)
+  && /claimTone\(claim\.status\)/.test(workspaceSrc));
+check('the organizer board states what a claim is and what it is not',
+  /data-testid="sampling-claims-note"/.test(workspaceSrc) && /not by the draw itself/.test(workspaceSrc));
+check('the organizer can bound a link with an expiry date, and clear it again',
+  /data-testid=\{`sampling-access-date-\$\{team\.id\}`\}/.test(workspaceSrc)
+  && /data-testid=\{`sampling-access-save-\$\{team\.id\}`\}/.test(workspaceSrc)
+  && /data-testid=\{`sampling-access-clear-\$\{team\.id\}`\}/.test(workspaceSrc)
+  && /sampling\.setTeamAccessExpiry\(/.test(workspaceSrc));
+check('an expired or expiring link is stated on the team row, not hidden',
+  /sampling-access-state-\$\{team\.id\}/.test(workspaceSrc) && /Link expired/.test(workspaceSrc)
+  && /Link expires/.test(workspaceSrc) && /Link never expires/.test(workspaceSrc));
+check('link expiry controls are disabled for revoked links and archived games',
+  /disabled=\{Boolean\(archived\) \|\| team\.status === 'revoked'\}/.test(workspaceSrc));
+check('the participant sees their own link expiry before it surprises them',
+  /data-testid="sampling-access-expiry"/.test(teamSrc));
+
+check('claims have their own table with one claim per draw',
+  /CREATE TABLE IF NOT EXISTS sampling_claims/.test(schemaSrc)
+  && /UNIQUE INDEX IF NOT EXISTS idx_sampling_claim_draw ON sampling_claims\(draw_id\)/.test(schemaSrc));
+check('a link expiry is a stored column with a live-database migration',
+  /access_expires_at DATETIME/.test(schemaSrc) && /column: 'access_expires_at'/.test(platformSchema));
+check('the schema version records the claims milestone',
+  /VAULT_SCHEMA_VERSION = '2027-01-03-sampling-participant-claims-v1'/.test(platformSchema));
+check('the claim is written in the same transaction as the draw',
+  /claim_policy <> 'none'/.test(serviceSrc) && /INSERT INTO sampling_claims/.test(serviceSrc));
+check('the claim rules keep fulfilment out of the participant path',
+  /CLAIM_TRANSITIONS/.test(claimsSrc) && /pending: \['claimed'\]/.test(claimsSrc)
+  && !/pending: \['claimed', 'fulfilled'\]/.test(claimsSrc));
+check('claim ownership is enforced by the query, not by the client',
+  /AND team_id = \?/.test(serviceSrc) && /claimReward/.test(serviceSrc));
+check('an expired link is refused by the API, not merely hidden in the UI',
+  /teamAccessBlock/.test(serviceSrc) && /410/.test(serviceSrc) && /410/.test(routesSrc));
+check('the claim API surface is wired in the client library',
+  /claims: \(id: number, status\?: ClaimStatus\)/.test(lib) && /claim: \(token: string, claimId: number\)/.test(lib)
+  && /setTeamAccessExpiry: \(id: number, teamId: number, expiresAt: string\)/.test(lib));
+
+// ===========================================================================
 console.log(`\nSAMPLING UI TESTS: ${passed} passed, ${failures.length} failed`);
 if (failures.length) {
   console.log('Failures:');

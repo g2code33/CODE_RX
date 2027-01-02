@@ -4429,7 +4429,11 @@ check('a non-numeric group id answers 404 instead of a D1 500',
 const schemaSrc = readFileSync(path.join(ROOT, 'functions/lib/schema.ts'), 'utf8');
 check('the migration discipline is pinned: new SAFE_MIGRATIONS entries REQUIRE a version bump',
   /EVERY new entry[\s\S]{0,120}VAULT_SCHEMA_VERSION bump/.test(schemaSrc)
-  && /VAULT_SCHEMA_VERSION = '2026-12-16-cgm-collections-v1'/.test(schemaSrc));
+  // 2027-01-02: SAMPLING Phase 2 (M1/M2) added the lifecycle and consignment
+  // columns to `sampling_games` and bumped the shared version with them. The
+  // pin below is the CURRENT stamp on purpose: any future migration must move
+  // it in the same commit, which is exactly the discipline being tested.
+  && /VAULT_SCHEMA_VERSION = '2027-01-03-sampling-participant-claims-v1'/.test(schemaSrc));
 
 // ---------------------------------------------------------------------------
 // 39. Re-choose: organizer asks, PHANTOM approves, the member starts fresh

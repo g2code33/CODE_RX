@@ -447,6 +447,242 @@ check('the finished game is filed under previous games',
 for (const page of [workspace, ...teamPages, reloaded, returned]) page.close?.();
 
 // ---------------------------------------------------------------------------
+// 9. M2 — the consignment studio, in a real DOM, against the real API
+// ---------------------------------------------------------------------------
+section('9. Consignments: assign a number, preview what a team sees, then lock');
+
+const studioGame = await api('POST', '/api/sampling/games', {
+  title: `Studio Journey ${stamp}`,
+  totalNumbers: 6,
+  teamNames: ['Studio One', 'Studio Two'],
+}, memberToken);
+const studioId = Number(studioGame.json?.data?.game?.id);
+check('a game is created for the studio journey', Boolean(studioId), studioGame.text?.slice(0, 160));
+
+const studio = await boot(`#sampling/game/${studioId}/consignments`, { memberToken });
+check('the studio opens as its own screen',
+  await studio.waitForElement(() => studio.testId('sampling-consignments'), 25_000),
+  studio.body().slice(0, 220));
+check('the studio states that every number has a purpose',
+  /Every number has a purpose/i.test(studio.body()), studio.body().slice(0, 220));
+check('coverage starts empty and is shown as a meter',
+  /0 of 6 numbers carry a consignment/i.test(studio.body())
+  && Boolean(studio.testId('sampling-consignment-coverage')));
+check('the number grid offers every number on the board',
+  Boolean(studio.testId('sampling-number-cell-1')) && Boolean(studio.testId('sampling-number-cell-6')));
+
+await studio.click('sampling-number-cell-4');
+check('selecting a number opens its editor',
+  await studio.waitForElement(() => studio.testId('sampling-consignment-editor'), 10_000));
+const titleInput = await studio.waitForElement(() => studio.testId('sampling-consignment-title'));
+studio.setNativeValue(titleInput, 'Cash reward');
+const rewardInput = studio.testId('sampling-consignment-reward');
+studio.setNativeValue(rewardInput, 'GHS 50');
+const notesInput = studio.testId('sampling-consignment-notes');
+studio.setNativeValue(notesInput, 'Committee only: paid from petty cash');
+await studio.click('sampling-consignment-save');
+check('saving writes the consignment through the API and updates coverage',
+  await studio.waitFor(/1 of 6 numbers carry a consignment/i, 20_000), studio.body().slice(-260));
+check('the grid marks the number that now has a consignment',
+  await studio.waitForElement(() => {
+    const cell = studio.testId('sampling-number-cell-4');
+    return cell && cell.getAttribute('data-consigned') === 'true' ? cell : null;
+  }, 10_000),
+  studio.testId('sampling-number-cell-4')?.outerHTML?.slice(0, 160));
+check('the new consignment defaults to hidden until drawing',
+  String(studio.testId('sampling-number-cell-4')?.getAttribute('data-visibility')) === 'hidden',
+  String(studio.testId('sampling-number-cell-4')?.getAttribute('data-visibility')));
+
+await studio.click('sampling-consignment-tab-preview');
+check('the participant preview panel loads',
+  await studio.waitForElement(() => studio.testId('sampling-participant-preview'), 15_000));
+const previewPanelText = () =>
+  (studio.testId('sampling-participant-preview')?.textContent || '').replace(/\s+/g, ' ').trim();
+check('the hidden consignment is ABSENT from what a team receives',
+  Boolean(await studio.waitForElement(() => studio.testId('sampling-preview-upcoming'), 15_000))
+  && !previewPanelText().includes('Cash reward') && !previewPanelText().includes('GHS 50'),
+  previewPanelText().slice(-300));
+check('the organizer notes never appear in the participant preview',
+  !studio.body().includes('paid from petty cash'));
+
+const startedStudio = await api('POST', `/api/sampling/games/${studioId}/start`, {}, memberToken);
+check('the game is started from the API', startedStudio.status === 200, startedStudio.text?.slice(0, 140));
+
+const locked = await boot(`#sampling/game/${studioId}/consignments`, { memberToken });
+check('reopening the studio after the start shows the lock',
+  await locked.waitForElement(() => locked.testId('sampling-consignment-lock'), 25_000),
+  locked.body().slice(0, 240));
+check('the lock explains itself instead of silently disabling controls',
+  /locked/i.test(locked.body()) && /record/i.test(locked.body()), locked.body().slice(0, 240));
+await locked.click('sampling-number-cell-4');
+check('the editor is still readable, but cannot change a locked board',
+  await locked.waitForElement(() => locked.testId('sampling-consignment-editor'), 10_000)
+  && Boolean(locked.testId('sampling-consignment-save')?.disabled));
+check('the studio states that fulfilment belongs to the claims workspace, not the board',
+  /claims workspace/i.test(locked.body()) && /fulfilled/i.test(locked.body()));
+
+const monitor = await boot(`#sampling/game/${studioId}`, { memberToken });
+check('the monitor carries a consignment summary and a way into the studio',
+  await monitor.waitForElement(() => monitor.testId('sampling-consignment-entry'), 25_000)
+  && /1 of 6 numbers have a purpose/i.test(monitor.body()),
+  monitor.body().slice(-260));
+check('the monitor shows the board as locked now that the game is in play',
+  await monitor.waitFor(/Locked — the game has started/i, 10_000), monitor.body().slice(-260));
+
+const teamsAfterReveal = await api('GET', `/api/sampling/games/${studioId}`, undefined, memberToken);
+const teamToken = String(teamsAfterReveal.json?.data?.teams?.[0]?.link || '').split('#sampling/team/')[1];
+const drawn = await api('POST', `/api/sampling/team/${teamToken}/spin`, { requestId: `studio-${stamp}` });
+check('the first team draws a number from the studio game', drawn.status === 200, drawn.text?.slice(0, 160));
+const drawnNumber = Number(drawn.json?.data?.draw?.number);
+const drawnTitle = drawnNumber === 4 ? 'Cash reward' : null;
+const teamPage = await boot(teamsAfterReveal.json.data.teams[0].link, {});
+check('the team screen reveals the consignment of the number it drew',
+  await teamPage.waitForElement(() => teamPage.testId('sampling-reveal-consignment'), 25_000)
+  || (drawnTitle === null && !teamPage.body().includes('Cash reward')),
+  teamPage.body().slice(0, 240));
+check('a team never sees organizer notes on its own outcome',
+  !teamPage.body().includes('paid from petty cash'));
+check('the team page offers no consignment editing at all',
+  !teamPage.testId('sampling-consignment-save') && !teamPage.testId('sampling-bulk-apply'));
+
+for (const page of [studio, locked, monitor, teamPage]) page.close?.();
+
+// ---------------------------------------------------------------------------
+// 10. M3 — a claim that belongs to one team, and a link that can expire
+// ---------------------------------------------------------------------------
+section('10. Claims: drawn means awarded, claiming is the team, expiry is the organizer');
+
+// Every number carries a reward with the default "a claim opens when drawn"
+// policy, so whichever number comes out first produces a real claim and the
+// game is still in play (five numbers left) for the dashboard to be visible.
+const claimGameCreate = await api('POST', '/api/sampling/games', {
+  title: `Claims Journey ${stamp}`,
+  totalNumbers: 6,
+  teamNames: ['Claims One', 'Claims Two'],
+}, memberToken);
+const claimGameId = Number(claimGameCreate.json?.data?.game?.id);
+check('a game is created for the claims journey', Boolean(claimGameId), claimGameCreate.text?.slice(0, 160));
+
+let consignmentsWritten = 0;
+for (const number of [1, 2, 3, 4, 5, 6]) {
+  const written = await api('PUT', `/api/sampling/games/${claimGameId}/numbers/${number}/consignment`, {
+    title: `Prize ${number}`,
+    category: 'reward',
+    rewardValue: `GHS ${number * 10}`,
+    claimPolicy: 'claim',
+  }, memberToken);
+  if (written.status === 200) consignmentsWritten += 1;
+}
+check('every number in the claims game carries a claimable reward', consignmentsWritten === 6, String(consignmentsWritten));
+
+const claimGameStart = await api('POST', `/api/sampling/games/${claimGameId}/start`, {}, memberToken);
+check('the claims game starts', claimGameStart.status === 200, claimGameStart.text?.slice(0, 140));
+
+const claimGame = await api('GET', `/api/sampling/games/${claimGameId}`, undefined, memberToken);
+const claimTeams = claimGame.json?.data?.teams || [];
+const firstTeam = claimTeams.find((team) => Number(team.id) === Number(claimGame.json?.data?.game?.currentTeamId)) || claimTeams[0];
+const firstToken = String(firstTeam?.link || '').split('#sampling/team/')[1];
+const claimSpin = await api('POST', `/api/sampling/team/${firstToken}/spin`, { requestId: `claim-${stamp}` });
+check('the team whose turn it is draws a number', claimSpin.status === 200, claimSpin.text?.slice(0, 160));
+const claimNumber = Number(claimSpin.json?.data?.draw?.number);
+
+const claimsList = await api('GET', `/api/sampling/games/${claimGameId}/claims`, undefined, memberToken);
+const claimRows = claimsList.json?.data?.claims || [];
+check('the draw created exactly one claim, for the number that was drawn',
+  claimRows.length === 1 && Number(claimRows[0].number) === claimNumber, JSON.stringify(claimRows).slice(0, 240));
+check('the claim belongs to the team that drew the number',
+  Number(claimRows[0]?.teamId) === Number(firstTeam.id));
+check('a fresh claim is pending, not fulfilled', claimRows[0]?.status === 'pending', String(claimRows[0]?.status));
+check('the organizer list carries counts per status',
+  Number(claimsList.json?.data?.summary?.pending) === 1, JSON.stringify(claimsList.json?.data?.summary || {}).slice(0, 200));
+
+const claimId = Number(claimRows[0]?.id);
+const claimPage = await boot(firstTeam.link, {});
+check('the participant dashboard lists the claim it just earned',
+  await claimPage.waitForElement(() => claimPage.testId('sampling-team-claims'), 25_000),
+  claimPage.body().slice(0, 240));
+check('the claim is chipped as pending and shows what was won',
+  String(claimPage.testId(`sampling-claim-chip-${claimId}`)?.getAttribute('data-status')) === 'pending'
+  && claimPage.body().includes(`Prize ${claimNumber}`),
+  claimPage.body().slice(-240));
+check('the claim is chipped as pending, not as fulfilled',
+  String(claimPage.testId(`sampling-claim-chip-${claimId}`)?.textContent || '').trim() === 'Pending'
+  && !claimPage.window.document.querySelector('[data-testid^="sampling-claim-chip-"][data-status="fulfilled"]'));
+const claimButton = claimPage.window.document.querySelector('[data-testid^="sampling-claim-button-"]');
+check('the owning team is offered a claim action', Boolean(claimButton));
+claimButton && claimButton.click();
+const claimedChip = await claimPage.waitForElement(() => {
+  const chip = claimPage.testId(`sampling-claim-chip-${claimId}`);
+  return chip && chip.getAttribute('data-status') === 'claimed' ? chip : null;
+}, 25_000);
+check('claiming moves the claim to claimed and says so',
+  Boolean(claimedChip) && /Claimed\./.test(claimPage.testId('sampling-claims-notice')?.textContent || ''),
+  claimPage.testId('sampling-team-claims')?.textContent?.slice(-200));
+check('the participant is told the organizer still has to confirm collection',
+  /confirmed by the organizer|organizer marks it fulfilled|organizer marks the claim fulfilled/i.test(claimPage.body()));
+
+const claimReload = await boot(firstTeam.link, {});
+check('a reload keeps the claimed state — it was stored, not just animated',
+  await claimReload.waitForElement(() => claimReload.testId(`sampling-claim-chip-${claimId}`), 25_000)
+  && String(claimReload.testId(`sampling-claim-chip-${claimId}`)?.getAttribute('data-status')) === 'claimed',
+  claimReload.body().slice(-240));
+check('a claimed claim offers no claim button a second time',
+  !claimReload.window.document.querySelector(`[data-testid="sampling-claim-button-${claimId}"]`));
+
+const otherToken = String(claimTeams.find((team) => Number(team.id) !== Number(firstTeam.id))?.link || '').split('#sampling/team/')[1];
+const stolen = await api('POST', `/api/sampling/team/${otherToken}/claims/${claimId}/claim`, {});
+check('another team cannot claim someone else\'s reward, and cannot probe for it', stolen.status === 404, String(stolen.status));
+const replay = await api('POST', `/api/sampling/team/${firstToken}/claims/${claimId}/claim`, {});
+check('claiming twice is idempotent rather than an error',
+  replay.status === 200 && replay.json?.data?.replayed === true, replay.text?.slice(0, 160));
+
+const claimMonitor = await boot(`#sampling/game/${claimGameId}`, { memberToken });
+check('the organizer monitor carries a claims board',
+  await claimMonitor.waitForElement(() => claimMonitor.testId('sampling-claims-board'), 25_000),
+  claimMonitor.body().slice(-240));
+check('the board counts the claimed reward',
+  Number(claimMonitor.testId('sampling-claim-count-claimed')?.textContent?.replace(/\D+/g, '')) === 1,
+  claimMonitor.testId('sampling-claims-board')?.textContent?.slice(0, 200));
+check('the board names the team and the number that produced the claim',
+  /Claims One|Claims Two/.test(claimMonitor.body()) && Boolean(claimMonitor.testId(`sampling-organizer-claim-${claimId}`)));
+check('the board says fulfilment is not part of the draw',
+  /not by the draw itself/i.test(claimMonitor.body()));
+
+// A link can be bounded in time, and the same control can lift the bound.
+const dateInput = claimMonitor.testId(`sampling-access-date-${firstTeam.id}`);
+check('each team row offers an access expiry date', Boolean(dateInput));
+const accessState = () => (claimMonitor.testId(`sampling-access-state-${firstTeam.id}`)?.textContent || '').trim();
+claimMonitor.setNativeValue(dateInput, '2027-02-01');
+await claimMonitor.click(`sampling-access-save-${firstTeam.id}`);
+check('setting an expiry is reported on the row',
+  await claimMonitor.waitForElement(() => (/Link expires/.test(accessState()) ? true : null), 20_000),
+  accessState().slice(0, 120));
+const afterExpirySet = await api('GET', `/api/sampling/games/${claimGameId}`, undefined, memberToken);
+check('the expiry is stored on the team, not only in the page',
+  String((afterExpirySet.json?.data?.teams || []).find((team) => Number(team.id) === Number(firstTeam.id))?.accessExpiresAt || '').startsWith('2027-02-01'));
+
+claimMonitor.setNativeValue(claimMonitor.testId(`sampling-access-date-${firstTeam.id}`), '2026-01-01');
+await claimMonitor.click(`sampling-access-save-${firstTeam.id}`);
+check('a date in the past is shown as an expired link',
+  await claimMonitor.waitForElement(() => (/Link expired/.test(accessState()) ? true : null), 20_000),
+  accessState().slice(0, 120));
+const expiredTeamRead = await api('GET', `/api/sampling/team/${firstToken}`, undefined, undefined);
+check('the expired link is refused by the API with 410, not merely hidden', expiredTeamRead.status === 410, String(expiredTeamRead.status));
+const expiredTeamPage = await boot(firstTeam.link, {});
+check('the team sees an honest screen instead of a broken dashboard',
+  await expiredTeamPage.waitFor(/This link cannot be used|expired/i, 25_000),
+  expiredTeamPage.body().slice(0, 240));
+
+await claimMonitor.click(`sampling-access-clear-${firstTeam.id}`);
+check('clearing the expiry restores an unbounded link',
+  await claimMonitor.waitForElement(() => (/Link never expires/.test(accessState()) ? true : null), 20_000),
+  accessState().slice(0, 120));
+const restored = await api('GET', `/api/sampling/team/${firstToken}`, undefined, undefined);
+check('the restored link works again', restored.status === 200, String(restored.status));
+
+for (const page of [claimPage, claimReload, claimMonitor, expiredTeamPage]) page.close?.();
+
+// ---------------------------------------------------------------------------
 console.log(`\nSAMPLING BROWSER CHECKS: ${passed} passed, ${failures.length} failed`);
 if (failures.length) {
   console.log('Failures:');

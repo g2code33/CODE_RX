@@ -6,9 +6,12 @@ import {
 import { appDialog } from '../AppDialog';
 import {
   copyText, downloadText, goToSampling, sampling, shareLink,
-  type OrganizerGameBundle, type SamplingGameSummary, type SamplingTeamSummary, type SamplingWorkspace as WorkspaceData,
+  type ClaimStatus, type ClaimsSummary, type OrganizerClaimView, type OrganizerGameBundle, type SamplingGameSummary,
+  type SamplingTeamSummary,
+  type SamplingWorkspace as WorkspaceData,
 } from '../../lib/sampling';
 import { SamplingSetup } from './SamplingSetup';
+import { SamplingConsignments } from './SamplingConsignments';
 
 /**
  * CODE Rx — SAMPLING workspace.
@@ -348,7 +351,87 @@ const LinkDesk = ({ bundle, onFlash, onReload }: {
 // Game monitor
 // ---------------------------------------------------------------------------
 
-const TeamProgress = ({ team, active }: { team: SamplingTeamSummary; active: boolean }) => (
+const claimTone = (status: ClaimStatus): string => (
+  status === 'pending' ? 'pending'
+    : status === 'claimed' ? 'claimed'
+      : status === 'fulfilled' ? 'fulfilled'
+        : status === 'disputed' ? 'disputed'
+          : 'muted'
+);
+
+const AccessExpiryControl = ({ gameId, team, disabled, onFlash, onReload }: {
+  gameId: number;
+  team: SamplingTeamSummary;
+  disabled: boolean;
+  onFlash: (message: string) => void;
+  onReload: (bundle: OrganizerGameBundle) => void;
+}) => {
+  const [value, setValue] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setValue(team.accessExpiresAt ? String(team.accessExpiresAt).slice(0, 10) : '');
+  }, [team.accessExpiresAt]);
+
+  const save = async (next: string) => {
+    setBusy(true);
+    try {
+      const result = await sampling.setTeamAccessExpiry(gameId, team.id, next);
+      onReload(result.bundle);
+      onFlash(next ? `${team.name}'s link expires ${next}.` : `${team.name}'s link no longer expires.`);
+    } catch (failure: any) {
+      onFlash(failure?.message || 'The access expiry could not be saved.');
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="mt-1.5 grid gap-1" data-testid={`sampling-access-control-${team.id}`}>
+      {team.accessExpired ? (
+        <p className="text-[10px] font-black uppercase tracking-wider text-rose-600" data-testid={`sampling-access-state-${team.id}`}>
+          Link expired{team.accessExpiresAt ? ` · ${dateTime(team.accessExpiresAt)}` : ''} — issue a new link or clear the expiry
+        </p>
+      ) : team.accessExpiresAt ? (
+        <p className="text-[10px] font-bold uppercase tracking-wider text-amber-700" data-testid={`sampling-access-state-${team.id}`}>
+          Link expires {dateTime(team.accessExpiresAt)}
+        </p>
+      ) : (
+        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400" data-testid={`sampling-access-state-${team.id}`}>
+          Link never expires
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <input
+          type="date"
+          className="sampling-input sampling-input--date"
+          value={value}
+          disabled={disabled || busy}
+          onChange={(event) => setValue(event.target.value)}
+          data-testid={`sampling-access-date-${team.id}`}
+          aria-label={`Access expiry for ${team.name}`}
+        />
+        <button type="button" className="sampling-button sampling-button--ghost" disabled={disabled || busy || !value}
+          onClick={() => void save(value)} data-testid={`sampling-access-save-${team.id}`}>
+          Save expiry
+        </button>
+        {team.accessExpiresAt && (
+          <button type="button" className="sampling-button sampling-button--ghost" disabled={disabled || busy}
+            onClick={() => void save('')} data-testid={`sampling-access-clear-${team.id}`}>
+            Clear
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const TeamProgress = ({ team, active, gameId, archived, onFlash, onReload }: {
+  team: SamplingTeamSummary;
+  active: boolean;
+  gameId?: number;
+  archived?: boolean;
+  onFlash?: (message: string) => void;
+  onReload?: (bundle: OrganizerGameBundle) => void;
+}) => (
   <div className={`sampling-team-row ${active ? 'sampling-team-row--active' : ''} ${team.status === 'revoked' ? 'sampling-team-row--revoked' : ''}`}
     data-testid={`sampling-progress-${team.id}`}>
     <span className={`sampling-avatar ${active ? 'sampling-avatar--gold' : ''}`}>{active ? <Crown className="h-4 w-4" /> : initials(team.name)}</span>
@@ -365,9 +448,89 @@ const TeamProgress = ({ team, active }: { team: SamplingTeamSummary; active: boo
       <p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
         {active ? 'Playing now' : team.lastDrawAt ? `Last draw ${dateTime(team.lastDrawAt)}` : 'Waiting'}
       </p>
+      {gameId && onFlash && onReload && (
+        <AccessExpiryControl
+          gameId={gameId}
+          team={team}
+          disabled={Boolean(archived) || team.status === 'revoked'}
+          onFlash={onFlash}
+          onReload={onReload}
+        />
+      )}
     </div>
   </div>
 );
+
+const ClaimRow = ({ claim }: { claim: OrganizerClaimView }) => (
+  <div className="flex items-start gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5" data-testid={`sampling-organizer-claim-${claim.id}`}
+    data-status={claim.status}>
+    <span className="sampling-chip sampling-chip--gold">{claim.number}</span>
+    <span className="min-w-0 flex-1">
+      <span className="block truncate text-xs font-black text-slate-900">{claim.title}</span>
+      <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
+        {claim.teamName} · {claim.categoryLabel}
+      </span>
+      <span className="block text-[10px] font-semibold text-slate-400">
+        {claim.status === 'pending' ? 'Awarded' : claim.status === 'claimed' ? 'Claimed' : claim.statusLabel} {dateTime(claim.claimedAt || claim.awardedAt)}
+        {claim.expiresAt ? ` · collect by ${dateTime(claim.expiresAt)}` : ''}
+        {claim.verificationRequired ? ' · verify in person' : ''}
+      </span>
+    </span>
+    <span className={`sampling-claim-chip is-${claimTone(claim.status)}`} data-testid={`sampling-organizer-claim-chip-${claim.id}`}>
+      {claim.expired && claim.status === 'pending' ? 'Lapsed' : claim.statusLabel.split(' —')[0]}
+    </span>
+  </div>
+);
+
+/**
+ * The organizer's claim board (M3).
+ *
+ * It shows what was awarded and what each team has done about it. Fulfilment,
+ * disputes, cancellation and expiry sweeps belong to the claims workspace (M4),
+ * so this board reports state and says so rather than offering half a workflow.
+ */
+const ClaimsBoard = ({ claims }: {
+  claims: { summary: ClaimsSummary; latest: OrganizerClaimView[] };
+}) => {
+  const summary = claims.summary;
+  return (
+    <section className="sampling-card mt-3" data-testid="sampling-claims-board">
+      <div className="sampling-row">
+        <div className="min-w-0">
+          <p className="flex items-center gap-1.5 text-sm font-black text-slate-900">
+            <Trophy className="h-3.5 w-3.5 text-amber-500" /> Claims
+          </p>
+          <p className="text-[11px] font-semibold text-slate-500" data-testid="sampling-claim-summary">
+            {summary.total === 0
+              ? 'Nothing awarded yet — a claim is created the moment a number with a reward is drawn.'
+              : `${summary.total} awarded · ${summary.pending} waiting for the team · ${summary.byStatus.claimed} claimed · ${summary.byStatus.fulfilled} fulfilled`}
+          </p>
+        </div>
+      </div>
+      <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+        {(['pending', 'claimed', 'fulfilled', 'expired', 'disputed', 'cancelled'] as ClaimStatus[])
+          .filter((status) => summary.byStatus[status] > 0)
+          .map((status) => (
+            <div key={status} className="rounded-lg bg-slate-50 px-2.5 py-1.5" data-testid={`sampling-claim-count-${status}`}>
+              <span className="flex items-center justify-between gap-1">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">{status}</span>
+                <b className="text-sm font-black text-slate-900">{summary.byStatus[status]}</b>
+              </span>
+            </div>
+          ))}
+      </div>
+      {claims.latest.length > 0 ? (
+        <div className="mt-2 grid gap-1.5">
+          {claims.latest.slice(0, 8).map((claim) => <ClaimRow key={claim.id} claim={claim} />)}
+        </div>
+      ) : null}
+      <p className="mt-2 text-[10px] font-semibold text-slate-500" data-testid="sampling-claims-note">
+        A claim records what a team won. Marking it fulfilled, disputing it, or letting it expire is done in the claims
+        workspace, not by the draw itself.
+      </p>
+    </section>
+  );
+};
 
 const GameView = ({ gameId, onBack, onOpenNew }: { gameId: number; onBack: () => void; onOpenNew: () => void }) => {
   const [bundle, setBundle] = useState<OrganizerGameBundle | null>(null);
@@ -443,6 +606,17 @@ const GameView = ({ gameId, onBack, onOpenNew }: { gameId: number; onBack: () =>
     await run('skip', () => sampling.skip(bundle.game.id, bundle.game.turn, reason), `${team}'s turn was skipped and recorded.`);
   };
 
+  const archiveGame = async () => {
+    if (!bundle) return;
+    const confirmed = await appDialog.confirm({
+      title: 'Archive this game?',
+      message: 'The results and the full history are kept exactly as they are, and the game moves to your archive. Nothing is deleted.',
+      confirmLabel: 'Archive game',
+    });
+    if (!confirmed) return;
+    await run('archive', () => sampling.archive(bundle.game.id), 'The game was archived with its results intact.');
+  };
+
   const endGame = async () => {
     if (!bundle) return;
     const confirmed = await appDialog.confirm({
@@ -505,10 +679,12 @@ const GameView = ({ gameId, onBack, onOpenNew }: { gameId: number; onBack: () =>
 
   const game = bundle.game;
   const finished = game.status === 'completed' || game.status === 'ended';
+  const archived = Boolean(game.archivedAt);
   const canSkip = game.status === 'active' && Boolean(game.currentTeamName);
 
   return (
-    <div data-testid="sampling-game" data-status={game.status} data-game-id={game.id}>
+    <div data-testid="sampling-game" data-status={game.status} data-game-id={game.id}
+      data-lifecycle={game.lifecycle || game.status}>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
         <button type="button" className="sampling-button sampling-button--ghost" onClick={onBack} data-testid="sampling-game-back">
           <ArrowLeft className="h-3.5 w-3.5" /> All games
@@ -541,9 +717,14 @@ const GameView = ({ gameId, onBack, onOpenNew }: { gameId: number; onBack: () =>
               <Flag className="h-3.5 w-3.5" /> Skip turn
             </button>
           )}
-          {!finished && (
+          {!finished && !archived && (
             <button type="button" className="sampling-button sampling-button--danger" disabled={busy === 'end'} onClick={endGame} data-testid="sampling-end">
               End game
+            </button>
+          )}
+          {finished && !archived && (
+            <button type="button" className="sampling-button" disabled={busy === 'archive'} onClick={archiveGame} data-testid="sampling-archive">
+              {busy === 'archive' ? 'Archiving…' : 'Archive'}
             </button>
           )}
           <button type="button" className="sampling-button" disabled={busy === 'export'} onClick={exportResults} data-testid="sampling-export">
@@ -585,6 +766,37 @@ const GameView = ({ gameId, onBack, onOpenNew }: { gameId: number; onBack: () =>
       </section>
 
       {toast && <div className="sampling-toast" role="status" data-testid="sampling-toast">{toast}</div>}
+
+      {archived && (
+        <p className="mt-3 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700" data-testid="sampling-archived-note">
+          Archived. This board is a historical record — its numbers, consignments and history can no longer change.
+        </p>
+      )}
+
+      <section className="sampling-card mt-3" data-testid="sampling-consignment-entry">
+        <div className="sampling-row">
+          <div className="min-w-0">
+            <p className="flex items-center gap-1.5 text-sm font-black text-slate-900">
+              <Sparkles className="h-3.5 w-3.5 text-amber-500" /> Consignments
+            </p>
+            <p className="text-[11px] font-semibold text-slate-500" data-testid="sampling-consignment-summary">
+              {bundle.consignments
+                ? `${bundle.consignments.coverage.assigned} of ${bundle.consignments.coverage.total} numbers have a purpose${bundle.consignments.coverage.required ? ' · every number is required' : ''}`
+                : 'Attach rewards, tasks and questions to numbers.'}
+            </p>
+            {bundle.consignments?.locked && (
+              <p className="text-[10px] font-bold uppercase tracking-wider text-amber-700">Locked — the game has started</p>
+            )}
+          </div>
+          <button type="button" className="sampling-button sampling-button--gold"
+            onClick={() => goToSampling({ page: 'game', id: game.id, view: 'consignments' })}
+            data-testid="sampling-open-consignments">
+            <Sparkles className="h-3.5 w-3.5" /> {game.status === 'draft' ? 'Assign consignments' : 'View consignments'}
+          </button>
+        </div>
+      </section>
+
+      {bundle.claims && <ClaimsBoard claims={bundle.claims} />}
 
       {game.status === 'draft' && (
         <p className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800" data-testid="sampling-draft-note">
@@ -640,6 +852,10 @@ const GameView = ({ gameId, onBack, onOpenNew }: { gameId: number; onBack: () =>
               key={team.id}
               team={team}
               active={!finished && team.id === game.currentTeamId}
+              gameId={game.id}
+              archived={archived}
+              onFlash={flash}
+              onReload={setBundle}
             />
           ))}
         </div>
@@ -692,7 +908,7 @@ const GameView = ({ gameId, onBack, onOpenNew }: { gameId: number; onBack: () =>
 // ---------------------------------------------------------------------------
 
 export const SamplingWorkspace = ({ route, onExit }: {
-  route: { page: 'home' } | { page: 'game'; id: number };
+  route: { page: 'home' } | { page: 'game'; id: number; view?: 'monitor' | 'consignments' };
   onExit: () => void;
 }) => {
   const [data, setData] = useState<WorkspaceData | null>(null);
@@ -773,11 +989,19 @@ export const SamplingWorkspace = ({ route, onExit }: {
       {header}
       <main className="sampling-main">
         {route.page === 'game' ? (
-          <GameView
-            gameId={route.id}
-            onBack={() => goToSampling({ page: 'home' })}
-            onOpenNew={() => { goToSampling({ page: 'home' }); setSettingUp(true); }}
-          />
+          route.view === 'consignments' ? (
+            <SamplingConsignments
+              gameId={route.id}
+              onBack={() => goToSampling({ page: 'game', id: route.id })}
+              onOpenMonitor={() => goToSampling({ page: 'game', id: route.id })}
+            />
+          ) : (
+            <GameView
+              gameId={route.id}
+              onBack={() => goToSampling({ page: 'home' })}
+              onOpenNew={() => { goToSampling({ page: 'home' }); setSettingUp(true); }}
+            />
+          )
         ) : (
           <HomeView
             data={data}

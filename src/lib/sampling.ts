@@ -18,9 +18,11 @@ import { API_BASE } from './cloudflare';
 // Routes
 // ---------------------------------------------------------------------------
 
+export type SamplingGameView = 'monitor' | 'consignments';
+
 export type SamplingRoute =
   | { page: 'home' }
-  | { page: 'game'; id: number }
+  | { page: 'game'; id: number; view?: SamplingGameView }
   | { page: 'team'; token: string };
 
 export const parseSamplingHash = (hash: string): SamplingRoute | null => {
@@ -29,17 +31,22 @@ export const parseSamplingHash = (hash: string): SamplingRoute | null => {
   const rest = raw.slice('#sampling'.length).replace(/^\//, '');
   if (!rest) return { page: 'home' };
   const [kind, ...tail] = rest.split('/');
-  const value = decodeURIComponent(tail.join('/') || '').trim();
   if (kind === 'game') {
-    const id = Number(value);
-    return Number.isFinite(id) && id > 0 ? { page: 'game', id: Math.floor(id) } : { page: 'home' };
+    const id = Number(decodeURIComponent(tail[0] || '').trim());
+    if (!Number.isFinite(id) || id <= 0) return { page: 'home' };
+    // The consignment studio is a sub-view of one game, not a fourth page.
+    const view: SamplingGameView = String(tail[1] || '').trim() === 'consignments' ? 'consignments' : 'monitor';
+    return { page: 'game', id: Math.floor(id), view };
   }
+  const value = decodeURIComponent(tail.join('/') || '').trim();
   if (kind === 'team' && value) return { page: 'team', token: value };
   return { page: 'home' };
 };
 
 export const samplingHash = (route: SamplingRoute): string => {
-  if (route.page === 'game') return `#sampling/game/${route.id}`;
+  if (route.page === 'game') {
+    return route.view === 'consignments' ? `#sampling/game/${route.id}/consignments` : `#sampling/game/${route.id}`;
+  }
   if (route.page === 'team') return `#sampling/team/${route.token}`;
   return '#sampling';
 };
@@ -58,12 +65,21 @@ export const goToSampling = (route: SamplingRoute): void => {
 
 export type SamplingGameStatus = 'draft' | 'active' | 'paused' | 'completed' | 'ended';
 
+export type SamplingLifecycle = 'draft' | 'ready' | 'active' | 'paused' | 'completed' | 'cancelled' | 'archived';
+
 export interface SamplingGameSummary {
   id: number;
   title: string;
   instructions: string | null;
   status: SamplingGameStatus;
   statusLabel: string;
+  lifecycle?: SamplingLifecycle;
+  lifecycleLabel?: string;
+  publishedAt?: string | null;
+  archivedAt?: string | null;
+  requireConsignments?: boolean;
+  defaultConsignmentVisibility?: ConsignmentVisibility;
+  gameMode?: 'competitive' | 'fair_selection';
   totalNumbers: number;
   teamCount: number;
   turn: number;
@@ -95,6 +111,8 @@ export interface SamplingTeamSummary {
   link?: string | null;
   tokenHint?: string;
   tokenSealed?: boolean;
+  accessExpiresAt?: string | null;
+  accessExpired?: boolean;
 }
 
 export interface SamplingDraw {
@@ -114,6 +132,62 @@ export interface SamplingEvent {
   at: string;
 }
 
+// ---------------------------------------------------------------------------
+// M3 — claims
+// ---------------------------------------------------------------------------
+
+export type ClaimStatus = 'pending' | 'claimed' | 'fulfilled' | 'expired' | 'disputed' | 'cancelled';
+
+export interface ClaimOutcome {
+  title: string;
+  category: string;
+  categoryLabel: string;
+  description: string | null;
+  instructions: string | null;
+  rewardValue: string | null;
+  rewardPoints: number;
+}
+
+export interface ParticipantClaim {
+  id: number;
+  number: number;
+  status: ClaimStatus;
+  statusLabel: string;
+  statusShort: string;
+  tone: string;
+  awardedAt: string;
+  claimedAt: string | null;
+  expiresAt: string | null;
+  expired: boolean;
+  verificationRequired: boolean;
+  canClaim: boolean;
+  outcome: ClaimOutcome | null;
+  sealed: boolean;
+}
+
+export interface OrganizerClaimView {
+  id: number;
+  number: number;
+  teamId: number;
+  teamName: string;
+  title: string;
+  category: string;
+  categoryLabel: string;
+  status: ClaimStatus;
+  statusLabel: string;
+  verificationRequired: boolean;
+  awardedAt: string;
+  claimedAt: string | null;
+  expiresAt: string | null;
+  expired: boolean;
+}
+
+export interface ClaimsSummary {
+  total: number;
+  byStatus: Record<ClaimStatus, number>;
+  pending: number;
+}
+
 export interface OrganizerGameBundle {
   game: SamplingGameSummary;
   organizer: string;
@@ -123,6 +197,15 @@ export interface OrganizerGameBundle {
   draws: SamplingDraw[];
   events: SamplingEvent[];
   canManage: boolean;
+  consignments?: {
+    coverage: CoverageReport;
+    locked: boolean;
+    lockReason: string | null;
+  };
+  claims?: {
+    summary: ClaimsSummary;
+    latest: OrganizerClaimView[];
+  };
 }
 
 export interface SamplingWorkspace {
@@ -131,6 +214,106 @@ export interface SamplingWorkspace {
   previous: SamplingGameSummary[];
   organizer: string;
   isPhantom: boolean;
+}
+
+export interface CoverageReport {
+  total: number;
+  assigned: number;
+  missing: number;
+  complete: boolean;
+  required: boolean;
+  blocking: boolean;
+}
+
+export type ConsignmentVisibility = 'public' | 'hidden' | 'organizer';
+export type RevealAudience = 'everyone' | 'team' | 'organizer';
+export type AssignmentMethod = 'manual' | 'bulk_random' | 'bulk_controlled';
+export type ClaimPolicy = 'none' | 'claim' | 'verify';
+export type BulkMode = 'random' | 'controlled';
+
+export interface ConsignmentView {
+  number: number;
+  title: string;
+  category: string;
+  categoryLabel: string;
+  description: string | null;
+  instructions: string | null;
+  rewardValue: string | null;
+  rewardPoints: number;
+  imageUrl: string | null;
+  documentUrl: string | null;
+  claimPolicy: ClaimPolicy;
+  fulfilmentRequirements: string | null;
+  expiresAt: string | null;
+  visibility: ConsignmentVisibility;
+  revealAudience: RevealAudience;
+  drawnByTeamId: number | null;
+  drawnByTeamName: string | null;
+  awarded: boolean;
+}
+
+export interface OrganizerConsignmentView extends ConsignmentView {
+  id: number;
+  assignmentMethod: AssignmentMethod;
+  batchId: string | null;
+  organizerNotes: string | null;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ConsignmentDraft {
+  title: string;
+  category: string;
+  categoryLabel?: string | null;
+  description?: string;
+  instructions?: string;
+  rewardValue?: string;
+  rewardPoints?: number;
+  imageUrl?: string;
+  documentUrl?: string;
+  claimPolicy?: ClaimPolicy;
+  fulfilmentRequirements?: string;
+  expiresAt?: string;
+  organizerNotes?: string;
+  visibility?: ConsignmentVisibility;
+  revealAudience?: RevealAudience;
+}
+
+export interface ConsignmentBoard {
+  game: SamplingGameSummary;
+  coverage: CoverageReport;
+  locked: boolean;
+  lockReason: string | null;
+  categories: Array<{ id: string; label: string; tone: string }>;
+  limits: {
+    maxTitle: number; maxDescription: number; maxInstructions: number; maxRewardValue: number;
+    maxNotes: number; maxCustomLabel: number; maxUrl: number; maxDefinitions: number;
+    maxQuantity: number; maxNumber: number; maxPublicPreview: number;
+  };
+  consignments: OrganizerConsignmentView[];
+  batches: Array<{ batchId: string; count: number; method: AssignmentMethod; createdAt: string }>;
+}
+
+export interface BulkPreview {
+  planToken: string;
+  seed: string;
+  mode: BulkMode;
+  replaceExisting: boolean;
+  required: number;
+  available: number;
+  rows: Array<{
+    number: number; sourceKey: string; title: string; category: string;
+    categoryLabel: string; visibility: ConsignmentVisibility; revealAudience: RevealAudience;
+  }>;
+  summary: Array<{ sourceKey: string; title: string; quantity: number }>;
+  coverage: CoverageReport;
+}
+
+export interface TeamConsignmentProjection {
+  revealed: ConsignmentView[];
+  upcoming: ConsignmentView[];
+  capped: boolean;
 }
 
 export interface TeamGameBundle {
@@ -143,6 +326,8 @@ export interface TeamGameBundle {
     numbers: number[];
     drawCount: number;
     lastDrawAt: string | null;
+    accessExpiresAt?: string | null;
+    accessExpiresSoon?: boolean;
   };
   teams: Array<{
     id: number; name: string; position: number; draws: number[]; drawCount: number;
@@ -150,6 +335,9 @@ export interface TeamGameBundle {
   }>;
   draws: SamplingDraw[];
   isMyTurn: boolean;
+  consignments?: TeamConsignmentProjection;
+  /** This team's own claims — never another team's. */
+  claims?: ParticipantClaim[];
   hasLink: boolean;
 }
 
@@ -268,6 +456,55 @@ export const sampling = {
     memberRequest<{ teamId: number; teamName: string; link: string; bundle: OrganizerGameBundle }>(
       `/api/sampling/games/${id}/teams/${teamId}/restore`, { method: 'POST', body: {} },
     ),
+  publish: (id: number) => memberRequest<OrganizerGameBundle>(`/api/sampling/games/${id}/publish`, { method: 'POST', body: {} }),
+  archive: (id: number) =>
+    memberRequest<OrganizerGameBundle>(`/api/sampling/games/${id}/archive`, { method: 'POST', body: { confirm: true } }),
+  settings: (id: number, patch: {
+    requireConsignments?: boolean;
+    defaultConsignmentVisibility?: ConsignmentVisibility;
+    gameMode?: 'competitive' | 'fair_selection';
+  }) => memberRequest<OrganizerGameBundle>(`/api/sampling/games/${id}/settings`, { method: 'PATCH', body: patch }),
+
+  // --- consignment studio -------------------------------------------------
+  consignmentBoard: (id: number) => memberRequest<ConsignmentBoard>(`/api/sampling/games/${id}/consignments`),
+  saveConsignment: (id: number, number: number, draft: ConsignmentDraft) =>
+    memberRequest<{ consignment: OrganizerConsignmentView; coverage: CoverageReport; board: ConsignmentBoard }>(
+      `/api/sampling/games/${id}/numbers/${number}/consignment`, { method: 'PUT', body: draft },
+    ),
+  removeConsignment: (id: number, number: number) =>
+    memberRequest<{ coverage: CoverageReport; board: ConsignmentBoard }>(
+      `/api/sampling/games/${id}/numbers/${number}/consignment`, { method: 'DELETE' },
+    ),
+  setVisibility: (id: number, body: {
+    visibility: ConsignmentVisibility;
+    revealAudience?: RevealAudience;
+    numbers?: number[];
+  }) => memberRequest<{ updated: number; coverage: CoverageReport; board: ConsignmentBoard }>(
+    `/api/sampling/games/${id}/consignments/visibility`, { method: 'POST', body },
+  ),
+  bulkPreview: (id: number, body: {
+    definitions: Array<ConsignmentDraft & { quantity: number; sourceKey?: string }>;
+    mode: BulkMode;
+    replaceExisting?: boolean;
+    numbers?: number[];
+  }) => memberRequest<BulkPreview>(`/api/sampling/games/${id}/consignments/bulk/preview`, { method: 'POST', body }),
+  claims: (id: number, status?: ClaimStatus) =>
+    memberRequest<{ claims: OrganizerClaimView[]; summary: ClaimsSummary; note: string }>(
+      `/api/sampling/games/${id}/claims${status ? `?status=${status}` : ''}`,
+    ),
+  setTeamAccessExpiry: (id: number, teamId: number, expiresAt: string) =>
+    memberRequest<{ teamId: number; teamName: string; expiresAt: string | null; bundle: OrganizerGameBundle }>(
+      `/api/sampling/games/${id}/teams/${teamId}/access`, { method: 'PATCH', body: { expiresAt } },
+    ),
+  bulkApply: (id: number, planToken: string) =>
+    memberRequest<{ applied: number; batchId: string; coverage: CoverageReport; board: ConsignmentBoard }>(
+      `/api/sampling/games/${id}/consignments/bulk/apply`, { method: 'POST', body: { planToken } },
+    ),
+  participantPreview: (id: number, teamId?: number) =>
+    memberRequest<{ team: { id: number; name: string; position: number }; projection: TeamConsignmentProjection; coverage: CoverageReport }>(
+      `/api/sampling/games/${id}/consignments/preview${teamId ? `?teamId=${teamId}` : ''}`,
+    ),
+
   exportCsv: async (id: number): Promise<string> => {
     const token = await memberToken();
     return request<string>(`/api/sampling/games/${id}/export?format=csv`, { token, raw: true, timeout: 30_000 });
@@ -287,6 +524,12 @@ export const samplingTeam = {
       body: { requestId },
       timeout: SPIN_TIMEOUT_MS,
     }),
+  /** The owning team claims its own reward. The id is checked server-side. */
+  claim: (token: string, claimId: number) =>
+    request<{ claim: ParticipantClaim; replayed: boolean; bundle: TeamGameBundle }>(
+      `/api/sampling/team/${encodeURIComponent(token)}/claims/${claimId}/claim`,
+      { method: 'POST', body: {}, timeout: SPIN_TIMEOUT_MS },
+    ),
 };
 
 // ---------------------------------------------------------------------------

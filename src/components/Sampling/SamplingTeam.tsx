@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Check, Dices, Hourglass, Sparkles, Trophy, Users, Volume2, VolumeX, Zap } from 'lucide-react';
 import {
   newRequestId, readSpinKey, samplingTeam, writeSpinKey,
-  type SpinResult, type TeamGameBundle,
+  type ParticipantClaim, type SpinResult, type TeamGameBundle,
 } from '../../lib/sampling';
 
 /**
@@ -20,6 +20,21 @@ import {
 const POLL_WAIT_MS = 2500;
 const POLL_IDLE_MS = 6000;
 const REVEAL_HOLD_MS = 2600;
+/** How long the number holds the stage before its outcome flips in. */
+const OUTCOME_DELAY_MS = 900;
+
+const when = (value: string | null | undefined): string => {
+  if (!value) return '';
+  const date = new Date(String(value).replace(' ', 'T'));
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+};
+
+const ClaimChip = ({ claim }: { claim: ParticipantClaim }) => (
+  <span className={`sampling-claim-chip is-${claim.tone}`} data-testid={`sampling-claim-chip-${claim.id}`} data-status={claim.status}>
+    {claim.statusShort}
+  </span>
+);
 
 type Phase = 'loading' | 'error' | 'waiting' | 'mine' | 'spinning' | 'revealed' | 'paused' | 'completed' | 'ended';
 
@@ -128,6 +143,11 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
   const [burst, setBurst] = useState(0);
   const [lastDraw, setLastDraw] = useState<SpinResult['draw'] | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // The reveal has two beats: the number, then what the number means. The
+  // server has already decided both, so this is presentation only.
+  const [outcomeStage, setOutcomeStage] = useState<'number' | 'outcome'>('number');
+  const [claimBusy, setClaimBusy] = useState<number | null>(null);
+  const [claimNotice, setClaimNotice] = useState<string | null>(null);
   const [skipAnimation, setSkipAnimation] = useState(() => {
     try { return localStorage.getItem('codeRx_samplingSkipAnimation') === 'on'; } catch { return false; }
   });
@@ -135,6 +155,7 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
   const { enabled: soundOn, toggle: toggleSound, tone } = useChime();
   const frame = useRef<number | null>(null);
   const revealTimer = useRef<number | null>(null);
+  const outcomeTimer = useRef<number | null>(null);
   const spinning = useRef(false);
   const mounted = useRef(true);
   const previousTurn = useRef<boolean | null>(null);
@@ -143,6 +164,7 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
     mounted.current = false;
     if (frame.current) cancelAnimationFrame(frame.current);
     if (revealTimer.current) window.clearTimeout(revealTimer.current);
+    if (outcomeTimer.current) window.clearTimeout(outcomeTimer.current);
   }, []);
 
   const applyBundle = useCallback((next: TeamGameBundle) => {
@@ -263,6 +285,8 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
     spinning.current = true;
     setNotice(null);
     setLastDraw(null);
+    setClaimNotice(null);
+    setOutcomeStage('number');
     setWon(false);
     setPhase('spinning');
     setRolling(true);
@@ -283,12 +307,24 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
       tone([523, 659, 784, 1046]);
       if (!mounted.current) return;
       setPhase('revealed');
+      // Beat two, unless the reader asked for less motion.
+      const instant = skipAnimation || reducedMotion();
+      if (outcomeTimer.current) window.clearTimeout(outcomeTimer.current);
+      if (instant) {
+        setOutcomeStage('outcome');
+      } else {
+        outcomeTimer.current = window.setTimeout(() => {
+          if (!mounted.current) return;
+          setOutcomeStage('outcome');
+          tone([880, 1046]);
+        }, OUTCOME_DELAY_MS);
+      }
       if (revealTimer.current) window.clearTimeout(revealTimer.current);
       revealTimer.current = window.setTimeout(() => {
         if (!mounted.current) return;
         spinning.current = false;
         void load(true);
-      }, REVEAL_HOLD_MS);
+      }, REVEAL_HOLD_MS + (instant ? 0 : OUTCOME_DELAY_MS));
     } catch (failure: any) {
       if (!mounted.current) return;
       const code = failure?.code;
@@ -304,6 +340,27 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
           : (failure?.message || 'That draw did not go through. Try again.'),
       );
       void load(true);
+    }
+  };
+
+  /** Claiming is the only thing a team may do to a claim, and only its own. */
+  const claimMine = async (claimId: number) => {
+    if (claimBusy !== null) return;
+    setClaimBusy(claimId);
+    setClaimNotice(null);
+    try {
+      const result = await samplingTeam.claim(token, claimId);
+      if (!mounted.current) return;
+      setBundle(result.bundle);
+      setClaimNotice(result.replayed
+        ? 'That reward was already claimed by your team.'
+        : 'Claimed. Show your number at the desk — the organiser marks it fulfilled when you collect.');
+      tone([659, 880]);
+    } catch (failure: any) {
+      if (!mounted.current) return;
+      setClaimNotice(failure?.message || 'That claim could not be sent.');
+    } finally {
+      if (mounted.current) setClaimBusy(null);
     }
   };
 
@@ -359,6 +416,25 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
   // reveal and the "next up" line always name the same team.
   const upNext = game.currentTeamName || null;
   const idleReel = !rolling && !won && display === '?';
+  // The consignment engine, as this team is allowed to see it. The server has
+  // already removed anything hidden, so there is nothing here to filter.
+  const revealed = bundle.consignments?.revealed || [];
+  const upcoming = bundle.consignments?.upcoming || [];
+  const claims = bundle.claims || [];
+  const lastOutcome = lastDraw ? revealed.find((entry) => entry.number === Number(lastDraw.number)) || null : null;
+  const lastClaim = lastDraw ? claims.find((claim) => claim.number === Number(lastDraw.number)) || null : null;
+  const pendingClaims = claims.filter((claim) => claim.status === 'pending');
+  const claimedCount = claims.filter((claim) => claim.status === 'claimed' || claim.status === 'fulfilled').length;
+  const myDrawHistory = (bundle.draws || [])
+    .filter((draw) => Number(draw.teamId) === Number(team.id))
+    .sort((a, b) => b.turn - a.turn);
+  const outcomeForNumber = (number: number) => {
+    const claim = claims.find((entry) => entry.number === number);
+    if (claim?.outcome) return claim.outcome.title;
+    const view = revealed.find((entry) => entry.number === number);
+    return view?.title || null;
+  };
+  const showOutcome = phase === 'revealed' && outcomeStage === 'outcome';
 
   return (
     <div className="sampling-stage" data-testid="sampling-team-page" data-phase={phase} data-team={team.name}>
@@ -431,11 +507,68 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
         )}
 
         {phase === 'revealed' && lastDraw && (
-          <div className="sampling-stage-card text-center" data-testid="sampling-reveal">
+          <div className="sampling-stage-card text-center" data-testid="sampling-reveal" data-stage={outcomeStage}>
             <p className="sampling-reveal-title">You drew {lastDraw.number}</p>
             <p className="sampling-stage-note mt-0.5" data-testid="sampling-next">
               {upNext ? `Next up: ${upNext}` : 'That was the last number.'}
             </p>
+
+            {showOutcome && (lastOutcome || lastClaim) && (
+              <div className="sampling-stage-outcome sampling-outcome-in" data-testid="sampling-reveal-consignment"
+                data-category={lastClaim?.outcome?.category || lastOutcome?.category || 'custom'}
+                data-claim-status={lastClaim?.status || ''}>
+                {lastClaim?.outcome ? (
+                  <>
+                    <span className="sampling-stage-outcome-tag">{lastClaim.outcome.categoryLabel}</span>
+                    <p className="sampling-stage-outcome-title">{lastClaim.outcome.title}</p>
+                    {lastClaim.outcome.rewardValue && (
+                      <p className="sampling-stage-outcome-reward">{lastClaim.outcome.rewardValue}</p>
+                    )}
+                    {lastClaim.outcome.description && <p className="sampling-stage-note">{lastClaim.outcome.description}</p>}
+                    {lastClaim.outcome.instructions && (
+                      <p className="sampling-stage-outcome-task">{lastClaim.outcome.instructions}</p>
+                    )}
+                    <div className="sampling-claim-line">
+                      <ClaimChip claim={lastClaim} />
+                      {lastClaim.canClaim && (
+                        <button type="button" className="sampling-claim-button" disabled={claimBusy !== null}
+                          onClick={() => void claimMine(lastClaim.id)} data-testid="sampling-claim-reveal">
+                          {claimBusy === lastClaim.id ? 'Claiming…' : 'Claim this reward'}
+                        </button>
+                      )}
+                      {lastClaim.verificationRequired && (
+                        <span className="sampling-stage-note">The organizer confirms this one at the desk.</span>
+                      )}
+                    </div>
+                  </>
+                ) : lastClaim?.sealed ? (
+                  <>
+                    <span className="sampling-stage-outcome-tag">Awarded</span>
+                    <p className="sampling-stage-outcome-title">A reward is attached to this number</p>
+                    <p className="sampling-stage-note">
+                      It is held privately by the organizer — show them number {lastClaim.number} to collect it.
+                    </p>
+                    <div className="sampling-claim-line"><ClaimChip claim={lastClaim} /></div>
+                  </>
+                ) : lastOutcome ? (
+                  <>
+                    <span className="sampling-stage-outcome-tag">{lastOutcome.categoryLabel}</span>
+                    <p className="sampling-stage-outcome-title">{lastOutcome.title}</p>
+                    {lastOutcome.rewardValue && (
+                      <p className="sampling-stage-outcome-reward">{lastOutcome.rewardValue}</p>
+                    )}
+                    {lastOutcome.description && <p className="sampling-stage-note">{lastOutcome.description}</p>}
+                    {lastOutcome.instructions && (
+                      <p className="sampling-stage-outcome-task">{lastOutcome.instructions}</p>
+                    )}
+                  </>
+                ) : null}
+              </div>
+            )}
+
+            {claimNotice && (
+              <p className="sampling-claim-notice" role="status" data-testid="sampling-claim-notice">{claimNotice}</p>
+            )}
           </div>
         )}
 
@@ -464,6 +597,12 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
           </div>
         )}
 
+        {team.accessExpiresAt && (
+          <p className="sampling-stage-note text-center" data-testid="sampling-access-expiry">
+            This link is valid until {when(team.accessExpiresAt)}. After that, ask the organizer for a new one.
+          </p>
+        )}
+
         <div className="sampling-stage-card">
           <h2>Your numbers</h2>
           <div className="sampling-mine" data-testid="sampling-mine">
@@ -472,6 +611,86 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
             )) : <span className="sampling-stage-empty">Nothing yet — your first draw is coming.</span>}
           </div>
         </div>
+
+        {claims.length > 0 && (
+          <div className="sampling-stage-card" data-testid="sampling-team-claims">
+            <h2>Your claims</h2>
+            <div className="sampling-stage-stat">
+              <span>Open</span><b data-testid="sampling-claims-pending">{pendingClaims.length}</b>
+            </div>
+            <div className="sampling-stage-stat">
+              <span>Claimed or fulfilled</span><b>{claimedCount}</b>
+            </div>
+            <div className="mt-1 grid gap-1.5">
+              {claims.map((claim) => (
+                <div key={claim.id} className="sampling-claim-row" data-testid={`sampling-claim-${claim.id}`} data-status={claim.status}>
+                  <span className="sampling-chip sampling-chip--gold">{claim.number}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[0.78rem] font-black text-white">
+                      {claim.outcome?.title || (claim.sealed ? 'Reward held by the organiser' : 'Awarded outcome')}
+                    </span>
+                    {claim.outcome?.rewardValue && (
+                      <span className="block text-[0.7rem] font-bold text-amber-200">{claim.outcome.rewardValue}</span>
+                    )}
+                    <span className="block text-[0.62rem] font-semibold text-emerald-100/70">
+                      {claim.expiresAt ? `Collect by ${when(claim.expiresAt)}` : `Awarded ${when(claim.awardedAt)}`}
+                    </span>
+                  </span>
+                  <span className="flex shrink-0 flex-col items-end gap-1">
+                    <ClaimChip claim={claim} />
+                    {claim.canClaim && (
+                      <button type="button" className="sampling-claim-button" disabled={claimBusy !== null}
+                        onClick={() => void claimMine(claim.id)} data-testid={`sampling-claim-button-${claim.id}`}>
+                        {claimBusy === claim.id ? 'Claiming…' : 'Claim'}
+                      </button>
+                    )}
+                  </span>
+                </div>
+              ))}
+            </div>
+            {claimNotice && <p className="sampling-claim-notice" role="status" data-testid="sampling-claims-notice">{claimNotice}</p>}
+            <p className="sampling-stage-note mt-1">
+              A drawn number is recorded, not a delivered prize. Collecting a physical reward is confirmed by the organizer,
+              who marks the claim fulfilled once you have it.
+            </p>
+          </div>
+        )}
+
+        {myDrawHistory.length > 0 && (
+          <div className="sampling-stage-card" data-testid="sampling-draw-history">
+            <h2>Your draws</h2>
+            {myDrawHistory.map((draw) => {
+              const claim = claims.find((entry) => entry.number === Number(draw.number));
+              return (
+                <div key={`${draw.turn}-${draw.number}`} className="sampling-stage-stat">
+                  <span className="truncate">
+                    Turn {draw.turn} · <strong>{outcomeForNumber(Number(draw.number)) || 'no consignment'}</strong>
+                  </span>
+                  <b className="flex items-center gap-1.5">
+                    {claim ? <ClaimChip claim={claim} /> : null}
+                    <span className="sampling-chip sampling-chip--gold">{draw.number}</span>
+                  </b>
+                </div>
+              );
+            })}
+            <p className="sampling-stage-note mt-1">Newest first. Every number here is recorded on the organiser's board.</p>
+          </div>
+        )}
+
+        {upcoming.length > 0 && (
+          <div className="sampling-stage-card" data-testid="sampling-team-upcoming">
+            <h2>Visible before drawing</h2>
+            {upcoming.slice(0, 8).map((entry) => (
+              <div key={entry.number} className="sampling-stage-stat">
+                <span className="truncate">{entry.title}</span>
+                <b>{entry.number}</b>
+              </div>
+            ))}
+            <p className="sampling-stage-note mt-1">
+              These are public. Hidden consignments appear only after their number is drawn.
+            </p>
+          </div>
+        )}
 
         <div className="sampling-stage-card">
           <h2>Board</h2>

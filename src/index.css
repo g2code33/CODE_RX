@@ -3046,6 +3046,15 @@ h3.vault-rich-text {
   border-color: #34d399;
   box-shadow: 0 0 0 3px rgb(16 185 129 / 0.18);
 }
+.sampling-input--date {
+  width: auto;
+  max-width: 11rem;
+  padding: 0.3rem 0.5rem;
+  border-radius: 0.6rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+.sampling-input--date:disabled { background: #f1f5f9; color: #94a3b8; }
 .sampling-label {
   display: block;
   margin-bottom: 0.3rem;
@@ -3402,6 +3411,255 @@ h3.vault-rich-text {
   background: rgb(255 255 255 / 0.55);
   color: #7c2d12;
   border: 1px solid rgb(124 45 18 / 0.18);
+}
+
+/* ---------------------------------------------------------------------------
+   SAMPLING — consignment studio (M2)
+   The studio is the densest surface in Sampling: a number grid, a per-number
+   editor and a bulk workbook. It stays on the same emerald/white/gold system as
+   the rest of the workspace rather than inventing a second look.
+   --------------------------------------------------------------------------- */
+
+.sampling-coverage {
+  border-radius: 1rem;
+  background: rgb(255 255 255 / 0.12);
+  padding: 0.6rem 0.75rem;
+  border: 1px solid rgb(255 255 255 / 0.16);
+}
+.sampling-coverage .sampling-row > span:first-child { color: #d1fae5; }
+.sampling-coverage .sampling-progress { background: rgb(255 255 255 / 0.18); }
+.sampling-coverage .sampling-progress > i { background: linear-gradient(90deg, #fbbf24, #fcd34d); }
+.sampling-coverage p { color: #fef3c7; }
+
+.sampling-hero--consignments h1 { font-size: clamp(1.35rem, 4.2vw, 1.9rem); }
+
+.sampling-tabbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  border-radius: 9999px;
+  border: 1px solid #d1fae5;
+  background: #f0fdf4;
+  padding: 0.3rem;
+}
+.sampling-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  padding: 0.45rem 0.8rem;
+  font-size: 0.74rem;
+  font-weight: 800;
+  color: #475569;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+.sampling-tab:hover { background: #dcfce7; color: #065f46; }
+.sampling-tab.is-on { background: #ffffff; color: #047857; box-shadow: 0 4px 12px rgb(6 78 59 / 0.1); }
+
+.sampling-number-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(4.4rem, 1fr));
+  gap: 0.35rem;
+}
+.sampling-number-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.1rem;
+  min-height: 3rem;
+  border-radius: 0.7rem;
+  border: 1px dashed #d1fae5;
+  background: #ffffff;
+  padding: 0.3rem 0.2rem;
+  color: #94a3b8;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, transform 90ms ease;
+}
+.sampling-number-cell strong { font-size: 0.82rem; font-weight: 900; color: #334155; }
+.sampling-number-cell:hover { border-color: #6ee7b7; background: #f0fdf4; transform: translateY(-1px); }
+.sampling-number-cell.is-selected { border-color: #059669; background: #ecfdf5; box-shadow: 0 0 0 2px rgb(5 150 105 / 0.2); }
+.sampling-number-cell.has-consignment { border-style: solid; }
+.sampling-number-cell.has-consignment.is-public { background: #ecfdf5; border-color: #6ee7b7; }
+.sampling-number-cell.has-consignment.is-hidden { background: #f1f5f9; border-color: #cbd5e1; }
+.sampling-number-cell.has-consignment.is-organizer { background: #fef3c7; border-color: #fcd34d; }
+.sampling-number-cell-title {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.55rem;
+  font-weight: 800;
+  color: #475569;
+}
+.sampling-number-cell-add { font-size: 0.7rem; font-weight: 900; opacity: 0.35; }
+
+.sampling-editor { position: relative; }
+.sampling-editor .sampling-input { width: 100%; }
+.sampling-empty-editor {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.15rem;
+  border-style: dashed;
+  background: #f8fafc;
+}
+
+.sampling-segmented { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.sampling-segment {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  border-radius: 9999px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  padding: 0.35rem 0.65rem;
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: #475569;
+  cursor: pointer;
+}
+.sampling-segment:hover:not(:disabled) { border-color: #6ee7b7; color: #047857; }
+.sampling-segment.is-on { border-color: #059669; background: #ecfdf5; color: #047857; }
+.sampling-segment:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.sampling-bulk-row {
+  border-radius: 0.9rem;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  padding: 0.6rem;
+}
+.sampling-bulk-row .sampling-input { width: 100%; }
+
+.sampling-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  width: 100%;
+  border-radius: 0.9rem;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  padding: 0.6rem 0.7rem;
+  text-align: left;
+  cursor: pointer;
+  color: #475569;
+}
+.sampling-choice strong { display: block; font-size: 0.78rem; font-weight: 900; color: #0f172a; }
+.sampling-choice span span { display: block; margin-top: 0.1rem; font-size: 0.68rem; font-weight: 600; }
+.sampling-choice.is-on { border-color: #059669; background: #ecfdf5; box-shadow: 0 6px 16px rgb(6 78 59 / 0.08); }
+.sampling-choice:disabled { opacity: 0.55; cursor: not-allowed; }
+
+/* The team stage's consignment reveal: gold on emerald, quiet enough not to
+   fight the number itself. */
+.sampling-stage-outcome {
+  margin-top: 0.6rem;
+  border-radius: 0.9rem;
+  border: 1px solid rgb(251 191 36 / 0.35);
+  background: rgb(251 191 36 / 0.12);
+  padding: 0.6rem 0.75rem;
+  text-align: left;
+}
+.sampling-stage-outcome--row { display: flex; align-items: flex-start; gap: 0.5rem; text-align: left; }
+.sampling-stage-outcome-tag {
+  display: inline-block;
+  font-size: 0.55rem;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #fcd34d;
+}
+.sampling-stage-outcome-title {
+  margin: 0.1rem 0 0;
+  font-size: 0.92rem;
+  font-weight: 900;
+  color: #ffffff;
+  line-height: 1.25;
+}
+.sampling-stage-outcome-reward {
+  margin: 0.15rem 0 0;
+  font-size: 0.8rem;
+  font-weight: 900;
+  color: #fde68a;
+}
+.sampling-stage-outcome-task {
+  margin: 0.25rem 0 0;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #d1fae5;
+}
+
+/* Claims (M3): an outcome is recorded, a reward is claimed, a fulfilment is confirmed later. */
+.sampling-outcome-in { animation: samplingOutcomeIn 420ms cubic-bezier(0.22, 0.9, 0.28, 1) both; }
+@keyframes samplingOutcomeIn {
+  from { opacity: 0; transform: translateY(6px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+
+.sampling-claim-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.55rem;
+}
+
+.sampling-claim-chip {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid rgb(255 255 255 / 0.2);
+  padding: 0.1rem 0.42rem;
+  font-size: 0.54rem;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.sampling-claim-chip.is-pending { background: rgb(251 191 36 / 0.16); border-color: rgb(251 191 36 / 0.45); color: #fcd34d; }
+.sampling-claim-chip.is-claimed { background: rgb(56 189 248 / 0.16); border-color: rgb(56 189 248 / 0.45); color: #bae6fd; }
+.sampling-claim-chip.is-fulfilled { background: rgb(16 185 129 / 0.18); border-color: rgb(52 211 153 / 0.45); color: #a7f3d0; }
+.sampling-claim-chip.is-disputed { background: rgb(248 113 113 / 0.16); border-color: rgb(248 113 113 / 0.45); color: #fecaca; }
+.sampling-claim-chip.is-muted { background: rgb(148 163 184 / 0.14); border-color: rgb(148 163 184 / 0.4); color: #cbd5e1; }
+
+.sampling-claim-button {
+  border-radius: 999px;
+  border: 1px solid rgb(253 230 138 / 0.5);
+  background: rgb(251 191 36 / 0.16);
+  padding: 0.22rem 0.6rem;
+  font-size: 0.62rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #fde68a;
+  transition: transform 90ms ease, opacity 140ms ease, background 140ms ease;
+}
+.sampling-claim-button:hover:not(:disabled) { background: rgb(251 191 36 / 0.28); }
+.sampling-claim-button:active:not(:disabled) { transform: scale(0.96); }
+.sampling-claim-button:disabled { opacity: 0.5; cursor: progress; }
+
+.sampling-claim-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  border-radius: 0.85rem;
+  border: 1px solid rgb(255 255 255 / 0.1);
+  background: rgb(255 255 255 / 0.04);
+  padding: 0.45rem 0.55rem;
+}
+
+.sampling-claim-notice {
+  margin: 0.5rem 0 0;
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: #fde68a;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sampling-outcome-in { animation: none; }
 }
 
 @media (max-width: 420px) {
