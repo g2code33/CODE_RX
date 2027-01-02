@@ -424,10 +424,10 @@ link returns a specific refusal, never a generic failure and never a silent join
 | **M4** | Claims workspace: fulfil, dispute, cancel, expire sweeps, evidence — plus scoring | finishes the reward loop M3 opened |
 | **M5** | Game modes (all five) | engine work, no identity surface |
 | **M6** | Dashboard, templates, reports | reads what already exists |
-| **M9** | Member ownership: open creation for every member, "my games", discovery and join | the addendum's foundation; no guest data collected yet |
-| **M10** | Guest identity policies, persistent guest records, participant credentials, return access | needs M9's ownership and the identity decision above |
-| **M11** | Invitations, restricted/open links, limits, approval, dates, revocation, closure | needs M10's credential split |
-| **M12** | Member portal integration of SAMPLING (same engine, same APIs) | last, because it is presentation of a finished engine |
+| **M9** | Member ownership: open creation for every member, "my games", discovery and join | **implemented & tested** — `docs/sampling/M9-MEMBER-OWNED-GAMES.md` |
+| **M10** | Guest identity policies, persistent guest records, participant credentials, return access | **implemented & tested** — `docs/sampling/M10-GUEST-IDENTITY-AND-PARTICIPATION.md` |
+| **M11** | Invitations, restricted/open links, limits, approval, dates, revocation, closure | **implemented & tested** — `docs/sampling/M11-SHARING-AND-ACCESS-CONTROLS.md` |
+| **M12** | Member portal integration of SAMPLING (same engine, same APIs) | **implemented & tested** — `docs/sampling/M12-MEMBER-PORTAL-INTEGRATION.md` |
 | **M7/M8** | Security audit, concurrency, performance; final acceptance | re-run over the new identity surface |
 
 M7/M8 keep their numbers so the existing plan is not renumbered; the addendum's work lands as

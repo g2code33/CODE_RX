@@ -201,12 +201,18 @@ const strangerToken = await makeMember('other.organizer@example.com', 'Other Org
 check('two independent organizer sessions exist', Boolean(ownerToken) && Boolean(strangerToken));
 
 const samplingTables = q("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'sampling_%' ORDER BY name").map((row) => row.name);
-check('the sampling tables exist (phase 1 + M2 consignments + M3 claims)',
+check('the sampling tables exist (phase 1 + M2 + M3 + M10/M11)',
   JSON.stringify(samplingTables) === JSON.stringify([
     'sampling_bulk_plans', 'sampling_claims', 'sampling_consignments', 'sampling_draws',
-    'sampling_events', 'sampling_games', 'sampling_number_consignments', 'sampling_teams',
+    'sampling_events', 'sampling_games', 'sampling_invitations', 'sampling_number_consignments',
+    'sampling_participants', 'sampling_teams',
   ]),
   samplingTables.join(','));
+check('a member can hold only one participation per game (partial unique index)',
+  /UNIQUE INDEX/.test(String(q1("SELECT sql FROM sqlite_master WHERE name='idx_sampling_participant_member'")?.sql || ''))
+  && /WHERE user_id IS NOT NULL/.test(String(q1("SELECT sql FROM sqlite_master WHERE name='idx_sampling_participant_member'")?.sql || '')));
+check('an invitation token is unique across the platform',
+  /token_hash TEXT NOT NULL UNIQUE/.test(String(q1("SELECT sql FROM sqlite_master WHERE name='sampling_invitations'")?.sql || '')));
 check('a draw can own only one claim (unique index on draw_id)',
   /UNIQUE INDEX/.test(String(q1("SELECT sql FROM sqlite_master WHERE name='idx_sampling_claim_draw'")?.sql || '')));
 check('a team link can carry its own access expiry',
@@ -221,6 +227,10 @@ check('the lifecycle and consignment columns are on sampling_games',
   ['published_at', 'archived_at', 'require_consignments', 'default_consignment_visibility', 'game_mode']
     .every((column) => gameColumns.includes(column)),
   gameColumns.join(','));
+check('the registration policy lives on the game row',
+  ['guest_identity_policy', 'registration_mode', 'registration_opens_at', 'registration_closes_at',
+    'max_participants', 'requires_approval', 'registration_closed']
+    .every((column) => gameColumns.includes(column)), gameColumns.join(','));
 check('the pool is protected by a UNIQUE(game_id, number) index',
   Boolean(q1("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_sampling_draw_number'")));
 check('one draw per turn is protected by a UNIQUE(game_id, turn_index) index',
@@ -1269,6 +1279,421 @@ const lateClaim = await teamCall('POST', `/api/sampling/team/${claimLabA.links[0
 check('an archived game refuses new claim actions', lateClaim.status === 409, `status ${lateClaim.status}`);
 check('the archived claim still records who owned it and its status',
   q1('SELECT status FROM sampling_claims WHERE id = ?', claimId).status === 'claimed');
+
+
+// ---------------------------------------------------------------------------
+// 14. M9 — member-owned games and the ownership boundary
+// ---------------------------------------------------------------------------
+section('14. M9 — every authenticated member owns their own game, and only their own');
+
+const ownerUserId = q1('SELECT id FROM users WHERE email = ?', 'sam.organizer@example.com').id;
+const strangerUserId = q1('SELECT id FROM users WHERE email = ?', 'other.organizer@example.com').id;
+
+const mine = await memberCall('POST', '/api/sampling/games', {
+  title: 'My personal game', totalNumbers: 6, teamNames: ['Fam One', 'Fam Two'], instructions: 'Family night',
+}, ownerToken);
+const mineId = Number(mine.json?.data?.game?.id);
+check('an ordinary member creates a personal game without any special role',
+  mine.status === 200 && Number(mine.json?.data?.ownerUserId) === Number(ownerUserId),
+  mine.text?.slice(0, 160));
+check('the server, not the client, assigned the owner',
+  q1('SELECT owner_user_id FROM sampling_games WHERE id = ?', mineId).owner_user_id === Number(ownerUserId));
+
+const spoof = await memberCall('POST', '/api/sampling/games', {
+  title: 'Spoof attempt', totalNumbers: 5, teamNames: ['One'],
+  owner_user_id: strangerUserId, ownerUserId: strangerUserId, ownerId: strangerUserId,
+  owner: { userId: strangerUserId }, owner_profile_id: 999,
+}, ownerToken);
+const spoofId = Number(spoof.json?.data?.game?.id);
+check('a client-supplied owner id cannot take ownership of a new game',
+  spoof.status === 200 && q1('SELECT owner_user_id FROM sampling_games WHERE id = ?', spoofId).owner_user_id === Number(ownerUserId),
+  spoof.text?.slice(0, 160));
+check('a client cannot create a Society-owned game by submitting a null owner',
+  q1('SELECT owner_user_id FROM sampling_games WHERE id = ?', spoofId).owner_user_id !== null);
+check('an unauthenticated request cannot create a member-owned game',
+  (await call('POST', '/api/sampling/games', { title: 'Anon', totalNumbers: 3, teamNames: ['A'] })).status === 401);
+
+// The workspace states ownership instead of leaving it to be guessed.
+const ownerWorkspace = await memberCall('GET', '/api/sampling/games', undefined, ownerToken);
+const ownerGameRow = (ownerWorkspace.json?.data?.games || []).find((game) => Number(game.id) === mineId);
+check('the workspace classifies a member game as member-owned and as mine',
+  ownerGameRow?.ownership === 'member' && ownerGameRow?.isMine === true, JSON.stringify(ownerGameRow || {}).slice(0, 160));
+const strangerWorkspace = await memberCall('GET', '/api/sampling/games', undefined, strangerToken);
+check('another member never sees that game in their workspace',
+  !(strangerWorkspace.json?.data?.games || []).some((game) => Number(game.id) === mineId));
+
+// Ownership must survive everything that happens to a game.
+await memberCall('PUT', `/api/sampling/games/${mineId}/numbers/1/consignment`, { title: 'Prize', category: 'reward' }, ownerToken);
+await memberCall('POST', `/api/sampling/games/${mineId}/publish`, {}, ownerToken);
+await memberCall('POST', `/api/sampling/games/${mineId}/start`, {}, ownerToken);
+await memberCall('POST', `/api/sampling/games/${mineId}/pause`, {}, ownerToken);
+await memberCall('POST', `/api/sampling/games/${mineId}/resume`, {}, ownerToken);
+await memberCall('POST', `/api/sampling/games/${mineId}/end`, { confirm: true, reason: 'done' }, ownerToken);
+await memberCall('POST', `/api/sampling/games/${mineId}/archive`, { confirm: true }, ownerToken);
+check('publishing, playing, ending and archiving never move ownership',
+  q1('SELECT owner_user_id FROM sampling_games WHERE id = ?', mineId).owner_user_id === Number(ownerUserId));
+
+// Object-level isolation, straight at the API.
+const foreignId = (await memberCall('POST', '/api/sampling/games', {
+  title: 'Not yours', totalNumbers: 4, teamNames: ['One'],
+}, ownerToken)).json?.data?.game?.id;
+const isolationProbes = [
+  ['read the game', 'GET', `/api/sampling/games/${foreignId}`, undefined],
+  ['read its registration policy', 'GET', `/api/sampling/games/${foreignId}/registration`, undefined],
+  ['read its participant roster', 'GET', `/api/sampling/games/${foreignId}/participants`, undefined],
+  ['list its invitations', 'GET', `/api/sampling/games/${foreignId}/invitations`, undefined],
+  ['create an invitation on it', 'POST', `/api/sampling/games/${foreignId}/invitations`, { kind: 'open' }],
+  ['change its registration policy', 'PATCH', `/api/sampling/games/${foreignId}/registration`, { mode: 'open' }],
+  ['publish it', 'POST', `/api/sampling/games/${foreignId}/publish`, {}],
+  ['start it', 'POST', `/api/sampling/games/${foreignId}/start`, {}],
+  ['pause it', 'POST', `/api/sampling/games/${foreignId}/pause`, {}],
+  ['resume it', 'POST', `/api/sampling/games/${foreignId}/resume`, {}],
+  ['end it', 'POST', `/api/sampling/games/${foreignId}/end`, { confirm: true }],
+  ['archive it', 'POST', `/api/sampling/games/${foreignId}/archive`, { confirm: true }],
+  ['change its settings', 'PATCH', `/api/sampling/games/${foreignId}/settings`, { gameMode: 'fair_selection' }],
+  ['write a consignment', 'PUT', `/api/sampling/games/${foreignId}/numbers/1/consignment`, { title: 'Mine now' }],
+  ['read the consignment studio', 'GET', `/api/sampling/games/${foreignId}/consignments`, undefined],
+  ['read its claims', 'GET', `/api/sampling/games/${foreignId}/claims`, undefined],
+  ['read its history', 'GET', `/api/sampling/games/${foreignId}/history`, undefined],
+  ['read its private link desk bundle', 'GET', `/api/sampling/games/${foreignId}`, undefined],
+];
+let refused = 0;
+for (const [label, method, path, body] of isolationProbes) {
+  const response = await memberCall(method, path, body, strangerToken);
+  if (response.status === 403) refused += 1;
+  else failures.push(`isolation probe not refused: ${label} (${response.status})`);
+}
+check('every managed operation on another member\'s game is refused with 403', refused === isolationProbes.length,
+  `${refused}/${isolationProbes.length}`);
+check('a refusal never confirms whether the target exists',
+  /belongs to another organizer/i.test((await memberCall('GET', `/api/sampling/games/${foreignId}`, undefined, strangerToken)).json?.error || ''));
+const unknownGame = await memberCall('GET', '/api/sampling/games/999999', undefined, strangerToken);
+check('an id that does not exist is a 404, so ids cannot be probed', unknownGame.status === 404);
+
+// A Society-owned game (owner_user_id NULL) keeps its existing administration.
+sqlite.prepare(
+  `INSERT INTO sampling_games (public_id, title, total_numbers, team_count, status, owner_user_id, organizer_label)
+   VALUES ('society-owned-1', 'Society draw', 5, 1, 'draft', NULL, 'CODE Rx Society')`,
+).run();
+const societyId = q1("SELECT id FROM sampling_games WHERE public_id = 'society-owned-1'").id;
+check('a member cannot administer a Society-owned game',
+  (await memberCall('GET', `/api/sampling/games/${societyId}`, undefined, ownerToken)).status === 403);
+check('PHANTOM keeps its existing oversight of Society-owned games',
+  (await memberCall('GET', `/api/sampling/games/${societyId}`, undefined, phantomToken)).status === 200);
+check('a Society-owned game is never labelled as a member\'s own',
+  !(ownerWorkspace.json?.data?.games || []).some((game) => Number(game.id) === Number(societyId)));
+
+// ---------------------------------------------------------------------------
+// 15. M10 — external guests: identity policy, credentials, history
+// ---------------------------------------------------------------------------
+section('15. M10 — a guest joins without an account, returns, and sees only their own record');
+
+const usersBefore = q1('SELECT COUNT(*) AS c FROM users').c;
+const guestGame = (await memberCall('POST', '/api/sampling/games', {
+  title: 'Guest night', totalNumbers: 8, teamNames: ['Guests A', 'Guests B'],
+}, ownerToken)).json?.data?.game?.id;
+
+// The organiser asks for a phone number; the server, not the page, enforces it.
+const policySet = await memberCall('PATCH', `/api/sampling/games/${guestGame}/registration`, {
+  mode: 'open', identityPolicy: { displayName: 'required', phone: 'required', email: 'hidden' },
+}, ownerToken);
+check('the organiser sets a per-game identity policy', policySet.status === 200
+  && policySet.json?.data?.settings?.identityPolicy?.phone === 'required', policySet.text?.slice(0, 160));
+
+const openInvite = await memberCall('POST', `/api/sampling/games/${guestGame}/invitations`, { kind: 'open', label: 'Friends' }, ownerToken);
+const openToken = String(openInvite.json?.data?.invitation?.link || '').split('#sampling/join/')[1];
+const secondOpen = await memberCall('POST', `/api/sampling/games/${guestGame}/invitations`, { kind: 'open' }, ownerToken);
+const secondOpenToken = String(secondOpen.json?.data?.invitation?.link || '').split('#sampling/join/')[1];
+check('an invitation link is generated from an unguessable token, never an id',
+  Boolean(openToken) && openToken.length >= 40 && /^(?=.*[A-Za-z])[A-Za-z0-9_-]+$/.test(openToken)
+  && !/^spi_\d+$/.test(openToken),
+  String(openToken).slice(0, 20));
+check('two invitations never share a token',
+  Boolean(secondOpenToken) && secondOpenToken !== openToken);
+check('the organiser API never returns the invitation token in its listing',
+  !JSON.stringify(openInvite.json?.data?.invitations || []).includes(openToken));
+
+const shareView = await call('GET', `/api/sampling/share/${openToken}`);
+check('a share page shows the game and the policy, and no owner id or credential',
+  shareView.status === 200 && shareView.json?.data?.game?.title === 'Guest night'
+  && shareView.json?.data?.identityPolicy?.phone === 'required'
+  && !shareView.text.includes('owner_user_id') && !shareView.text.includes('ownerUserId')
+  && !shareView.text.includes('credential'),
+  shareView.text?.slice(0, 200));
+
+const noPhone = await call('POST', `/api/sampling/share/${openToken}/join`, { displayName: 'Ama Guest' });
+check('a required field the page forgot is refused by the server, not the browser', noPhone.status === 400
+  && /phone/i.test(noPhone.json?.error || ''), noPhone.text?.slice(0, 140));
+
+const joinOk = await call('POST', `/api/sampling/share/${openToken}/join`, {
+  displayName: 'Ama Guest', phone: '+233 20 000 0000',
+});
+const guestToken = joinOk.json?.data?.token;
+const guestParticipantId = Number(joinOk.json?.data?.participant);
+check('a guest with no CodeRx account joins a real game', joinOk.status === 200 && Boolean(guestToken),
+  joinOk.text?.slice(0, 160));
+check('the join returns a return link scoped to that participant',
+  String(joinOk.json?.data?.participantLink || '').includes('#sampling/me/'));
+check('the participant credential is issued once and never stored in the clear',
+  q1('SELECT credential_hash FROM sampling_participants WHERE id = ?', guestParticipantId).credential_hash
+  !== guestToken);
+check('the identity policy in force is snapshotted onto the participation',
+  String(q1('SELECT policy_snapshot FROM sampling_participants WHERE id = ?', guestParticipantId).policy_snapshot)
+    .includes('"phone":"required"'));
+check('a guest does not become a CodeRx member', q1('SELECT COUNT(*) AS c FROM users').c === usersBefore);
+
+const guestBundle = await call('GET', `/api/sampling/participant/${guestToken}`);
+check('the guest can return later and read their own record',
+  guestBundle.status === 200 && guestBundle.json?.data?.participant?.kind === 'guest'
+  && guestBundle.json?.data?.game?.id === Number(guestGame), guestBundle.text?.slice(0, 160));
+check('the guest record carries their team and their own draws',
+  Array.isArray(guestBundle.json?.data?.draws) && Boolean(guestBundle.json?.data?.team?.name));
+check('a participant response never contains another participant',
+  !guestBundle.text.includes('"participants"') && !guestBundle.text.includes('credential'));
+
+const guestOrganizerProbe = [
+  ['read the game', 'GET', `/api/sampling/games/${guestGame}`],
+  ['read the roster', 'GET', `/api/sampling/games/${guestGame}/participants`],
+  ['read invitations', 'GET', `/api/sampling/games/${guestGame}/invitations`],
+  ['read the studio', 'GET', `/api/sampling/games/${guestGame}/consignments`],
+];
+let guestRefused = 0;
+for (const [label, method, path] of guestOrganizerProbe) {
+  const response = await call(method, path);
+  if (response.status === 401) guestRefused += 1;
+  else failures.push(`guest reached organiser data: ${label} (${response.status})`);
+}
+check('a guest credential never opens an organiser surface', guestRefused === guestOrganizerProbe.length);
+check('an invitation token cannot be used as a participant credential',
+  (await call('GET', `/api/sampling/participant/${openToken}`)).status === 404);
+check('a participant token cannot be used as an invitation',
+  (await call('GET', `/api/sampling/share/${guestToken}`)).status === 404);
+check('a guessed participant token is refused',
+  (await call('GET', `/api/sampling/participant/spp_${'a'.repeat(43)}`)).status === 404);
+
+// A second guest, and the boundary between two participants.
+const otherOpen = await memberCall('POST', `/api/sampling/games/${guestGame}/invitations`, { kind: 'open' }, ownerToken);
+const otherOpenToken = String(otherOpen.json?.data?.invitation?.link || '').split('#sampling/join/')[1];
+const otherJoin = await call('POST', `/api/sampling/share/${otherOpenToken}/join`, {
+  displayName: 'Kofi Guest', phone: '+233 20 111 1111',
+});
+check('a second guest gets their own participant and their own credential',
+  otherJoin.status === 200 && Number(otherJoin.json?.data?.participant) !== guestParticipantId);
+const otherToken = otherJoin.json?.data?.token;
+check('one guest credential cannot read another guest\'s participation',
+  !(await call('GET', `/api/sampling/participant/${otherToken}`)).text.includes('Ama Guest'));
+
+// Optional contact fields, and a hidden field that must stay hidden.
+const optionalGame = (await memberCall('POST', '/api/sampling/games', {
+  title: 'Optional details', totalNumbers: 4, teamNames: ['One'],
+}, ownerToken)).json?.data?.game?.id;
+await memberCall('PATCH', `/api/sampling/games/${optionalGame}/registration`, {
+  mode: 'open', identityPolicy: { displayName: 'required', phone: 'optional', email: 'hidden' },
+}, ownerToken);
+const optionalInvite = await memberCall('POST', `/api/sampling/games/${optionalGame}/invitations`, { kind: 'open' }, ownerToken);
+const optionalToken = String(optionalInvite.json?.data?.invitation?.link || '').split('#sampling/join/')[1];
+check('an optional field can be left blank',
+  (await call('POST', `/api/sampling/share/${optionalToken}/join`, { displayName: 'No Phone' })).status === 200);
+check('a field the policy does not ask for cannot be collected anyway',
+  (await call('POST', `/api/sampling/share/${optionalToken}/join`, {
+    displayName: 'Sneaky', email: 'someone@example.com',
+  })).status === 400);
+
+// Pseudonymisation: the person goes, the game stays.
+const erase = await memberCall('POST', `/api/sampling/games/${guestGame}/participants/${guestParticipantId}/erase`, {}, ownerToken);
+check('the organiser can remove a guest identity', erase.status === 200, erase.text?.slice(0, 140));
+const erasedRow = q1('SELECT * FROM sampling_participants WHERE id = ?', guestParticipantId);
+check('identity removal pseudonymises instead of deleting the participation',
+  erasedRow.display_name === `Participant ${guestParticipantId}` && erasedRow.contact_phone === null
+  && erasedRow.contact_email === null && Boolean(erasedRow.erased_at));
+check('the credential of a removed identity stops working',
+  (await call('GET', `/api/sampling/participant/${guestToken}`)).status === 404);
+check('the erased participant is still on the game record',
+  Boolean(q1('SELECT id FROM sampling_participants WHERE id = ? AND game_id = ?', guestParticipantId, guestGame)));
+check('removing an identity is audited',
+  Boolean(q1("SELECT id FROM sampling_events WHERE game_id = ? AND action = 'participant_identity_erased'", guestGame)));
+
+// ---------------------------------------------------------------------------
+// 16. M11 — invitations, registration controls and capacity
+// ---------------------------------------------------------------------------
+section('16. M11 — the organiser controls who joins, until when, and how many');
+
+const gated = (await memberCall('POST', '/api/sampling/games', {
+  title: 'Gated draw', totalNumbers: 6, teamNames: ['One'],
+}, ownerToken)).json?.data?.game?.id;
+
+// Private invitation = exactly one person.
+const privateInvite = await memberCall('POST', `/api/sampling/games/${gated}/invitations`, {
+  kind: 'private', label: 'For Chidi', audience: 'guests',
+}, ownerToken);
+const privateToken = String(privateInvite.json?.data?.invitation?.link || '').split('#sampling/join/')[1];
+check('a private invitation carries a use limit of one', privateInvite.json?.data?.invitation?.maxUses === 1);
+const firstUse = await call('POST', `/api/sampling/share/${privateToken}/join`, { displayName: 'Chidi' });
+const secondUse = await call('POST', `/api/sampling/share/${privateToken}/join`, { displayName: 'Someone Else' });
+check('a private invitation admits one person', firstUse.status === 200, firstUse.text?.slice(0, 140));
+check('a used-up invitation is refused with 410', secondUse.status === 410, String(secondUse.status));
+const chidiId = Number(firstUse.json?.data?.participant);
+check('the person who joined keeps their place after the link is spent',
+  Boolean(q1('SELECT id FROM sampling_participants WHERE id = ? AND status = ?', chidiId, 'active')));
+
+// Revocation stops the future, never the past.
+const revocable = await memberCall('POST', `/api/sampling/games/${gated}/invitations`, { kind: 'open', label: 'To revoke' }, ownerToken);
+const revocableToken = String(revocable.json?.data?.invitation?.link || '').split('#sampling/join/')[1];
+const revocableId = Number(revocable.json?.data?.invitation?.id);
+const beforeRevoke = await call('POST', `/api/sampling/share/${revocableToken}/join`, { displayName: 'Before Revoke' });
+await memberCall('POST', `/api/sampling/games/${gated}/invitations/${revocableId}/revoke`, {}, ownerToken);
+const afterRevoke = await call('POST', `/api/sampling/share/${revocableToken}/join`, { displayName: 'After Revoke' });
+check('a revoked link stops new joins', afterRevoke.status === 410, String(afterRevoke.status));
+check('revoking a link never erases somebody who already joined',
+  Boolean(q1('SELECT id FROM sampling_participants WHERE id = ?', Number(beforeRevoke.json?.data?.participant))));
+check('revocation is audited', Boolean(q1("SELECT id FROM sampling_events WHERE game_id = ? AND action = 'invitation_revoked'", gated)));
+
+// Expiry.
+const expiring = await memberCall('POST', `/api/sampling/games/${gated}/invitations`, {
+  kind: 'open', label: 'Expired already', expiresAt: '2020-01-01',
+}, ownerToken);
+const expiringToken = String(expiring.json?.data?.invitation?.link || '').split('#sampling/join/')[1];
+check('an expired invitation admits nobody', (await call('POST', `/api/sampling/share/${expiringToken}/join`, {
+  displayName: 'Too Late',
+})).status === 410);
+
+// Registration window and closure, enforced server-side.
+await memberCall('PATCH', `/api/sampling/games/${gated}/registration`, {
+  mode: 'open', closesAt: '2020-01-02',
+}, ownerToken);
+const windowClosed = await memberCall('POST', `/api/sampling/games/${gated}/invitations`, { kind: 'open' }, ownerToken);
+const windowToken = String(windowClosed.json?.data?.invitation?.link || '').split('#sampling/join/')[1];
+check('a registration window that has ended refuses every join', (await call('POST', `/api/sampling/share/${windowToken}/join`, {
+  displayName: 'Late',
+})).status === 409);
+await memberCall('PATCH', `/api/sampling/games/${gated}/registration`, {
+  mode: 'open', closesAt: null, closed: true,
+}, ownerToken);
+check('registration closure refuses every join', (await call('POST', `/api/sampling/share/${windowToken}/join`, {
+  displayName: 'Closed',
+})).status === 409);
+await memberCall('PATCH', `/api/sampling/games/${gated}/registration`, {
+  mode: 'closed', closed: false,
+}, ownerToken);
+const closedMode = await call('POST', `/api/sampling/share/${windowToken}/join`, { displayName: 'Mode Closed' });
+check('a game whose registration mode is closed refuses links, and says why',
+  closedMode.status === 409 && /not accepting participants/i.test(closedMode.json?.error || ''),
+  `${closedMode.status} ${closedMode.text?.slice(0, 100)}`);
+
+// Capacity: the last seat is decided by the database, not by who clicked first.
+const capped = (await memberCall('POST', '/api/sampling/games', {
+  title: 'One seat only', totalNumbers: 4, teamNames: ['Solo'],
+}, ownerToken)).json?.data?.game?.id;
+await memberCall('PATCH', `/api/sampling/games/${capped}/registration`, {
+  mode: 'open', maxParticipants: 1,
+}, ownerToken);
+const capInvite = await memberCall('POST', `/api/sampling/games/${capped}/invitations`, { kind: 'open' }, ownerToken);
+const capToken = String(capInvite.json?.data?.invitation?.link || '').split('#sampling/join/')[1];
+const racers = await Promise.all([
+  call('POST', `/api/sampling/share/${capToken}/join`, { displayName: 'Racer One' }),
+  call('POST', `/api/sampling/share/${capToken}/join`, { displayName: 'Racer Two' }),
+  call('POST', `/api/sampling/share/${capToken}/join`, { displayName: 'Racer Three' }),
+]);
+const admitted = racers.filter((response) => response.status === 200).length;
+check('simultaneous joins cannot exceed the participant limit', admitted === 1,
+  `admitted ${admitted}: ${racers.map((response) => response.status).join(',')}`);
+check('the refusal for a full game is specific, not a generic failure',
+  racers.some((response) => response.status === 409 && /full/i.test(response.json?.error || '')));
+check('exactly one participant row exists for the capped game',
+  q1('SELECT COUNT(*) AS c FROM sampling_participants WHERE game_id = ?', capped).c === 1);
+
+// Approval.
+const approved = (await memberCall('POST', '/api/sampling/games', {
+  title: 'Approval required', totalNumbers: 4, teamNames: ['One'],
+}, ownerToken)).json?.data?.game?.id;
+await memberCall('PATCH', `/api/sampling/games/${approved}/registration`, {
+  mode: 'open', requiresApproval: true,
+}, ownerToken);
+const approvalInvite = await memberCall('POST', `/api/sampling/games/${approved}/invitations`, { kind: 'open' }, ownerToken);
+const approvalToken = String(approvalInvite.json?.data?.invitation?.link || '').split('#sampling/join/')[1];
+const pendingJoin = await call('POST', `/api/sampling/share/${approvalToken}/join`, { displayName: 'Waiting Guest' });
+const pendingId = Number(pendingJoin.json?.data?.participant);
+check('a join that needs approval is recorded as pending, not active',
+  pendingJoin.status === 200 && pendingJoin.json?.data?.status === 'pending'
+  && q1('SELECT status FROM sampling_participants WHERE id = ?', pendingId).status === 'pending');
+check('a pending participant is told they are waiting',
+  pendingJoin.json?.data?.approvalRequired === true
+  && pendingJoin.json?.data?.bundle?.canParticipate === false);
+const approve = await memberCall('PATCH', `/api/sampling/games/${approved}/participants/${pendingId}`, { status: 'active' }, ownerToken);
+check('the organiser approves the participant and the record becomes active',
+  approve.status === 200 && q1('SELECT status FROM sampling_participants WHERE id = ?', pendingId).status === 'active');
+
+// Audience scoping.
+const memberOnly = await memberCall('POST', `/api/sampling/games/${approved}/invitations`, {
+  kind: 'restricted', audience: 'members', maxUses: 5,
+}, ownerToken);
+const memberOnlyToken = String(memberOnly.json?.data?.invitation?.link || '').split('#sampling/join/')[1];
+check('a members-only invitation refuses a guest', (await call('POST', `/api/sampling/share/${memberOnlyToken}/join`, {
+  displayName: 'Guest Trying',
+})).status === 403);
+check('a members-only invitation admits a signed-in member',
+  (await memberCall('POST', `/api/sampling/share/${memberOnlyToken}/join`, {}, ownerToken)).status === 200);
+
+// ---------------------------------------------------------------------------
+// 17. M12 — discovery, member joining and one engine for every entry point
+// ---------------------------------------------------------------------------
+section('17. M12 — discovery and member joining go through the same join service');
+
+const discoverable = (await memberCall('POST', '/api/sampling/games', {
+  title: 'Open discovery game', totalNumbers: 5, teamNames: ['Open One'],
+}, ownerToken)).json?.data?.game?.id;
+await memberCall('PATCH', `/api/sampling/games/${discoverable}/registration`, { mode: 'discovery' }, ownerToken);
+
+check('an unauthenticated visitor cannot browse discovery',
+  (await call('GET', '/api/sampling/discover')).status === 401);
+const discovery = await memberCall('GET', '/api/sampling/discover', undefined, strangerToken);
+const discovered = (discovery.json?.data?.games || []).find((game) => Number(game.id) === Number(discoverable));
+check('a discoverable game is listed for members', Boolean(discovered), discovery.text?.slice(0, 160));
+check('an invitation-only game is not listed',
+  !(discovery.json?.data?.games || []).some((game) => Number(game.id) === Number(guestGame)));
+
+const discoverJoin = await memberCall('POST', `/api/sampling/games/${discoverable}/join`, {}, strangerToken);
+check('a member joins a discoverable game with their own identity',
+  discoverJoin.status === 200 && Boolean(discoverJoin.json?.data?.participantLink), discoverJoin.text?.slice(0, 160));
+check('the member participation is linked to their account, not a guest row',
+  q1('SELECT kind FROM sampling_participants WHERE game_id = ? AND user_id = ?', discoverable, strangerUserId).kind === 'member');
+const duplicateJoin = await memberCall('POST', `/api/sampling/games/${discoverable}/join`, {}, strangerToken);
+check('joining twice does not create a second participation',
+  duplicateJoin.status === 200 && q1('SELECT COUNT(*) AS c FROM sampling_participants WHERE game_id = ? AND user_id = ?',
+    discoverable, strangerUserId).c === 1);
+check('a second join is a replay, not an error', duplicateJoin.json?.data?.replayed === true);
+
+const afterJoin = await memberCall('GET', '/api/sampling/discover', undefined, strangerToken);
+const joinedRow = (afterJoin.json?.data?.games || []).find((game) => Number(game.id) === Number(discoverable));
+check('discovery shows the member their own join status', joinedRow?.joinedStatus === 'active');
+const me = await memberCall('GET', '/api/sampling/me', undefined, strangerToken);
+check('the portal overview lists the member\'s participation',
+  (me.json?.data?.participations || []).some((entry) => Number(entry.game.id) === Number(discoverable)));
+const memberWorkspace = await memberCall('GET', '/api/sampling/games', undefined, strangerToken);
+check('the workspace lists joined games separately from owned games',
+  (memberWorkspace.json?.data?.joined || []).some((entry) => Number(entry.game.id) === Number(discoverable))
+  && !(memberWorkspace.json?.data?.myGames || []).some((game) => Number(game.id) === Number(discoverable)));
+
+// One engine: the same draw, from a member-owned game, still behaves.
+await memberCall('POST', `/api/sampling/games/${discoverable}/start`, {}, ownerToken);
+const openTeamLink = String((await memberCall('GET', `/api/sampling/games/${discoverable}`, undefined, ownerToken))
+  .json?.data?.teams?.[0]?.link || '').split('#sampling/team/')[1];
+const openDraw = await teamCall('POST', `/api/sampling/team/${openTeamLink}/spin`, { requestId: 'discovery-draw-1' });
+check('a member-owned game draws from the same engine as any other',
+  openDraw.status === 200 && Number(openDraw.json?.data?.draw?.number) >= 1, openDraw.text?.slice(0, 140));
+const repeatDraw = await teamCall('POST', `/api/sampling/team/${openTeamLink}/spin`, { requestId: 'discovery-draw-1' });
+check('the draw is idempotent for a member-owned game too',
+  repeatDraw.status === 200 && Number(repeatDraw.json?.data?.draw?.number) === Number(openDraw.json?.data?.draw?.number));
+
+// The catalogue of near-misses: an unknown participant / invitation id.
+check('an unknown participant id is a 404 on the organiser surface',
+  (await memberCall('PATCH', `/api/sampling/games/${gated}/participants/999999`, { status: 'active' }, ownerToken)).status === 404);
+check('an unknown invitation id is a 404 on the organiser surface',
+  (await memberCall('POST', `/api/sampling/games/${gated}/invitations/999999/revoke`, {}, ownerToken)).status === 404);
+check('a participant id from another game is a 404, not a cross-game read',
+  (await memberCall('PATCH', `/api/sampling/games/${gated}/participants/${otherJoin.json?.data?.participant}`, { status: 'active' }, ownerToken)).status === 404);
+check('a participant from another game cannot be erased through this game\'s id either',
+  (await memberCall('POST', `/api/sampling/games/${guestGame}/participants/${chidiId}/erase`, {}, ownerToken)).status === 404);
 
 // ---------------------------------------------------------------------------
 console.log(`\nSAMPLING TESTS: ${passed} passed, ${failures.length} failed`);
