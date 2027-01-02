@@ -342,6 +342,14 @@ recoverable and tamper-proof · a guest joining by invitation with no account an
 no organiser controls · a 390px window using the drawer · and the student portal
 address still resolving to the one SAMPLING screen.
 
+**CI note (honest):** the first run of *Test suites & production build* on PR #43
+failed in the *Browser-level CGM journeys* step — a step this milestone does not
+change — after that step's own automatic retry. The same step passed on a clean
+re-run of the workflow (8m15s), and the identical journey passed locally against
+the same built bundle (`scripts/cgm-browser-check.mjs` 275 passed, 0 failed). No test was
+edited, skipped or weakened in response; the flake is recorded rather than
+explained away.
+
 Reproduce:
 
 ```
