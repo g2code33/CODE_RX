@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Archive, ArrowLeft, BookOpen, Code2, Compass, Dices, FolderKanban, Home, LayoutDashboard, LogOut, Menu, MessageSquare, Settings, ShieldCheck as ShieldIcon, Trophy, UserRound, Users, X, Zap } from 'lucide-react';
 import { db, type AuthUser } from '../lib/cloudflare';
+import { readQueryParam, writeQueryParam } from '../lib/queryParam';
 import { SiteEmoji } from './SiteEmoji';
 import { NotificationCenter } from './NotificationCenter';
 import { PortalSearch } from './PortalSearch';
@@ -10,6 +11,23 @@ import { foundersApi } from '../lib/founders';
 import { SamplingPortal } from './Sampling/SamplingPortal';
 
 type View = 'overview' | 'courses' | 'projects' | 'challenges' | 'community' | 'sampling' | 'profile' | 'founding-page';
+
+/**
+ * M15 — the portal's own views travel in the query string (`?view=sampling`).
+ *
+ * The site routes on the hash, and `App.tsx` reads an unknown hash as a console
+ * address, so inventing `#member/sampling` would have to be taught to that
+ * router. A query parameter is already preserved by every `replaceState` in
+ * `App.tsx`, survives a refresh, and cannot fight the hash router.
+ */
+export const PORTAL_VIEW_PARAM = 'view';
+export const PORTAL_VIEWS: View[] = ['overview', 'courses', 'projects', 'challenges', 'community', 'sampling', 'profile', 'founding-page'];
+export const isPortalView = (value: string | null): value is View =>
+  Boolean(value) && PORTAL_VIEWS.includes(value as View);
+export const portalViewFromUrl = (): View => {
+  const fromUrl = readQueryParam(PORTAL_VIEW_PARAM);
+  return isPortalView(fromUrl) ? fromUrl : 'overview';
+};
 
 const browsePublic = (target: string) => { window.location.hash = target; };
 
@@ -26,7 +44,8 @@ export const Dashboard = ({
   onBackToSite: () => void;
   onSignOut: () => void;
 }) => {
-  const [view, setView] = useState<View>('overview');
+  // A deep link (`?view=sampling`) and a refresh both land on the same view.
+  const [view, setView] = useState<View>(() => portalViewFromUrl());
   const [member, setMember] = useState<any>(null);
   const [leaderboard, setLeaderboard] = useState<any[]>([]);
   const [vaultHome, setVaultHome] = useState<any>(null);
@@ -52,6 +71,20 @@ export const Dashboard = ({
 
   useEffect(() => { void loadPortal(); }, []);
 
+  useEffect(() => {
+    writeQueryParam(PORTAL_VIEW_PARAM, view === 'overview' ? null : view);
+    // Leaving SAMPLING should not leave its section behind in the address.
+    if (view !== 'sampling') writeQueryParam('sampling', null);
+  }, [view]);
+
+  // Back/forward across an in-portal navigation keeps the portal on the view the
+  // address names, without adding history entries of our own.
+  useEffect(() => {
+    const onPopState = () => setView(portalViewFromUrl());
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   // A founding leader needs to find their own page from the place they already
   // go when they sign in, so the portal asks which seat this account holds.
   // A member without a seat simply never sees the entry.
@@ -69,9 +102,9 @@ export const Dashboard = ({
   ];
   const content = view === 'founding-page'
     ? <FounderWorkspace seat={foundingSeat} onOpenPublicPage={(seat) => { window.location.hash = `founders/${seat}`; }} />
-    : view === 'sampling' ? <SamplingPortal />
+    : view === 'sampling' ? <SamplingPortal memberName={user?.name} />
     : view === 'profile' ? <Profile member={member} error={memberError} onOpenVault={onOpenVault} /> : view === 'courses' ? <CoursesView /> : view === 'projects' ? <ProjectsView projects={projects} onOpenVault={onOpenVault} /> : view === 'challenges' ? <ChallengesView /> : view === 'community' ? <CommunityView notifications={notifications.items || []} /> : <Overview firstName={firstName} member={member} leaderboard={leaderboard} vaultHome={vaultHome} notifications={notifications} memberError={memberError} loading={loading} onOpenVault={onOpenVault} setView={setView} />;
-  const sidebar = <aside className="h-fit w-full rounded-2xl border border-emerald-100 bg-white p-3 shadow-sm lg:w-64"><div className="mb-4 flex items-center justify-between border-b border-slate-100 px-2 pb-4"><div className="flex min-w-0 items-center gap-3"><div className="grid h-11 w-11 place-items-center rounded-full bg-[#fff1ae] text-lg font-black text-slate-800">{initial}</div><div className="min-w-0"><h4 className="truncate font-bold text-slate-800">{user?.name || 'Member'}</h4><p className="truncate text-[10px] font-bold uppercase tracking-widest text-slate-500">{member?.memberCode || user?.email || 'Code Rx Member'}</p>{member?.codename && <p className="mt-1 text-[10px] font-black uppercase tracking-wider text-emerald-600">{member.codename}</p>}</div></div><button type="button" aria-label="Close the navigation menu" onClick={() => setNavigationOpen(false)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 lg:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"><X className="h-4 w-4" /></button></div><nav className="space-y-1">{navigation.map((item) => <button key={item.label} onClick={() => { if (item.id === 'vault') onOpenVault(); else if (item.id === 'community') onOpenCommunity(); else setView(item.id); setNavigationOpen(false); }} className={`flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left transition-all ${view === item.id ? 'bg-[#fff1ae] font-bold text-slate-800 shadow-md shadow-amber-200/50' : 'text-slate-500 hover:bg-emerald-50 hover:text-slate-800'}`}><item.icon className="h-5 w-5" />{item.label}</button>)}</nav></aside>;
+  const sidebar = <aside className="h-fit w-full rounded-2xl border border-emerald-100 bg-white p-3 shadow-sm lg:w-64"><div className="mb-4 flex items-center justify-between border-b border-slate-100 px-2 pb-4"><div className="flex min-w-0 items-center gap-3"><div className="grid h-11 w-11 place-items-center rounded-full bg-[#fff1ae] text-lg font-black text-slate-800">{initial}</div><div className="min-w-0"><h4 className="truncate font-bold text-slate-800">{user?.name || 'Member'}</h4><p className="truncate text-[10px] font-bold uppercase tracking-widest text-slate-500">{member?.memberCode || user?.email || 'Code Rx Member'}</p>{member?.codename && <p className="mt-1 text-[10px] font-black uppercase tracking-wider text-emerald-600">{member.codename}</p>}</div></div><button type="button" aria-label="Close the navigation menu" onClick={() => setNavigationOpen(false)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 lg:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"><X className="h-4 w-4" /></button></div><nav className="space-y-1">{navigation.map((item) => <button key={item.label} onClick={() => { if (item.id === 'vault') onOpenVault(); else if (item.id === 'community') onOpenCommunity(); else setView(item.id); setNavigationOpen(false); }} aria-current={view === item.id ? 'page' : undefined} data-testid={`portal-nav-${item.id}`} className={`flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${view === item.id ? 'bg-[#fff1ae] font-bold text-slate-800 shadow-md shadow-amber-200/50' : 'text-slate-500 hover:bg-emerald-50 hover:text-slate-800'}`}><item.icon className="h-5 w-5" />{item.label}</button>)}</nav></aside>;
 
   return <div className="min-h-screen bg-[#f7faf8]">
     <header className="sticky top-0 z-40 border-b border-emerald-100 bg-white/95 px-4 py-3 backdrop-blur sm:px-7">
