@@ -360,7 +360,7 @@ const ConsignmentEditor = ({ board, number, onClose, onBoard }: {
               <option value="none">No claim — information only</option>
             </select>
             <span className="mt-1 block text-[10px] font-semibold text-slate-400">
-              Stored now; the claims workspace arrives in a later milestone.
+              The claim opens with the draw itself. Marking it fulfilled is recorded in the claims workspace.
             </span>
           </label>
           <label className="block">

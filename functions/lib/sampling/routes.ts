@@ -20,6 +20,8 @@ import {
   applyBulkPlan,
   archiveGame,
   assignNumberConsignment,
+  claimReward,
+  claimsSummary,
   coverageForGame,
   createBulkPlan,
   getEvents,
@@ -37,6 +39,7 @@ import {
   oneRow,
   auditOrganizer,
   pauseGame,
+  organizerClaimViews,
   publishGame,
   recordEvent,
   regenerateTeamToken,
@@ -46,7 +49,9 @@ import {
   samplingOrganizer,
   samplingThrottle,
   setConsignmentVisibility,
+  setTeamAccessExpiry,
   setTeamStatus,
+  teamAccessBlock,
   skipTurn,
   startGame,
   teamBundle,
@@ -531,6 +536,48 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
   });
 
   // -------------------------------------------------------------------------
+  // M3 — claims (read side; the fulfillment workspace is M4)
+  // -------------------------------------------------------------------------
+
+  /** Every claim in the game, with counts per status. Organiser-only. */
+  app.get('/api/sampling/games/:id/claims', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    if (!checkRateLimit(c, 120, 60)) return fail(c, 'Too many requests. Give it a second.', 429);
+    const wanted = String(c.req.query('status') || '').trim();
+    const claims = await organizerClaimViews(c.env.DB, Number(managed.game.id), 1000);
+    const summary = await claimsSummary(c.env.DB, Number(managed.game.id));
+    return ok(c, {
+      claims: claims.filter((claim) => !wanted || claim.status === wanted),
+      summary,
+      note: 'Claim records are created when a number is drawn. Marking a claim fulfilled, disputed or expired arrives with the claims workspace.',
+    });
+  });
+
+  /** Optional per-link access expiry (spec §6.2). Empty value clears it. */
+  app.patch('/api/sampling/games/:id/teams/:teamId/access', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    const team = await teamOf(c, Number(managed.game.id));
+    if (!team) return fail(c, 'That team could not be found.', 404);
+    const body = await readJson(c);
+    const result = await setTeamAccessExpiry(c.env.DB, team, body.expiresAt ?? body.expires_at ?? '');
+    if (!result.ok) return fail(c, result.message, result.status);
+    const origin = linkOrigin(c.req.raw, c.env);
+    await finish(c, managed.game, result.expiresAt ? 'team_access_expiry_set' : 'team_access_expiry_cleared', managed.organizer, {
+      teamId: Number(team.id),
+      teamName: team.name,
+      expiresAt: result.expiresAt,
+    });
+    return ok(c, {
+      teamId: Number(team.id),
+      teamName: team.name,
+      expiresAt: result.expiresAt,
+      bundle: await organizerBundle(c.env, (await getGame(c.env.DB, Number(managed.game.id))) as GameRow, origin, { canManage: true }),
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // Team surface — the link is the credential
   // -------------------------------------------------------------------------
 
@@ -549,9 +596,8 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     if (!samplingThrottle(c, 'team-read', 240, 60)) return fail(c, 'Too many refreshes. Give it a moment.', 429);
     const found = await teamFromToken(c);
     if (!found) return fail(c, 'This team link is not valid. Ask the organizer for a new one.', 404);
-    if (found.team.status === 'revoked') {
-      return fail(c, 'The organizer has revoked this team link.', 403);
-    }
+    const blocked = teamAccessBlock(found.team);
+    if (blocked) return fail(c, blocked.message, blocked.status);
     return ok(c, await teamBundle(c.env, found.game, found.team, found.token));
   });
 
@@ -560,7 +606,8 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     if (!checkRateLimit(c, 30, 60)) return fail(c, 'Steady — one spin at a time. Try again in a moment.', 429);
     const found = await teamFromToken(c);
     if (!found) return fail(c, 'This team link is not valid. Ask the organizer for a new one.', 404);
-    if (found.team.status === 'revoked') return fail(c, 'The organizer has revoked this team link.', 403);
+    const blocked = teamAccessBlock(found.team);
+    if (blocked) return fail(c, blocked.message, blocked.status);
 
     const body = await readJson(c);
     // The idempotency key makes a retry after a dropped connection return the
@@ -593,6 +640,30 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
         teamName: outcome.team.name,
       },
       replayed: outcome.replayed,
+    });
+  });
+
+  /**
+   * The owning team claims its own reward. A claim id belonging to another team
+   * is refused with 404 — the existence of another team's claim is not
+   * confirmed to anyone.
+   */
+  app.post('/api/sampling/team/:token/claims/:claimId/claim', async (c: any) => {
+    if (!samplingThrottle(c, 'team-claim', 60, 60)) return fail(c, 'Steady — try again in a moment.', 429);
+    const found = await teamFromToken(c);
+    if (!found) return fail(c, 'This team link is not valid. Ask the organizer for a new one.', 404);
+    const blocked = teamAccessBlock(found.team);
+    if (blocked) return fail(c, blocked.message, blocked.status);
+
+    const claimId = Number(c.req.param('claimId'));
+    if (!Number.isFinite(claimId) || claimId <= 0) return fail(c, 'That claim could not be found.', 404);
+
+    const result = await claimReward(c.env.DB, found.game, found.team, Math.floor(claimId));
+    if (!result.ok) return fail(c, result.message, result.status);
+    return ok(c, {
+      claim: result.claim,
+      replayed: result.replayed,
+      bundle: await teamBundle(c.env, found.game, found.team, found.token),
     });
   });
 

@@ -1339,6 +1339,9 @@ const SAFE_MIGRATIONS = [
   { table: 'sampling_games', column: 'require_consignments', sql: 'ALTER TABLE sampling_games ADD COLUMN require_consignments INTEGER NOT NULL DEFAULT 0' },
   { table: 'sampling_games', column: 'default_consignment_visibility', sql: "ALTER TABLE sampling_games ADD COLUMN default_consignment_visibility TEXT NOT NULL DEFAULT 'hidden'" },
   { table: 'sampling_games', column: 'game_mode', sql: "ALTER TABLE sampling_games ADD COLUMN game_mode TEXT NOT NULL DEFAULT 'competitive'" },
+  // SAMPLING M3 — optional organiser-controlled access expiry on a team link.
+  // The claims TABLE is created by SAMPLING_SCHEMA (CREATE TABLE IF NOT EXISTS).
+  { table: 'sampling_teams', column: 'access_expires_at', sql: 'ALTER TABLE sampling_teams ADD COLUMN access_expires_at DATETIME' },
 ] as const;
 
 // Bumped so the additive client-portal tables, indexes and feature flags above
@@ -1350,7 +1353,9 @@ const SAFE_MIGRATIONS = [
 // 2027-01-02: SAMPLING Phase 2 (M1/M2). Adds the publication-lifecycle and
 // consignment columns to `sampling_games`, and the consignment/binding/bulk-plan
 // tables via SAMPLING_SCHEMA. Additive only — nothing is altered or dropped.
-const VAULT_SCHEMA_VERSION = '2027-01-02-sampling-consignments-v1';
+// 2027-01-03: SAMPLING M3. Adds `sampling_teams.access_expires_at` and the
+// `sampling_claims` table (one claim per draw, owned by the drawing team).
+const VAULT_SCHEMA_VERSION = '2027-01-03-sampling-participant-claims-v1';
 
 
 // Role codes stay stable for member history and permissions. Their visible

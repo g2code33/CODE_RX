@@ -111,6 +111,8 @@ export interface SamplingTeamSummary {
   link?: string | null;
   tokenHint?: string;
   tokenSealed?: boolean;
+  accessExpiresAt?: string | null;
+  accessExpired?: boolean;
 }
 
 export interface SamplingDraw {
@@ -130,6 +132,62 @@ export interface SamplingEvent {
   at: string;
 }
 
+// ---------------------------------------------------------------------------
+// M3 — claims
+// ---------------------------------------------------------------------------
+
+export type ClaimStatus = 'pending' | 'claimed' | 'fulfilled' | 'expired' | 'disputed' | 'cancelled';
+
+export interface ClaimOutcome {
+  title: string;
+  category: string;
+  categoryLabel: string;
+  description: string | null;
+  instructions: string | null;
+  rewardValue: string | null;
+  rewardPoints: number;
+}
+
+export interface ParticipantClaim {
+  id: number;
+  number: number;
+  status: ClaimStatus;
+  statusLabel: string;
+  statusShort: string;
+  tone: string;
+  awardedAt: string;
+  claimedAt: string | null;
+  expiresAt: string | null;
+  expired: boolean;
+  verificationRequired: boolean;
+  canClaim: boolean;
+  outcome: ClaimOutcome | null;
+  sealed: boolean;
+}
+
+export interface OrganizerClaimView {
+  id: number;
+  number: number;
+  teamId: number;
+  teamName: string;
+  title: string;
+  category: string;
+  categoryLabel: string;
+  status: ClaimStatus;
+  statusLabel: string;
+  verificationRequired: boolean;
+  awardedAt: string;
+  claimedAt: string | null;
+  expiresAt: string | null;
+  expired: boolean;
+}
+
+export interface ClaimsSummary {
+  total: number;
+  byStatus: Record<ClaimStatus, number>;
+  pending: number;
+}
+
 export interface OrganizerGameBundle {
   game: SamplingGameSummary;
   organizer: string;
@@ -143,6 +201,10 @@ export interface OrganizerGameBundle {
     coverage: CoverageReport;
     locked: boolean;
     lockReason: string | null;
+  };
+  claims?: {
+    summary: ClaimsSummary;
+    latest: OrganizerClaimView[];
   };
 }
 
@@ -264,6 +326,8 @@ export interface TeamGameBundle {
     numbers: number[];
     drawCount: number;
     lastDrawAt: string | null;
+    accessExpiresAt?: string | null;
+    accessExpiresSoon?: boolean;
   };
   teams: Array<{
     id: number; name: string; position: number; draws: number[]; drawCount: number;
@@ -272,6 +336,8 @@ export interface TeamGameBundle {
   draws: SamplingDraw[];
   isMyTurn: boolean;
   consignments?: TeamConsignmentProjection;
+  /** This team's own claims — never another team's. */
+  claims?: ParticipantClaim[];
   hasLink: boolean;
 }
 
@@ -422,6 +488,14 @@ export const sampling = {
     replaceExisting?: boolean;
     numbers?: number[];
   }) => memberRequest<BulkPreview>(`/api/sampling/games/${id}/consignments/bulk/preview`, { method: 'POST', body }),
+  claims: (id: number, status?: ClaimStatus) =>
+    memberRequest<{ claims: OrganizerClaimView[]; summary: ClaimsSummary; note: string }>(
+      `/api/sampling/games/${id}/claims${status ? `?status=${status}` : ''}`,
+    ),
+  setTeamAccessExpiry: (id: number, teamId: number, expiresAt: string) =>
+    memberRequest<{ teamId: number; teamName: string; expiresAt: string | null; bundle: OrganizerGameBundle }>(
+      `/api/sampling/games/${id}/teams/${teamId}/access`, { method: 'PATCH', body: { expiresAt } },
+    ),
   bulkApply: (id: number, planToken: string) =>
     memberRequest<{ applied: number; batchId: string; coverage: CoverageReport; board: ConsignmentBoard }>(
       `/api/sampling/games/${id}/consignments/bulk/apply`, { method: 'POST', body: { planToken } },
@@ -450,6 +524,12 @@ export const samplingTeam = {
       body: { requestId },
       timeout: SPIN_TIMEOUT_MS,
     }),
+  /** The owning team claims its own reward. The id is checked server-side. */
+  claim: (token: string, claimId: number) =>
+    request<{ claim: ParticipantClaim; replayed: boolean; bundle: TeamGameBundle }>(
+      `/api/sampling/team/${encodeURIComponent(token)}/claims/${claimId}/claim`,
+      { method: 'POST', body: {}, timeout: SPIN_TIMEOUT_MS },
+    ),
 };
 
 // ---------------------------------------------------------------------------

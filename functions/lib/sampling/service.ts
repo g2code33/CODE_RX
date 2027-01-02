@@ -33,6 +33,7 @@ import {
   coverageReport,
   CONSIGNMENT_CATEGORIES,
   CONSIGNMENT_LIMITS,
+  mayReveal,
   normaliseAudience,
   normaliseVisibility,
   parseBulkRequest,
@@ -48,6 +49,19 @@ import {
   type ParsedBulkRequest,
   type RevealAudience,
 } from './consignments';
+import {
+  CLAIM_STATUSES,
+  CLAIM_STATUS_LABEL,
+  canTransitionClaim,
+  isClaimStatus,
+  isExpired,
+  parseAccessExpiry,
+  participantClaimView,
+  type ClaimOutcome,
+  type ClaimStatus,
+  type OrganizerClaimView,
+  type ParticipantClaim,
+} from './claims';
 
 export const asRows = async <T>(statement: D1PreparedStatement): Promise<T[]> => {
   const result = await statement.all<T>();
@@ -98,6 +112,7 @@ export interface TeamRow {
   token_key_version: string | null;
   token_hint: string;
   status: 'active' | 'revoked';
+  access_expires_at?: string | null;
   draw_count: number;
   last_draw_at: string | null;
 }
@@ -312,6 +327,251 @@ export const samplingThrottle = (c: Context<{ Bindings: Env }>, bucket: string, 
 };
 
 // ---------------------------------------------------------------------------
+// M3 — claims
+// ---------------------------------------------------------------------------
+// A draw creates ONE claim (UNIQUE draw_id, enforced by the schema inside the
+// same transaction as the draw itself). The claim's owner is the team that drew
+// the number; no other team can read it, claim it or learn its outcome.
+
+export interface ClaimRow {
+  id: number;
+  game_id: number;
+  draw_id: number;
+  team_id: number;
+  number: number;
+  consignment_id: number;
+  status: string;
+  verification_required: number;
+  awarded_at: string;
+  claimed_at: string | null;
+  fulfilled_at: string | null;
+  expires_at: string | null;
+  fulfilment_method: string | null;
+  organizer_notes: string | null;
+  // Joined for the organiser's list.
+  team_name?: string | null;
+  title?: string | null;
+  category?: string | null;
+  category_label?: string | null;
+  description?: string | null;
+  instructions?: string | null;
+  reward_value?: string | null;
+  reward_points?: number | null;
+  visibility?: string | null;
+  reveal_audience?: string | null;
+}
+
+const CLAIM_SELECT = `
+  SELECT cl.*, t.name AS team_name, c.title, c.category, c.category_label, c.description,
+         c.instructions, c.reward_value, c.reward_points,
+         nc.visibility, nc.reveal_audience
+    FROM sampling_claims cl
+    JOIN sampling_teams t ON t.id = cl.team_id
+    JOIN sampling_consignments c ON c.id = cl.consignment_id
+    LEFT JOIN sampling_number_consignments nc ON nc.consignment_id = cl.consignment_id
+   WHERE cl.game_id = ?`;
+
+export const getClaims = (db: D1Database, gameId: number, limit = 500): Promise<ClaimRow[]> =>
+  asRows<ClaimRow>(db.prepare(`${CLAIM_SELECT} ORDER BY cl.id DESC LIMIT ?`).bind(gameId, limit));
+
+export const getTeamClaims = (db: D1Database, gameId: number, teamId: number): Promise<ClaimRow[]> =>
+  asRows<ClaimRow>(db.prepare(`${CLAIM_SELECT} AND cl.team_id = ? ORDER BY cl.id ASC`).bind(gameId, teamId));
+
+export const getClaim = (db: D1Database, gameId: number, claimId: number): Promise<ClaimRow | null> =>
+  oneRow<ClaimRow>(db.prepare(`${CLAIM_SELECT} AND cl.id = ?`).bind(gameId, claimId));
+
+/** Counts per status — one cheap query, safe for a 4 s monitor poll. */
+export const claimsSummary = async (
+  db: D1Database,
+  gameId: number,
+): Promise<{ total: number; byStatus: Record<ClaimStatus, number>; pending: number }> => {
+  const rows = await asRows<{ status: string; count: number }>(db.prepare(
+    'SELECT status, COUNT(*) AS count FROM sampling_claims WHERE game_id = ? GROUP BY status',
+  ).bind(gameId));
+  const byStatus = Object.fromEntries(CLAIM_STATUSES.map((status) => [status, 0])) as Record<ClaimStatus, number>;
+  let total = 0;
+  for (const row of rows) {
+    const status = isClaimStatus(row.status) ? row.status : 'pending';
+    byStatus[status] += Number(row.count || 0);
+    total += Number(row.count || 0);
+  }
+  return { total, byStatus, pending: byStatus.pending };
+};
+
+const claimOutcomeFrom = (row: ClaimRow): ClaimOutcome => ({
+  title: String(row.title || 'Consignment'),
+  category: String(row.category || 'custom'),
+  categoryLabel: categoryLabel(String(row.category || 'custom'), row.category_label ?? null),
+  description: row.description ?? null,
+  instructions: row.instructions ?? null,
+  rewardValue: row.reward_value ?? null,
+  rewardPoints: Number(row.reward_points || 0),
+});
+
+/**
+ * The team's own claims. The outcome is attached only when the consignment
+ * resolver would reveal that consignment to this team — so an organiser-only
+ * reward produces a claim with a sealed outcome rather than a leak.
+ */
+export const teamClaimViews = async (
+  db: D1Database,
+  game: GameRow,
+  teamId: number,
+): Promise<ParticipantClaim[]> => {
+  const rows = await getTeamClaims(db, Number(game.id), Number(teamId));
+  return rows.map((row) => {
+    const revealable = mayReveal(
+      {
+        visibility: normaliseVisibility(row.visibility),
+        revealAudience: normaliseAudience(row.reveal_audience),
+      },
+      { drawnByTeamId: Number(row.team_id) },
+      { role: 'team', teamId: Number(teamId) },
+    );
+    return participantClaimView(row, { outcome: revealable ? claimOutcomeFrom(row) : null });
+  });
+};
+
+export const organizerClaimViews = async (
+  db: D1Database,
+  gameId: number,
+  limit = 500,
+): Promise<OrganizerClaimView[]> => {
+  const rows = await getClaims(db, gameId, limit);
+  return rows.map((row) => {
+    const status: ClaimStatus = isClaimStatus(row.status) ? row.status : 'pending';
+    return {
+      id: Number(row.id),
+      number: Number(row.number),
+      teamId: Number(row.team_id),
+      teamName: String(row.team_name || 'A team'),
+      title: String(row.title || 'Consignment'),
+      category: String(row.category || 'custom'),
+      categoryLabel: categoryLabel(String(row.category || 'custom'), row.category_label ?? null),
+      status,
+      statusLabel: CLAIM_STATUS_LABEL[status],
+      verificationRequired: Boolean(Number(row.verification_required)),
+      awardedAt: row.awarded_at,
+      claimedAt: row.claimed_at,
+      expiresAt: row.expires_at,
+      expired: isExpired(row.expires_at),
+    };
+  });
+};
+
+export type ClaimActionResult =
+  | { ok: true; claim: ParticipantClaim; replayed: boolean }
+  | { ok: false; message: string; status: 400 | 403 | 404 | 409 };
+
+/**
+ * The owning team marks its own claim as claimed. Everything else is refused:
+ * another team's claim (404, not 403 — a claim id from another team must not
+ * even be confirmed to exist), a claim that needs organiser verification, a
+ * claim that has expired, and a status this milestone cannot reach.
+ *
+ * Idempotent: pressing Claim twice returns the same claim, never a second one.
+ */
+export const claimReward = async (
+  db: D1Database,
+  game: GameRow,
+  team: TeamRow,
+  claimId: number,
+): Promise<ClaimActionResult> => {
+  const claim = await getClaim(db, Number(game.id), Number(claimId));
+  if (!claim || Number(claim.team_id) !== Number(team.id)) {
+    return { ok: false, message: 'That claim could not be found for your team.', status: 404 };
+  }
+  if (game.archived_at) {
+    return { ok: false, message: 'This game is archived. Ask the organiser at the desk.', status: 409 };
+  }
+
+  const status: ClaimStatus = isClaimStatus(claim.status) ? claim.status : 'pending';
+  const expiresAt = claim.expires_at;
+  if (isExpired(expiresAt)) {
+    return { ok: false, message: 'This claim has passed its expiry date. Ask the organiser.', status: 409 };
+  }
+  if (Boolean(Number(claim.verification_required))) {
+    return {
+      ok: false,
+      message: 'The organiser has to verify this reward before it can be claimed. Show them your number.',
+      status: 409,
+    };
+  }
+  if (status === 'claimed') {
+    return {
+      ok: true,
+      replayed: true,
+      claim: participantClaimView(claim, { outcome: claimOutcomeAllowed(claim, team) }),
+    };
+  }
+  if (status !== 'pending' || !canTransitionClaim(status, 'claimed')) {
+    return { ok: false, message: `This claim is already ${CLAIM_STATUS_LABEL[status].toLowerCase()}.`, status: 409 };
+  }
+
+  const changed = await db.prepare(
+    `UPDATE sampling_claims
+        SET status = 'claimed', claimed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND game_id = ? AND team_id = ? AND status = 'pending'`,
+  ).bind(Number(claim.id), Number(game.id), Number(team.id)).run();
+  if (Number(changed.meta?.changes || 0) === 0) {
+    const fresh = await getClaim(db, Number(game.id), Number(claim.id));
+    if (fresh && fresh.status === 'claimed') {
+      return { ok: true, replayed: true, claim: participantClaimView(fresh, { outcome: claimOutcomeAllowed(fresh, team) }) };
+    }
+    return { ok: false, message: 'That claim moved while you were pressing it. Reload and try again.', status: 409 };
+  }
+
+  await recordEvent(db, Number(game.id), 'claim_claimed', {
+    type: 'team', label: team.name, teamId: Number(team.id),
+  }, { claimId: Number(claim.id), number: Number(claim.number), title: claim.title || '' });
+
+  const fresh = await getClaim(db, Number(game.id), Number(claim.id));
+  return {
+    ok: true,
+    replayed: false,
+    claim: participantClaimView(fresh as ClaimRow, { outcome: claimOutcomeAllowed(fresh as ClaimRow, team) }),
+  };
+};
+
+const claimOutcomeAllowed = (row: ClaimRow, team: TeamRow): ClaimOutcome | null => {
+  const revealable = mayReveal(
+    {
+      visibility: normaliseVisibility(row.visibility),
+      revealAudience: normaliseAudience(row.reveal_audience),
+    },
+    { drawnByTeamId: Number(row.team_id) },
+    { role: 'team', teamId: Number(team.id) },
+  );
+  return revealable ? claimOutcomeFrom(row) : null;
+};
+
+// ---------------------------------------------------------------------------
+// M3 — team link access expiry (spec §6.2)
+// ---------------------------------------------------------------------------
+
+/** The refusal a blocked link gets, or null when the link is still live. */
+export const teamAccessBlock = (team: TeamRow): { message: string; status: 403 | 410 } | null => {
+  if (team.status === 'revoked') return { message: 'The organizer has revoked this team link.', status: 403 };
+  if (isExpired(team.access_expires_at ?? null)) {
+    return { message: 'This team link has expired. Ask the organizer for a new one.', status: 410 };
+  }
+  return null;
+};
+
+export const setTeamAccessExpiry = async (
+  db: D1Database,
+  team: TeamRow,
+  value: unknown,
+): Promise<{ ok: true; expiresAt: string | null } | { ok: false; message: string; status: 400 }> => {
+  const parsed = parseAccessExpiry(value);
+  if (!parsed.ok) return { ok: false, message: parsed.error, status: 400 };
+  await db.prepare(
+    'UPDATE sampling_teams SET access_expires_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+  ).bind(parsed.value, Number(team.id)).run();
+  return { ok: true, expiresAt: parsed.value };
+};
+
+// ---------------------------------------------------------------------------
 // Snapshots (what the two frontends receive)
 // ---------------------------------------------------------------------------
 
@@ -327,6 +587,8 @@ export interface TeamSnapshot {
   link?: string | null;
   tokenHint?: string;
   tokenSealed?: boolean;
+  accessExpiresAt?: string | null;
+  accessExpired?: boolean;
 }
 
 export interface DrawSnapshot {
@@ -461,6 +723,11 @@ export interface OrganizerGameBundle {
     locked: boolean;
     lockReason: string | null;
   };
+  /** Claim counts for the monitor, plus the latest few for its feed. */
+  claims: {
+    summary: Awaited<ReturnType<typeof claimsSummary>>;
+    latest: OrganizerClaimView[];
+  };
 }
 
 /** The full organizer view, with each team's live link. */
@@ -470,11 +737,13 @@ export const organizerBundle = async (
   origin: string,
   options: { canManage: boolean },
 ): Promise<OrganizerGameBundle> => {
-  const [teams, draws, events, coverage] = await Promise.all([
+  const [teams, draws, events, coverage, claimSummary, latestClaims] = await Promise.all([
     getTeams(env.DB, Number(game.id)),
     getDraws(env.DB, Number(game.id)),
     getEvents(env.DB, Number(game.id)),
     coverageForGame(env.DB, game),
+    claimsSummary(env.DB, Number(game.id)),
+    organizerClaimViews(env.DB, Number(game.id), 12),
   ]);
   const snapshots = teamSnapshots(teams, draws);
   const withLinks: TeamSnapshot[] = [];
@@ -494,6 +763,8 @@ export const organizerBundle = async (
       link,
       tokenHint: row?.token_hint || '',
       tokenSealed: sealed,
+      accessExpiresAt: row?.access_expires_at ?? null,
+      accessExpired: isExpired(row?.access_expires_at ?? null),
     });
   }
   return {
@@ -509,6 +780,7 @@ export const organizerBundle = async (
       locked: Boolean(consignmentLockReason(game)),
       lockReason: consignmentLockReason(game),
     },
+    claims: { summary: claimSummary, latest: latestClaims },
   };
 };
 
@@ -542,6 +814,8 @@ export const teamBundle = async (
       numbers: mine?.numbers || [],
       drawCount: mine?.drawCount || 0,
       lastDrawAt: mine?.lastDrawAt || null,
+      accessExpiresAt: team.access_expires_at ?? null,
+      accessExpiresSoon: Boolean(team.access_expires_at) && !isExpired(team.access_expires_at ?? null),
     },
     teams: visible,
     draws: drawSnapshots(draws, teams),
@@ -550,6 +824,9 @@ export const teamBundle = async (
     // numbers already drawn, and nothing else — hidden content never enters the
     // payload, so it cannot be read from the page source either.
     consignments: await teamConsignmentBoard(env.DB, game, Number(team.id)),
+    // The team's own claims only. Ownership is the query's WHERE clause and the
+    // resolver above decides whether the outcome may be shown at all.
+    claims: await teamClaimViews(env.DB, game, Number(team.id)),
     // A sealed copy exists only so the server can answer; never send the token.
     hasLink: Boolean(token),
   };
@@ -719,6 +996,26 @@ export const drawNumber = async (
             AND NOT EXISTS (SELECT 1 FROM sampling_draws d WHERE d.game_id = g.id AND d.turn_index = g.current_turn)
             AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM sampling_draws d WHERE d.game_id = g.id AND d.idempotency_key = ?))`,
       ).bind(teamId, number, key || null, gameId, teamId, turn, number, key || null, key || null),
+
+      // 1b. The claim, if this number carries a claimable consignment. It is
+      //     created in the SAME transaction as the draw, so a drawn reward can
+      //     never exist without its claim record — and the unique index on
+      //     draw_id means it can never exist twice. A draw does not fulfil a
+      //     reward; it opens exactly one pending claim for the drawing team.
+      db.prepare(
+        `INSERT INTO sampling_claims
+           (game_id, draw_id, team_id, number, consignment_id, status,
+            verification_required, expires_at, awarded_at)
+         SELECT d.game_id, d.id, d.team_id, d.number, nc.consignment_id, 'pending',
+                CASE WHEN c.claim_policy = 'verify' THEN 1 ELSE 0 END,
+                c.expires_at, CURRENT_TIMESTAMP
+           FROM sampling_draws d
+           JOIN sampling_number_consignments nc ON nc.game_id = d.game_id AND nc.number = d.number
+           JOIN sampling_consignments c ON c.id = nc.consignment_id
+          WHERE d.game_id = ? AND d.turn_index = ? AND d.team_id = ?
+            AND c.claim_policy <> 'none'
+            AND NOT EXISTS (SELECT 1 FROM sampling_claims x WHERE x.draw_id = d.id)`,
+      ).bind(gameId, turn, teamId),
 
       // 2. Advance the turn — only if the draw above actually landed.
       db.prepare(

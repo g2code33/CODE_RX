@@ -3046,6 +3046,15 @@ h3.vault-rich-text {
   border-color: #34d399;
   box-shadow: 0 0 0 3px rgb(16 185 129 / 0.18);
 }
+.sampling-input--date {
+  width: auto;
+  max-width: 11rem;
+  padding: 0.3rem 0.5rem;
+  border-radius: 0.6rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+.sampling-input--date:disabled { background: #f1f5f9; color: #94a3b8; }
 .sampling-label {
   display: block;
   margin-bottom: 0.3rem;
@@ -3581,6 +3590,76 @@ h3.vault-rich-text {
   font-size: 0.72rem;
   font-weight: 700;
   color: #d1fae5;
+}
+
+/* Claims (M3): an outcome is recorded, a reward is claimed, a fulfilment is confirmed later. */
+.sampling-outcome-in { animation: samplingOutcomeIn 420ms cubic-bezier(0.22, 0.9, 0.28, 1) both; }
+@keyframes samplingOutcomeIn {
+  from { opacity: 0; transform: translateY(6px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+
+.sampling-claim-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.55rem;
+}
+
+.sampling-claim-chip {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid rgb(255 255 255 / 0.2);
+  padding: 0.1rem 0.42rem;
+  font-size: 0.54rem;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.sampling-claim-chip.is-pending { background: rgb(251 191 36 / 0.16); border-color: rgb(251 191 36 / 0.45); color: #fcd34d; }
+.sampling-claim-chip.is-claimed { background: rgb(56 189 248 / 0.16); border-color: rgb(56 189 248 / 0.45); color: #bae6fd; }
+.sampling-claim-chip.is-fulfilled { background: rgb(16 185 129 / 0.18); border-color: rgb(52 211 153 / 0.45); color: #a7f3d0; }
+.sampling-claim-chip.is-disputed { background: rgb(248 113 113 / 0.16); border-color: rgb(248 113 113 / 0.45); color: #fecaca; }
+.sampling-claim-chip.is-muted { background: rgb(148 163 184 / 0.14); border-color: rgb(148 163 184 / 0.4); color: #cbd5e1; }
+
+.sampling-claim-button {
+  border-radius: 999px;
+  border: 1px solid rgb(253 230 138 / 0.5);
+  background: rgb(251 191 36 / 0.16);
+  padding: 0.22rem 0.6rem;
+  font-size: 0.62rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #fde68a;
+  transition: transform 90ms ease, opacity 140ms ease, background 140ms ease;
+}
+.sampling-claim-button:hover:not(:disabled) { background: rgb(251 191 36 / 0.28); }
+.sampling-claim-button:active:not(:disabled) { transform: scale(0.96); }
+.sampling-claim-button:disabled { opacity: 0.5; cursor: progress; }
+
+.sampling-claim-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  border-radius: 0.85rem;
+  border: 1px solid rgb(255 255 255 / 0.1);
+  background: rgb(255 255 255 / 0.04);
+  padding: 0.45rem 0.55rem;
+}
+
+.sampling-claim-notice {
+  margin: 0.5rem 0 0;
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: #fde68a;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sampling-outcome-in { animation: none; }
 }
 
 @media (max-width: 420px) {

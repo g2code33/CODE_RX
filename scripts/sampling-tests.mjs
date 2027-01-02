@@ -201,12 +201,16 @@ const strangerToken = await makeMember('other.organizer@example.com', 'Other Org
 check('two independent organizer sessions exist', Boolean(ownerToken) && Boolean(strangerToken));
 
 const samplingTables = q("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'sampling_%' ORDER BY name").map((row) => row.name);
-check('the sampling tables exist (phase 1 + M2 consignment engine)',
+check('the sampling tables exist (phase 1 + M2 consignments + M3 claims)',
   JSON.stringify(samplingTables) === JSON.stringify([
-    'sampling_bulk_plans', 'sampling_consignments', 'sampling_draws', 'sampling_events',
-    'sampling_games', 'sampling_number_consignments', 'sampling_teams',
+    'sampling_bulk_plans', 'sampling_claims', 'sampling_consignments', 'sampling_draws',
+    'sampling_events', 'sampling_games', 'sampling_number_consignments', 'sampling_teams',
   ]),
   samplingTables.join(','));
+check('a draw can own only one claim (unique index on draw_id)',
+  /UNIQUE INDEX/.test(String(q1("SELECT sql FROM sqlite_master WHERE name='idx_sampling_claim_draw'")?.sql || '')));
+check('a team link can carry its own access expiry',
+  q('PRAGMA table_info(sampling_teams)').some((row) => row.name === 'access_expires_at'));
 check('one consignment per number is a database rule, not a convention',
   Boolean(q1("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_sampling_number_consignment'"))
   && /UNIQUE INDEX/.test(String(q1("SELECT sql FROM sqlite_master WHERE name='idx_sampling_number_consignment'")?.sql || '')));
@@ -1075,6 +1079,196 @@ check('every consignment action is in the game history',
   auditActions.join(','));
 check('the platform audit trail records the same organizer actions',
   Number(q1("SELECT COUNT(*) c FROM audit_logs WHERE action LIKE 'sampling.%' AND subject_type = 'sampling_game' AND subject_id = ?", String(cgId)).c) > 0);
+
+// ---------------------------------------------------------------------------
+// 13. M3 — claims, ownership and participant link expiry
+// ---------------------------------------------------------------------------
+section('13. M3 — one claim per draw, owned by the team that drew it');
+
+/** A one-number game with a single consignment, started and ready to draw. */
+const claimLab = async (label, consignment, teams = ['Owner Team']) => {
+  const created = await memberCall('POST', '/api/sampling/games', {
+    title: label, totalNumbers: 1, teamNames: teams,
+  }, ownerToken);
+  const id = Number(created.json?.data?.game?.id);
+  const links = created.json.data.teams.map((team) => String(team.link).split('#sampling/team/')[1]);
+  const ids = created.json.data.teams.map((team) => Number(team.id));
+  await memberCall('PUT', `/api/sampling/games/${id}/numbers/1/consignment`, consignment, ownerToken);
+  await memberCall('POST', `/api/sampling/games/${id}/start`, {}, ownerToken);
+  return { id, links, ids };
+};
+
+const claimLabA = await claimLab('Claim Lab A', {
+  title: 'Cash reward', category: 'cash_reward', rewardValue: 'GHS 50',
+  visibility: 'hidden', revealAudience: 'team', claimPolicy: 'claim',
+  organizerNotes: 'Paid from the petty cash tin',
+}, ['Owner Team', 'Other Team']);
+
+const claimViewBefore = await teamCall('GET', `/api/sampling/team/${claimLabA.links[0]}`);
+check('a team starts with no claims', claimViewBefore.json?.data?.claims?.length === 0);
+
+const claimDraw = await teamCall('POST', `/api/sampling/team/${claimLabA.links[0]}/spin`, { requestId: 'claim-a-1' });
+check('the draw succeeds', claimDraw.status === 200, claimDraw.text?.slice(0, 160));
+const claimRows = q('SELECT * FROM sampling_claims WHERE game_id = ?', claimLabA.id);
+check('a drawn consignment creates exactly one claim', claimRows.length === 1);
+check('the claim is owned by the team that drew it',
+  Number(claimRows[0].team_id) === claimLabA.ids[0] && Number(claimRows[0].number) === 1);
+check('the claim starts pending, not fulfilled',
+  claimRows[0].status === 'pending' && claimRows[0].fulfilled_at === null && claimRows[0].claimed_at === null);
+check('the claim is linked to the draw that created it',
+  Number(claimRows[0].draw_id) === Number(q1('SELECT id FROM sampling_draws WHERE game_id = ?', claimLabA.id).id));
+
+const claimSpinView = claimDraw.json?.data;
+const claimInSpin = (claimSpinView?.claims || [])[0];
+check('the spin response carries the new claim', Boolean(claimInSpin) && claimInSpin.status === 'pending'
+  && claimInSpin.number === 1, JSON.stringify(claimSpinView?.claims || []));
+check('the owner sees the outcome of its own claim',
+  claimInSpin?.outcome?.title === 'Cash reward' && claimInSpin.outcome.rewardValue === 'GHS 50');
+check('a pending claim can be claimed by its owner', claimInSpin.canClaim === true);
+check('the claim never carries the organiser notes',
+  !String(claimDraw.text || '').includes('petty cash tin'));
+
+const otherTeamView = await teamCall('GET', `/api/sampling/team/${claimLabA.links[1]}`);
+check('another team sees none of those claims', (otherTeamView.json?.data?.claims || []).length === 0);
+check('another team cannot learn the outcome from its own payload',
+  !String(otherTeamView.text || '').includes('Cash reward'));
+
+const refreshed = await teamCall('GET', `/api/sampling/team/${claimLabA.links[0]}`);
+check('refreshing the page does not duplicate the claim',
+  Number(q1('SELECT COUNT(*) c FROM sampling_claims WHERE game_id = ?', claimLabA.id).c) === 1
+  && refreshed.json?.data?.claims?.length === 1);
+const replaySpin = await teamCall('POST', `/api/sampling/team/${claimLabA.links[0]}/spin`, { requestId: 'claim-a-1' });
+check('a retried spin returns the same claim and writes no second one',
+  replaySpin.json?.data?.replayed === true
+  && Number(q1('SELECT COUNT(*) c FROM sampling_claims WHERE game_id = ?', claimLabA.id).c) === 1,
+  String(q1('SELECT COUNT(*) c FROM sampling_claims WHERE game_id = ?', claimLabA.id).c));
+
+const claimId = Number(claimRows[0].id);
+const stealAttempt = await teamCall('POST', `/api/sampling/team/${claimLabA.links[1]}/claims/${claimId}/claim`, {});
+check('a team cannot claim another team\'s reward (404, not 403 — the claim is not even confirmed to exist)',
+  stealAttempt.status === 404, `status ${stealAttempt.status}`);
+
+const ownClaim = await teamCall('POST', `/api/sampling/team/${claimLabA.links[0]}/claims/${claimId}/claim`, {});
+check('the owner can claim its own reward', ownClaim.status === 200
+  && ownClaim.json?.data?.claim?.status === 'claimed'
+  && Boolean(ownClaim.json.data.claim.claimedAt), ownClaim.text?.slice(0, 180));
+check('claiming is recorded once, not duplicated',
+  Number(q1('SELECT COUNT(*) c FROM sampling_claims WHERE game_id = ?', claimLabA.id).c) === 1
+  && q1('SELECT status FROM sampling_claims WHERE id = ?', claimId).status === 'claimed');
+const claimAgain = await teamCall('POST', `/api/sampling/team/${claimLabA.links[0]}/claims/${claimId}/claim`, {});
+check('pressing claim twice returns the same claim', claimAgain.status === 200
+  && claimAgain.json?.data?.replayed === true
+  && claimAgain.json.data.claim.status === 'claimed');
+check('the claim event is in the game history',
+  Boolean(q1("SELECT id FROM sampling_events WHERE game_id = ? AND action = 'claim_claimed'", claimLabA.id)));
+
+const crossGame = await claimLab('Claim Lab Cross', {
+  title: 'Airtime', category: 'airtime_data', visibility: 'hidden', claimPolicy: 'claim',
+});
+const crossDraw = await teamCall('POST', `/api/sampling/team/${crossGame.links[0]}/spin`, { requestId: 'cross-1' });
+const crossClaimId = Number((crossDraw.json?.data?.claims || [])[0]?.id);
+const crossTeamAttempt = await teamCall('POST', `/api/sampling/team/${claimLabA.links[0]}/claims/${crossClaimId}/claim`, {});
+check('a claim id from another game is refused on this team link', crossTeamAttempt.status === 404,
+  `status ${crossTeamAttempt.status}`);
+
+// --- policy: none ----------------------------------------------------------
+const noClaimGame = await claimLab('Claim Lab None', {
+  title: 'Information only', category: 'privilege', visibility: 'hidden',
+  claimPolicy: 'none',
+});
+const noClaimDraw = await teamCall('POST', `/api/sampling/team/${noClaimGame.links[0]}/spin`, { requestId: 'none-1' });
+check('a consignment with no claim policy creates no claim',
+  noClaimDraw.status === 200
+  && (noClaimDraw.json?.data?.claims || []).length === 0
+  && Number(q1('SELECT COUNT(*) c FROM sampling_claims WHERE game_id = ?', noClaimGame.id).c) === 0);
+
+// --- policy: verify --------------------------------------------------------
+const verifyGame = await claimLab('Claim Lab Verify', {
+  title: 'Signed jersey', category: 'physical_gift', visibility: 'hidden',
+  claimPolicy: 'verify',
+}, ['Verify Team']);
+const verifyDraw = await teamCall('POST', `/api/sampling/team/${verifyGame.links[0]}/spin`, { requestId: 'verify-1' });
+const verifyClaim = (verifyDraw.json?.data?.claims || [])[0];
+check('a policy of "verify" still opens a claim, marked as needing verification',
+  Boolean(verifyClaim) && verifyClaim.verificationRequired === true && verifyClaim.status === 'pending');
+check('a claim needing verification cannot be self-claimed', verifyClaim.canClaim === false);
+const verifyAttempt = await teamCall('POST', `/api/sampling/team/${verifyGame.links[0]}/claims/${verifyClaim.id}/claim`, {});
+check('pressing claim on a verification-required reward is refused with an explanation',
+  verifyAttempt.status === 409 && /verify/i.test(verifyAttempt.json?.error || ''), verifyAttempt.json?.error);
+
+// --- visibility: organiser-only reward -------------------------------------
+const sealedGame = await claimLab('Claim Lab Sealed', {
+  title: 'Committee reserve', category: 'mystery_reward', visibility: 'organizer',
+  claimPolicy: 'claim', organizerNotes: 'Committee eyes only',
+}, ['Sealed Team']);
+const sealedDraw = await teamCall('POST', `/api/sampling/team/${sealedGame.links[0]}/spin`, { requestId: 'sealed-1' });
+const sealedClaim = (sealedDraw.json?.data?.claims || [])[0];
+check('an organiser-only consignment still records the claim for its owner',
+  Boolean(sealedClaim) && sealedClaim.status === 'pending');
+check('but its outcome is sealed in the participant payload',
+  sealedClaim.outcome === null && sealedClaim.sealed === true
+  && !String(sealedDraw.text || '').includes('Committee reserve')
+  && !String(sealedDraw.text || '').includes('Committee eyes only'));
+
+// --- organiser claim visibility -------------------------------------------
+const claimsList = await memberCall('GET', `/api/sampling/games/${claimLabA.id}/claims`, undefined, ownerToken);
+check('the organiser can list the claims of a game', claimsList.status === 200
+  && claimsList.json?.data?.claims?.length === 1
+  && claimsList.json.data.claims[0].teamName === 'Owner Team'
+  && claimsList.json.data.claims[0].title === 'Cash reward', claimsList.text?.slice(0, 200));
+check('the organiser list carries counts per status',
+  claimsList.json?.data?.summary?.total === 1
+  && (claimsList.json.data.summary.byStatus.claimed === 1 || claimsList.json.data.summary.byStatus.pending === 1));
+const strangerClaims = await memberCall('GET', `/api/sampling/games/${claimLabA.id}/claims`, undefined, strangerToken);
+check('another organizer cannot read those claims (IDOR refused)', strangerClaims.status === 403);
+const monitorBundle = await memberCall('GET', `/api/sampling/games/${claimLabA.id}`, undefined, ownerToken);
+check('the monitor bundle carries a cheap claims summary and the latest claims',
+  monitorBundle.json?.data?.claims?.summary?.total === 1
+  && monitorBundle.json.data.claims.latest.length === 1);
+
+// --- participant link expiry ----------------------------------------------
+const expiryDate = new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+const futureExpiry = await memberCall('PATCH', `/api/sampling/games/${claimLabA.id}/teams/${claimLabA.ids[1]}/access`, {
+  expiresAt: expiryDate,
+}, ownerToken);
+check('an organiser can set an access expiry on one link', futureExpiry.status === 200
+  && Boolean(futureExpiry.json?.data?.expiresAt), futureExpiry.text?.slice(0, 160));
+check('a future expiry leaves the link working',
+  (await teamCall('GET', `/api/sampling/team/${claimLabA.links[1]}`)).status === 200);
+check('the expiry is visible to the organiser in the link bundle',
+  (futureExpiry.json?.data?.bundle?.teams || []).some((team) => Number(team.id) === claimLabA.ids[1]
+    && Boolean(team.accessExpiresAt) && team.accessExpired === false));
+
+const pastExpiry = await memberCall('PATCH', `/api/sampling/games/${claimLabA.id}/teams/${claimLabA.ids[1]}/access`, {
+  expiresAt: '2020-01-01',
+}, ownerToken);
+check('an expiry in the past is accepted as a value', pastExpiry.status === 200);
+const expiredRead = await teamCall('GET', `/api/sampling/team/${claimLabA.links[1]}`);
+check('an expired link is refused with an explanation (410)', expiredRead.status === 410
+  && /expired/i.test(expiredRead.json?.error || ''), `status ${expiredRead.status}`);
+const expiredSpin = await teamCall('POST', `/api/sampling/team/${claimLabA.links[1]}/spin`, { requestId: 'expired-1' });
+check('an expired link cannot draw', expiredSpin.status === 410, `status ${expiredSpin.status}`);
+const badExpiry = await memberCall('PATCH', `/api/sampling/games/${claimLabA.id}/teams/${claimLabA.ids[1]}/access`, {
+  expiresAt: 'not-a-date',
+}, ownerToken);
+check('an unreadable expiry is refused', badExpiry.status === 400);
+const clearedExpiry = await memberCall('PATCH', `/api/sampling/games/${claimLabA.id}/teams/${claimLabA.ids[1]}/access`, {
+  expiresAt: '',
+}, ownerToken);
+check('clearing the expiry makes the link work again',
+  clearedExpiry.status === 200 && clearedExpiry.json?.data?.expiresAt === null
+  && (await teamCall('GET', `/api/sampling/team/${claimLabA.links[1]}`)).status === 200);
+check('expiry changes are audited in the game history',
+  Boolean(q1("SELECT id FROM sampling_events WHERE game_id = ? AND action = 'team_access_expiry_set'", claimLabA.id))
+  && Boolean(q1("SELECT id FROM sampling_events WHERE game_id = ? AND action = 'team_access_expiry_cleared'", claimLabA.id)));
+
+// --- archived games are closed to new claims -------------------------------
+await memberCall('POST', `/api/sampling/games/${claimLabA.id}/end`, { confirm: true, reason: 'Desk closed' }, ownerToken);
+await memberCall('POST', `/api/sampling/games/${claimLabA.id}/archive`, { confirm: true }, ownerToken);
+const lateClaim = await teamCall('POST', `/api/sampling/team/${claimLabA.links[0]}/claims/${claimId}/claim`, {});
+check('an archived game refuses new claim actions', lateClaim.status === 409, `status ${lateClaim.status}`);
+check('the archived claim still records who owned it and its status',
+  q1('SELECT status FROM sampling_claims WHERE id = ?', claimId).status === 'claimed');
 
 // ---------------------------------------------------------------------------
 console.log(`\nSAMPLING TESTS: ${passed} passed, ${failures.length} failed`);

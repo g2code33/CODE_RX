@@ -62,6 +62,9 @@ CREATE TABLE IF NOT EXISTS sampling_teams (
   token_key_version TEXT,
   token_hint TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','revoked')),
+  -- M3: optional organiser-controlled access expiry (spec section 6.2). NULL
+  -- means the link works until it is revoked; a past value blocks the link.
+  access_expires_at DATETIME,
   draw_count INTEGER NOT NULL DEFAULT 0,
   last_draw_at DATETIME,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -147,6 +150,32 @@ CREATE TABLE IF NOT EXISTS sampling_number_consignments (
 -- Bulk distribution is previewed before it is applied. The stored allocation is
 -- the one the organizer approved, so the browser can never influence it, and a
 -- plan can only be applied once.
+-- M3 — claims. ONE row per draw (UNIQUE draw_id), owned by the team that drew
+-- the number. A draw creates the claim; it never marks a reward delivered.
+CREATE TABLE IF NOT EXISTS sampling_claims (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  game_id INTEGER NOT NULL,
+  draw_id INTEGER NOT NULL,
+  team_id INTEGER NOT NULL,
+  number INTEGER NOT NULL,
+  consignment_id INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending','claimed','fulfilled','expired','disputed','cancelled')),
+  verification_required INTEGER NOT NULL DEFAULT 0,
+  awarded_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  claimed_at DATETIME,
+  fulfilled_at DATETIME,
+  expires_at DATETIME,
+  fulfilment_method TEXT,
+  evidence TEXT,
+  organizer_notes TEXT,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(game_id) REFERENCES sampling_games(id),
+  FOREIGN KEY(draw_id) REFERENCES sampling_draws(id),
+  FOREIGN KEY(team_id) REFERENCES sampling_teams(id),
+  FOREIGN KEY(consignment_id) REFERENCES sampling_consignments(id)
+);
+
 CREATE TABLE IF NOT EXISTS sampling_bulk_plans (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   game_id INTEGER NOT NULL,
@@ -176,4 +205,8 @@ CREATE INDEX IF NOT EXISTS idx_sampling_binding_consignment ON sampling_number_c
 CREATE INDEX IF NOT EXISTS idx_sampling_consignment_game ON sampling_consignments(game_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_sampling_consignment_batch ON sampling_consignments(game_id, batch_id);
 CREATE INDEX IF NOT EXISTS idx_sampling_bulk_plan_game ON sampling_bulk_plans(game_id, status, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sampling_claim_draw ON sampling_claims(draw_id);
+CREATE INDEX IF NOT EXISTS idx_sampling_claim_game ON sampling_claims(game_id, status, id DESC);
+CREATE INDEX IF NOT EXISTS idx_sampling_claim_team ON sampling_claims(game_id, team_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_sampling_claim_consignment ON sampling_claims(consignment_id);
 `;
