@@ -1859,6 +1859,163 @@ check('the student session never becomes a bearer token',
   (await call('GET', '/api/sampling/games', undefined, { Authorization: `Bearer ${studentToken}` })).status === 401);
 
 
+// ---------------------------------------------------------------------------
+// 25. M16 — teams that already exist can be edited, individually and together
+// ---------------------------------------------------------------------------
+section('25. M16 — editing teams that already exist (names and the rest)');
+
+// Wrapped in a block so this section's names can never collide with the rest of
+// the suite, whatever else is added later.
+{
+  const m16Call = (method, path, body, token) => memberCall(method, path, body, token);
+  const m16Teams = (gameId) => q('SELECT * FROM sampling_teams WHERE game_id = ? ORDER BY position', gameId);
+
+  const m16New = await m16Call('POST', '/api/sampling/games',
+    { title: 'Editable Teams', totalNumbers: 10, teamNames: ['Team Alfa', 'Team Bravo', 'Team Charlie'] }, ownerToken);
+  const m16GameId = Number(m16New.json?.data?.game?.id || 0);
+  const [m16A, m16B, m16C] = m16Teams(m16GameId);
+  check('a new game starts with the names it was created with',
+    m16Teams(m16GameId).map((team) => team.name).join('|') === 'Team Alfa|Team Bravo|Team Charlie',
+    m16Teams(m16GameId).map((team) => team.name).join('|'));
+
+  const m16Renamed = await m16Call('PATCH', `/api/sampling/games/${m16GameId}/teams/${m16A.id}`, { name: 'Team Alpha' }, ownerToken);
+  check('an organiser can rename a team that already exists', m16Renamed.status === 200, m16Renamed.text?.slice(0, 200));
+  check('the new name is what the server stores', q1('SELECT name FROM sampling_teams WHERE id = ?', m16A.id).name === 'Team Alpha');
+  check('the rename reports the name it replaced',
+    m16Renamed.json?.data?.changed?.[0]?.previousName === 'Team Alfa' && m16Renamed.json?.data?.changed?.[0]?.name === 'Team Alpha',
+    JSON.stringify(m16Renamed.json?.data?.changed || []));
+  const m16Row = q1('SELECT * FROM sampling_teams WHERE id = ?', m16A.id);
+  check('a rename moves nothing else: same id, position, link and status',
+    Number(m16Row.id) === Number(m16A.id) && Number(m16Row.position) === Number(m16A.position)
+    && m16Row.token_hash === m16A.token_hash && m16Row.status === m16A.status);
+  check('the bundle the organiser gets back carries the new name',
+    (m16Renamed.json?.data?.bundle?.teams || []).find((team) => Number(team.id) === Number(m16A.id))?.name === 'Team Alpha');
+
+  const m16Spaced = await m16Call('PATCH', `/api/sampling/games/${m16GameId}/teams/${m16B.id}`, { name: '  Team   Bravo   Two  ' }, ownerToken);
+  check('a name is collapsed and trimmed like it is at creation',
+    m16Spaced.status === 200 && q1('SELECT name FROM sampling_teams WHERE id = ?', m16B.id).name === 'Team Bravo Two',
+    q1('SELECT name FROM sampling_teams WHERE id = ?', m16B.id).name);
+
+  const m16Blank = await m16Call('PATCH', `/api/sampling/games/${m16GameId}/teams/${m16C.id}`, { name: '   ' }, ownerToken);
+  check('an empty name is refused', m16Blank.status === 400 && /name/i.test(m16Blank.json?.error || ''), m16Blank.text?.slice(0, 160));
+  const m16TooLong = await m16Call('PATCH', `/api/sampling/games/${m16GameId}/teams/${m16C.id}`, { name: 'x'.repeat(41) }, ownerToken);
+  check('a name longer than the creation limit is refused', m16TooLong.status === 400, m16TooLong.text?.slice(0, 160));
+  const m16Clash = await m16Call('PATCH', `/api/sampling/games/${m16GameId}/teams/${m16C.id}`, { name: 'team alpha' }, ownerToken);
+  check('two teams may not share a name, ignoring case', m16Clash.status === 409 && /both called/i.test(m16Clash.json?.error || ''),
+    m16Clash.text?.slice(0, 160));
+  check('the refused names changed nothing', q1('SELECT name FROM sampling_teams WHERE id = ?', m16C.id).name === 'Team Charlie');
+  const m16Same = await m16Call('PATCH', `/api/sampling/games/${m16GameId}/teams/${m16A.id}`, { name: 'Team Alpha' }, ownerToken);
+  check('saving the same name again is a no-op, not an error',
+    m16Same.status === 200 && (m16Same.json?.data?.changed || []).length === 0);
+  const m16NoTeam = await m16Call('PATCH', `/api/sampling/games/${m16GameId}/teams/999999`, { name: 'Ghost' }, ownerToken);
+  check('an unknown team id is a 404', m16NoTeam.status === 404);
+  const m16Stranger = await m16Call('PATCH', `/api/sampling/games/${m16GameId}/teams/${m16A.id}`, { name: 'Stolen' }, strangerToken);
+  check('another organiser cannot rename this game\'s teams', m16Stranger.status === 403);
+  check('and the name did not move', q1('SELECT name FROM sampling_teams WHERE id = ?', m16A.id).name === 'Team Alpha');
+  check('a signed-out visitor cannot rename anything',
+    (await call('PATCH', `/api/sampling/games/${m16GameId}/teams/${m16A.id}`, { name: 'Anon' })).status === 401);
+
+  // A rename is a label change, so it is allowed while the game is in play and
+  // it must not disturb the cursor, the links or the numbers already drawn.
+  await m16Call('PATCH', `/api/sampling/games/${m16GameId}/registration`, { mode: 'open' }, ownerToken);
+  const m16Started = await m16Call('POST', `/api/sampling/games/${m16GameId}/start`, {}, ownerToken);
+  check('the editable game starts', m16Started.status === 200, m16Started.text?.slice(0, 160));
+  const m16Token = m16Started.json?.data?.teams?.[0]?.link?.split('/').pop() || '';
+  const m16Spin = await call('POST', `/api/sampling/team/${m16Token}/spin`, { requestId: `m16-${Date.now()}` });
+  check('the first team draws before the rename', m16Spin.status === 200, m16Spin.text?.slice(0, 160));
+  const m16TurnBefore = q1('SELECT current_turn, current_team_id FROM sampling_games WHERE id = ?', m16GameId);
+  const m16MidRename = await m16Call('PATCH', `/api/sampling/games/${m16GameId}/teams/${m16A.id}`, { name: 'Team Renamed Midgame' }, ownerToken);
+  check('a team can be renamed while the game is in play', m16MidRename.status === 200, m16MidRename.text?.slice(0, 160));
+  const m16TurnAfter = q1('SELECT current_turn, current_team_id FROM sampling_games WHERE id = ?', m16GameId);
+  check('the rename leaves the turn cursor exactly where it was',
+    Number(m16TurnAfter.current_turn) === Number(m16TurnBefore.current_turn)
+    && Number(m16TurnAfter.current_team_id) === Number(m16TurnBefore.current_team_id));
+  const m16TeamScreen = await call('GET', `/api/sampling/team/${m16Token}`);
+  check('the team\'s own link still works and shows the new name',
+    m16TeamScreen.status === 200 && m16TeamScreen.json?.data?.team?.name === 'Team Renamed Midgame',
+    m16TeamScreen.text?.slice(0, 160));
+  check('the numbers it already drew are untouched',
+    Number(q1('SELECT COUNT(*) AS c FROM sampling_draws WHERE game_id = ? AND team_id = ?', m16GameId, m16A.id).c) === 1);
+
+  // "The rest": the same form carries the link's expiry.
+  const m16Expiry = await m16Call('PATCH', `/api/sampling/games/${m16GameId}/teams/${m16B.id}`,
+    { name: 'Team Bravo Two', accessExpiresAt: '2027-03-01' }, ownerToken);
+  check('the edit can set the link expiry in the same save', m16Expiry.status === 200, m16Expiry.text?.slice(0, 160));
+  check('the expiry is stored as the end of that day',
+    String(q1('SELECT access_expires_at FROM sampling_teams WHERE id = ?', m16B.id).access_expires_at).startsWith('2027-03-01'));
+
+  // -- general (whole-list) editing ------------------------------------------
+  const m16Bulk = await m16Call('PATCH', `/api/sampling/games/${m16GameId}/teams`, {
+    teams: [
+      { id: Number(m16B.id), name: 'Bravo Renamed' },
+      { id: Number(m16C.id), name: 'Charlie Renamed' },
+    ],
+  }, ownerToken);
+  check('every team can be renamed in one save', m16Bulk.status === 200 && (m16Bulk.json?.data?.changed || []).length === 2,
+    m16Bulk.text?.slice(0, 200));
+  check('both names landed', m16Teams(m16GameId).map((team) => team.name).join('|') === 'Team Renamed Midgame|Bravo Renamed|Charlie Renamed',
+    m16Teams(m16GameId).map((team) => team.name).join('|'));
+  const m16Snapshot = m16Teams(m16GameId).map((team) => `${team.id}:${team.name}`).join('|');
+  const m16BulkClash = await m16Call('PATCH', `/api/sampling/games/${m16GameId}/teams`, {
+    teams: [
+      { id: Number(m16B.id), name: 'Twin Team' },
+      { id: Number(m16C.id), name: 'twin team' },
+    ],
+  }, ownerToken);
+  check('a bulk save that would duplicate a name is refused whole',
+    m16BulkClash.status === 409 && m16Teams(m16GameId).map((team) => `${team.id}:${team.name}`).join('|') === m16Snapshot,
+    m16BulkClash.text?.slice(0, 200));
+  const m16ForeignTeam = q1('SELECT id FROM sampling_teams WHERE game_id != ? LIMIT 1', m16GameId);
+  const m16Foreign = await m16Call('PATCH', `/api/sampling/games/${m16GameId}/teams`, {
+    teams: [{ id: Number(m16ForeignTeam.id), name: 'Not Yours' }],
+  }, ownerToken);
+  check('a bulk save cannot reach a team from another game', m16Foreign.status === 404, m16Foreign.text?.slice(0, 160));
+  check('the foreign team kept its name',
+    !q1('SELECT name FROM sampling_teams WHERE id = ?', m16ForeignTeam.id).name.startsWith('Not Yours'));
+  const m16BulkEmpty = await m16Call('PATCH', `/api/sampling/games/${m16GameId}/teams`, { teams: [] }, ownerToken);
+  check('an empty bulk save is refused', m16BulkEmpty.status === 400);
+  const m16BulkStranger = await m16Call('PATCH', `/api/sampling/games/${m16GameId}/teams`,
+    { teams: [{ id: Number(m16A.id), name: 'Hijacked' }] }, strangerToken);
+  check('another organiser cannot bulk-edit this game', m16BulkStranger.status === 403);
+
+  // -- the change is on the record ------------------------------------------
+  const m16Events = q("SELECT action, detail_json FROM sampling_events WHERE game_id = ? AND action = 'team_renamed' ORDER BY id", m16GameId);
+  check('every rename is written to the game\'s own history', m16Events.length >= 3, `${m16Events.length} rename events`);
+  check('the history says which name replaced which',
+    m16Events.some((event) => /Team Alfa/.test(String(event.detail_json)) && /Team Alpha/.test(String(event.detail_json))));
+  const m16Audit = q("SELECT action FROM audit_logs WHERE action = 'sampling.team_renamed'");
+  check('renames also reach the platform audit trail PHANTOM reads', m16Audit.length >= 3, `${m16Audit.length} audit rows`);
+
+  // -- an archived game is history, not a workspace --------------------------
+  const m16Archived = await m16Call('POST', '/api/sampling/games',
+    { title: 'Archived Teams', totalNumbers: 4, teamNames: ['Old One'] }, ownerToken);
+  const m16ArchivedId = Number(m16Archived.json?.data?.game?.id || 0);
+  const m16ArchivedTeam = q1('SELECT id FROM sampling_teams WHERE game_id = ?', m16ArchivedId);
+  await m16Call('POST', `/api/sampling/games/${m16ArchivedId}/end`, { confirm: true, reason: 'Done' }, ownerToken);
+  await m16Call('POST', `/api/sampling/games/${m16ArchivedId}/archive`, { confirm: true }, ownerToken);
+  const m16ArchivedEdit = await m16Call('PATCH', `/api/sampling/games/${m16ArchivedId}/teams/${m16ArchivedTeam.id}`,
+    { name: 'New Name' }, ownerToken);
+  check('an archived game\'s teams are part of the record', m16ArchivedEdit.status === 409, m16ArchivedEdit.text?.slice(0, 160));
+
+  // -- cross-kind: a student's teams are the student's -----------------------
+  const m16StudentGame = await studentCall('POST', '/api/sampling/games',
+    { title: 'Student Teams', totalNumbers: 4, teamNames: ['Study A'] }, studentToken);
+  const m16StudentGameId = Number(m16StudentGame.json?.data?.game?.id || 0);
+  const m16StudentTeam = q1('SELECT id FROM sampling_teams WHERE game_id = ?', m16StudentGameId);
+  const m16MemberOnStudent = await memberCall('PATCH', `/api/sampling/games/${m16StudentGameId}/teams/${m16StudentTeam.id}`,
+    { name: 'Member Took Over' }, ownerToken);
+  check('a member cannot rename a student-owned game\'s team', m16MemberOnStudent.status === 403, m16MemberOnStudent.text?.slice(0, 160));
+  const m16StudentOwn = await studentCall('PATCH', `/api/sampling/games/${m16StudentGameId}/teams/${m16StudentTeam.id}`,
+    { name: 'Study Alpha' }, studentToken);
+  check('the student can rename their own team', m16StudentOwn.status === 200
+    && q1('SELECT name FROM sampling_teams WHERE id = ?', m16StudentTeam.id).name === 'Study Alpha',
+    m16StudentOwn.text?.slice(0, 160));
+  check('the student\'s rename is recorded as a student action',
+    q("SELECT detail_json FROM sampling_events WHERE game_id = ? AND action = 'team_renamed'", m16StudentGameId)
+      .some((event) => /"actorKind":"student"/.test(String(event.detail_json))));
+}
+
+
 // ===========================================================================
 // M13 — flexible team spinning
 // ===========================================================================
