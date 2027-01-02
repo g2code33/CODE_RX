@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Check, Copy, Crown, Dices, FileDown, Flag, Link2, Megaphone, Pause, Play, Plus, RefreshCw, RotateCcw, Share2, ShieldOff, Sparkles, Trophy, Users, Gauge } from 'lucide-react';
+import { ArrowLeft, Check, Copy, Crown, Dices, FileDown, Flag, Link2, Megaphone, Pause, Pencil, Play, Plus, RefreshCw, RotateCcw, Save, Share2, ShieldOff, Sparkles, Trophy, Users, Gauge, X } from 'lucide-react';
 import { appDialog } from '../AppDialog';
 import {
   copyText, downloadText, goToSampling, sampling, shareLink,
@@ -463,6 +463,249 @@ const AccessExpiryControl = ({ gameId, team, disabled, onFlash, onReload }: {
   );
 };
 
+/**
+ * M16 — edit one team that already exists.
+ *
+ * Renaming is a label change, so it is safe while the game is in play: the id,
+ * the link, the cursor, the draws and the participations do not move. The same
+ * form carries the link's expiry, so "the name and the rest" is one save.
+ */
+const TeamEditControl = ({ gameId, team, disabled, onFlash, onReload }: {
+  gameId: number;
+  team: SamplingTeamSummary;
+  disabled: boolean;
+  onFlash: (message: string) => void;
+  onReload: (bundle: OrganizerGameBundle) => void;
+}) => {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState(team.name);
+  const [expiry, setExpiry] = useState(team.accessExpiresAt ? String(team.accessExpiresAt).slice(0, 10) : '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setName(team.name);
+    setExpiry(team.accessExpiresAt ? String(team.accessExpiresAt).slice(0, 10) : '');
+    setError(null);
+  }, [open, team.name, team.accessExpiresAt]);
+
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const edit: { name?: string; accessExpiresAt?: string } = {};
+      if (name.trim() !== team.name) edit.name = name;
+      const currentExpiry = team.accessExpiresAt ? String(team.accessExpiresAt).slice(0, 10) : '';
+      if (expiry !== currentExpiry) edit.accessExpiresAt = expiry;
+      if (!edit.name && edit.accessExpiresAt === undefined) {
+        setOpen(false);
+        return;
+      }
+      const result = await sampling.updateTeam(gameId, team.id, edit);
+      onReload(result.bundle);
+      const renamed = result.changed.find((change) => change.previousName !== change.name);
+      onFlash(renamed ? `Team renamed to “${renamed.name}”.` : `${team.name}’s link expiry updated.`);
+      setOpen(false);
+    } catch (failure: any) {
+      setError(failure?.message || 'That change could not be saved.');
+    } finally { setBusy(false); }
+  };
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        className="sampling-button sampling-button--ghost mt-1"
+        disabled={disabled}
+        onClick={() => setOpen(true)}
+        data-testid={`sampling-team-edit-${team.id}`}
+        aria-label={`Edit ${team.name}`}
+      >
+        <Pencil className="h-3 w-3" /> Edit team
+      </button>
+    );
+  }
+
+  return (
+    <div className="mt-2 rounded-lg border border-emerald-100 bg-emerald-50/50 p-2" data-testid={`sampling-team-editor-${team.id}`}>
+      <label className="block text-[10px] font-black uppercase tracking-wider text-emerald-800" htmlFor={`sampling-team-name-${team.id}`}>
+        Team name
+      </label>
+      <input
+        id={`sampling-team-name-${team.id}`}
+        className="sampling-input mt-1 w-full"
+        value={name}
+        maxLength={40}
+        disabled={busy}
+        onChange={(event) => setName(event.target.value)}
+        data-testid={`sampling-team-name-${team.id}`}
+      />
+      <label className="mt-2 block text-[10px] font-black uppercase tracking-wider text-emerald-800" htmlFor={`sampling-team-expiry-${team.id}`}>
+        Link expiry (optional)
+      </label>
+      <input
+        id={`sampling-team-expiry-${team.id}`}
+        type="date"
+        className="sampling-input sampling-input--date mt-1"
+        value={expiry}
+        disabled={busy}
+        onChange={(event) => setExpiry(event.target.value)}
+        data-testid={`sampling-team-expiry-${team.id}`}
+      />
+      {error && <p className="mt-1 text-[11px] font-bold text-rose-700" data-testid={`sampling-team-error-${team.id}`}>{error}</p>}
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        <button type="button" className="sampling-button" disabled={busy} onClick={() => void save()} data-testid={`sampling-team-save-${team.id}`}>
+          {busy ? 'Saving…' : 'Save team'}
+        </button>
+        <button type="button" className="sampling-button sampling-button--ghost" disabled={busy} onClick={() => setOpen(false)} data-testid={`sampling-team-cancel-${team.id}`}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+};
+
+/**
+ * M16 — edit the whole team list at once.
+ *
+ * The organiser fixes every name (and every link expiry) in one form and saves
+ * once. The server validates the names together against the game's final state
+ * and applies them in one transaction, so a bulk save either lands completely or
+ * not at all — it can never leave two teams sharing a name.
+ */
+const TeamsEditor = ({ bundle, archived, onFlash, onReload }: {
+  bundle: OrganizerGameBundle;
+  archived?: boolean;
+  onFlash: (message: string) => void;
+  onReload: (bundle: OrganizerGameBundle) => void;
+}) => {
+  const [open, setOpen] = useState(false);
+  const [rows, setRows] = useState<Array<{ id: number; name: string; expiry: string }>>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const reset = useCallback(() => {
+    setRows(bundle.teams.map((team) => ({
+      id: team.id,
+      name: team.name,
+      expiry: team.accessExpiresAt ? String(team.accessExpiresAt).slice(0, 10) : '',
+    })));
+    setError(null);
+  }, [bundle.teams]);
+
+  useEffect(() => { if (open) reset(); }, [open, reset]);
+
+  const dirty = rows.filter((row) => {
+    const team = bundle.teams.find((entry) => entry.id === row.id);
+    if (!team) return false;
+    const currentExpiry = team.accessExpiresAt ? String(team.accessExpiresAt).slice(0, 10) : '';
+    return row.name !== team.name || row.expiry !== currentExpiry;
+  });
+
+  const save = async () => {
+    if (!dirty.length) { setOpen(false); return; }
+    setBusy(true);
+    setError(null);
+    try {
+      const payload = dirty.map((row) => {
+        const team = bundle.teams.find((entry) => entry.id === row.id) as SamplingTeamSummary;
+        const currentExpiry = team.accessExpiresAt ? String(team.accessExpiresAt).slice(0, 10) : '';
+        return {
+          id: row.id,
+          ...(row.name !== team.name ? { name: row.name } : {}),
+          ...(row.expiry !== currentExpiry ? { accessExpiresAt: row.expiry } : {}),
+        };
+      });
+      const result = await sampling.updateTeams(bundle.game.id, payload);
+      onReload(result.bundle);
+      onFlash(`${result.changed.length} team${result.changed.length === 1 ? '' : 's'} updated.`);
+      setOpen(false);
+    } catch (failure: any) {
+      setError(failure?.message || 'Those changes could not be saved.');
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <section className="sampling-card" data-testid="sampling-teams-editor">
+      <div className="sampling-row">
+        <div className="min-w-0">
+          <p className="flex items-center gap-1.5 text-sm font-black text-slate-900">
+            <Pencil className="h-3.5 w-3.5 text-emerald-700" /> Edit teams
+          </p>
+          <p className="text-[11px] font-semibold text-slate-500">
+            Change the names of teams you already created — one at a time below, or the whole list at once. A rename
+            keeps every team's link, its place in the turn order and every number it has drawn.
+          </p>
+        </div>
+        <button
+          type="button"
+          className="sampling-button sampling-button--ghost"
+          onClick={() => setOpen((current) => !current)}
+          disabled={Boolean(archived)}
+          data-testid="sampling-teams-edit-toggle"
+        >
+          {open ? <X className="h-3.5 w-3.5" /> : <Pencil className="h-3.5 w-3.5" />}
+          {open ? 'Close' : 'Edit all teams'}
+        </button>
+      </div>
+
+      {open && (
+        <div className="mt-3 grid gap-2" data-testid="sampling-teams-editor-form">
+          {rows.map((row, index) => (
+            <div key={row.id} className="grid gap-1.5 rounded-lg bg-slate-50 p-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+              <div className="min-w-0">
+                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500" htmlFor={`sampling-bulk-name-${row.id}`}>
+                  Team {index + 1}
+                </label>
+                <input
+                  id={`sampling-bulk-name-${row.id}`}
+                  className="sampling-input mt-1 w-full"
+                  value={row.name}
+                  maxLength={40}
+                  disabled={busy}
+                  onChange={(event) => setRows((current) => current.map((entry) => (
+                    entry.id === row.id ? { ...entry, name: event.target.value } : entry
+                  )))}
+                  data-testid={`sampling-bulk-name-${row.id}`}
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500" htmlFor={`sampling-bulk-expiry-${row.id}`}>
+                  Link expiry
+                </label>
+                <input
+                  id={`sampling-bulk-expiry-${row.id}`}
+                  type="date"
+                  className="sampling-input sampling-input--date mt-1"
+                  value={row.expiry}
+                  disabled={busy}
+                  onChange={(event) => setRows((current) => current.map((entry) => (
+                    entry.id === row.id ? { ...entry, expiry: event.target.value } : entry
+                  )))}
+                  data-testid={`sampling-bulk-expiry-${row.id}`}
+                />
+              </div>
+            </div>
+          ))}
+          {error && <p className="text-[11px] font-bold text-rose-700" data-testid="sampling-teams-error">{error}</p>}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button type="button" className="sampling-button" disabled={busy || !dirty.length} onClick={() => void save()} data-testid="sampling-teams-save">
+              <Save className="h-3.5 w-3.5" /> {busy ? 'Saving…' : `Save ${dirty.length || ''} change${dirty.length === 1 ? '' : 's'}`}
+            </button>
+            <button type="button" className="sampling-button sampling-button--ghost" disabled={busy || !dirty.length} onClick={reset} data-testid="sampling-teams-reset">
+              <RotateCcw className="h-3.5 w-3.5" /> Reset
+            </button>
+            <span className="text-[11px] font-semibold text-slate-500">
+              {dirty.length ? `${dirty.length} unsaved change${dirty.length === 1 ? '' : 's'}` : 'No changes yet.'}
+            </span>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+};
+
 const TeamProgress = ({ team, active, gameId, archived, onFlash, onReload }: {
   team: SamplingTeamSummary;
   active: boolean;
@@ -497,13 +740,22 @@ const TeamProgress = ({ team, active, gameId, archived, onFlash, onReload }: {
         {active ? 'Playing now' : team.lastDrawAt ? `Last draw ${dateTime(team.lastDrawAt)}` : 'Waiting'}
       </p>
       {gameId && onFlash && onReload && (
-        <AccessExpiryControl
-          gameId={gameId}
-          team={team}
-          disabled={Boolean(archived) || team.status === 'revoked'}
-          onFlash={onFlash}
-          onReload={onReload}
-        />
+        <>
+          <AccessExpiryControl
+            gameId={gameId}
+            team={team}
+            disabled={Boolean(archived) || team.status === 'revoked'}
+            onFlash={onFlash}
+            onReload={onReload}
+          />
+          <TeamEditControl
+            gameId={gameId}
+            team={team}
+            disabled={Boolean(archived)}
+            onFlash={onFlash}
+            onReload={onReload}
+          />
+        </>
       )}
     </div>
   </div>
@@ -911,6 +1163,7 @@ const GameView = ({ gameId, onBack, onOpenNew }: { gameId: number; onBack: () =>
       )}
 
       <div className="sampling-section-title"><Users className="h-3.5 w-3.5" /> Team progress</div>
+      <TeamsEditor bundle={bundle} archived={archived} onFlash={flash} onReload={setBundle} />
       <div className="sampling-grid sampling-grid--two">
         <div className="grid gap-2">
           {bundle.teams.map((team) => (

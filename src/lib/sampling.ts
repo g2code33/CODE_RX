@@ -80,6 +80,14 @@ export const goToSampling = (route: SamplingRoute): void => {
 
 export type SamplingGameStatus = 'draft' | 'active' | 'paused' | 'completed' | 'ended';
 
+/** M16 — what an edit to a team actually changed (server-reported). */
+export interface TeamEditChange {
+  teamId: number;
+  name: string;
+  previousName: string;
+  expiresAt: string | null;
+}
+
 export type SamplingLifecycle = 'draft' | 'ready' | 'active' | 'paused' | 'completed' | 'cancelled' | 'archived';
 
 export interface SamplingGameSummary {
@@ -863,6 +871,22 @@ export const sampling = {
   setTeamAccessExpiry: (id: number, teamId: number, expiresAt: string) =>
     memberRequest<{ teamId: number; teamName: string; expiresAt: string | null; bundle: OrganizerGameBundle }>(
       `/api/sampling/games/${id}/teams/${teamId}/access`, { method: 'PATCH', body: { expiresAt } },
+    ),
+  /**
+   * M16 — edit a team that already exists: its name, and the link's expiry.
+   *
+   * The server validates the name by the same rules a new game follows, keeps
+   * the team's id, link and history, and writes the change to the game's own
+   * history and PHANTOM's audit trail.
+   */
+  updateTeam: (id: number, teamId: number, edit: { name?: string; accessExpiresAt?: string }) =>
+    memberRequest<{ changed: TeamEditChange[]; bundle: OrganizerGameBundle }>(
+      `/api/sampling/games/${id}/teams/${teamId}`, { method: 'PATCH', body: edit },
+    ),
+  /** M16 — the same edit for every team at once, all-or-nothing. */
+  updateTeams: (id: number, teams: Array<{ id: number; name?: string; accessExpiresAt?: string }>) =>
+    memberRequest<{ changed: TeamEditChange[]; bundle: OrganizerGameBundle }>(
+      `/api/sampling/games/${id}/teams`, { method: 'PATCH', body: { teams } },
     ),
   bulkApply: (id: number, planToken: string) =>
     memberRequest<{ applied: number; batchId: string; coverage: CoverageReport; board: ConsignmentBoard }>(

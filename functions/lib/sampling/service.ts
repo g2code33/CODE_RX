@@ -37,6 +37,7 @@ import {
   nextTeamPosition,
   pickAvailableNumber,
   percent,
+  SAMPLING_LIMITS,
   SAMPLING_STATUS_LABEL,
   type SamplingGameStatus,
   type TeamVisibleTeam,
@@ -686,6 +687,134 @@ export const setTeamAccessExpiry = async (
     'UPDATE sampling_teams SET access_expires_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
   ).bind(parsed.value, Number(team.id)).run();
   return { ok: true, expiresAt: parsed.value };
+};
+
+// ---------------------------------------------------------------------------
+// M16 — editing teams that already exist
+// ---------------------------------------------------------------------------
+// A game's teams are created with the game, and until now their names were
+// frozen for ever: a typo in "Team Alfa" meant a new game. Renaming is a real
+// organiser need, so it is a first-class, audited action — individually, and for
+// all teams at once.
+//
+// The rules are deliberately the same ones `parseGameConfig` applies at creation
+// (collapsed whitespace, 1..maxTeamName characters, no two teams sharing a name
+// ignoring case), so a renamed team can never reach a state a new game could not
+// be created in. Nothing else about the team moves: its id, position, link,
+// token hash, status, draw count, draws, claims and participation all stay
+// exactly as they were, because a rename is a label change and nothing more.
+
+export interface TeamEdit {
+  id: number;
+  name?: unknown;
+  /** Empty string or null clears the link's expiry. */
+  accessExpiresAt?: unknown;
+}
+
+export interface TeamEditResult {
+  ok: true;
+  changed: Array<{ teamId: number; name: string; previousName: string; expiresAt: string | null; previousExpiresAt: string | null }>;
+}
+
+const collapseName = (value: unknown): string => String(value ?? '').replace(/\s+/g, ' ').trim();
+
+/**
+ * Validate every edit first, then write them as one transaction.
+ *
+ * All-or-nothing matters here: a bulk editor that half-applies would leave two
+ * teams with the same name (which the creation rules forbid) or one team with a
+ * new expiry and no name. Either every edit is acceptable or none is written.
+ */
+export const updateTeams = async (
+  db: D1Database,
+  game: GameRow,
+  edits: TeamEdit[],
+): Promise<TeamEditResult | { ok: false; message: string; status: number }> => {
+  if (game.archived_at) {
+    return { ok: false, message: 'This game is archived. Its teams are part of the record.', status: 409 };
+  }
+  if (!Array.isArray(edits) || edits.length === 0) {
+    return { ok: false, message: 'Nothing to change.', status: 400 };
+  }
+  if (edits.length > SAMPLING_LIMITS.maxTeams) {
+    return { ok: false, message: `A game can have at most ${SAMPLING_LIMITS.maxTeams} teams.`, status: 400 };
+  }
+
+  const teams = await getTeams(db, Number(game.id));
+  const byId = new Map<number, TeamRow>(teams.map((team) => [Number(team.id), team]));
+
+  const names = new Map<number, string>();
+  const expiries = new Map<number, string | null>();
+  const seen = new Set<number>();
+
+  for (const edit of edits) {
+    const teamId = Number(edit?.id);
+    if (!Number.isInteger(teamId) || teamId <= 0) return { ok: false, message: 'That team could not be found.', status: 404 };
+    if (seen.has(teamId)) return { ok: false, message: 'The same team was sent twice.', status: 400 };
+    seen.add(teamId);
+    const team = byId.get(teamId);
+    if (!team) return { ok: false, message: 'That team could not be found.', status: 404 };
+
+    if (edit.name !== undefined) {
+      const name = collapseName(edit.name);
+      if (!name) return { ok: false, message: 'Give the team a name.', status: 400 };
+      if (name.length > SAMPLING_LIMITS.maxTeamName) {
+        return { ok: false, message: `Team names must be ${SAMPLING_LIMITS.maxTeamName} characters or fewer.`, status: 400 };
+      }
+      names.set(teamId, name);
+    }
+    if (edit.accessExpiresAt !== undefined) {
+      const parsed = parseAccessExpiry(edit.accessExpiresAt);
+      if (!parsed.ok) return { ok: false, message: parsed.error, status: 400 };
+      expiries.set(teamId, parsed.value);
+    }
+  }
+
+  // Uniqueness is checked over the FINAL state of the game, not just the edited
+  // subset: renaming Team B to "Team A" while Team A keeps its name is refused.
+  const finalNames = new Map<number, string>();
+  for (const team of teams) {
+    finalNames.set(Number(team.id), names.get(Number(team.id)) ?? String(team.name));
+  }
+  const claimed = new Map<string, number>();
+  for (const [teamId, name] of finalNames) {
+    const key = name.toLowerCase();
+    const other = claimed.get(key);
+    if (other !== undefined) {
+      return {
+        ok: false,
+        message: `Two teams are both called “${name}”. Give each team its own name.`,
+        status: 409,
+      };
+    }
+    claimed.set(key, teamId);
+  }
+
+  const changed: TeamEditResult['changed'] = [];
+  const statements: D1PreparedStatement[] = [];
+  for (const teamId of seen) {
+    const team = byId.get(teamId) as TeamRow;
+    const nextName = finalNames.get(teamId) as string;
+    const nextExpiry = expiries.has(teamId) ? (expiries.get(teamId) as string | null) : ((team as any).access_expires_at ?? null);
+    const nameChanged = nextName !== String(team.name);
+    const expiryChanged = expiries.has(teamId) && String((team as any).access_expires_at ?? '') !== String(nextExpiry ?? '');
+    if (!nameChanged && !expiryChanged) continue;
+    statements.push(
+      db.prepare('UPDATE sampling_teams SET name = ?, access_expires_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND game_id = ?')
+        .bind(nextName, nextExpiry, teamId, Number(game.id)),
+    );
+    changed.push({
+      teamId,
+      name: nextName,
+      previousName: String(team.name),
+      expiresAt: nextExpiry,
+      previousExpiresAt: (team as any).access_expires_at ?? null,
+    });
+  }
+
+  if (!statements.length) return { ok: true, changed: [] };
+  await db.batch(statements);
+  return { ok: true, changed };
 };
 
 // ---------------------------------------------------------------------------

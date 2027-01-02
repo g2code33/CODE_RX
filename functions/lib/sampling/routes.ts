@@ -66,6 +66,7 @@ import {
   readDrawByKey,
   updateGameSettings,
   updateSpinPolicy,
+  updateTeams,
   type GameRow,
   type SamplingActor,
   type SamplingOrganizer,
@@ -742,6 +743,136 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
       claims: claims.filter((claim) => !wanted || claim.status === wanted),
       summary,
       note: 'Claim records are created when a number is drawn. Marking a claim fulfilled, disputed or expired arrives with the claims workspace.',
+    });
+  });
+
+  /**
+   * M16 — edit a team that already exists.
+   *
+   * Renaming is a label change: the team's id, position, link, token hash,
+   * status, draws, claims and participations are untouched, so a game in play
+   * keeps its cursor and its history while the organiser fixes a name. The same
+   * route also carries the link's access expiry, so one edit form can save
+   * "the name and the rest" together.
+   */
+  app.patch('/api/sampling/games/:id/teams/:teamId', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    if (!checkRateLimit(c, 120, 60)) return fail(c, 'Too many changes at once. Give it a second.', 429);
+    const team = await teamOf(c, Number(managed.game.id));
+    if (!team) return fail(c, 'That team could not be found.', 404);
+
+    const body = await readJson(c);
+    const edit: { id: number; name?: unknown; accessExpiresAt?: unknown } = { id: Number(team.id) };
+    if (body.name !== undefined) edit.name = body.name;
+    if (body.accessExpiresAt !== undefined || body.expiresAt !== undefined) {
+      edit.accessExpiresAt = body.accessExpiresAt !== undefined ? body.accessExpiresAt : body.expiresAt;
+    }
+    if (edit.name === undefined && edit.accessExpiresAt === undefined) {
+      return fail(c, 'Nothing to change.', 400);
+    }
+
+    const result = await updateTeams(c.env.DB, managed.game, [edit]);
+    if (!result.ok) return fail(c, result.message, result.status);
+
+    const origin = linkOrigin(c.req.raw, c.env);
+    // Every change reaches both trails: PHANTOM's audit and the game's own
+    // history. The bundle is built once, after the writes.
+    for (const change of result.changed) {
+      if (change.previousName !== change.name) {
+        const action = 'team_renamed';
+        await auditOrganizer(c, managed.organizer, action, Number(managed.game.id), {
+          teamId: change.teamId,
+          teamName: change.name,
+          previousName: change.previousName,
+        });
+        await recordEvent(c.env.DB, Number(managed.game.id), action, actorEventFor(managed.organizer), {
+          teamId: change.teamId,
+          teamName: change.name,
+          previousName: change.previousName,
+        });
+      }
+      if (String(change.previousExpiresAt ?? '') !== String(change.expiresAt ?? '')) {
+        const action = change.expiresAt ? 'team_access_expiry_set' : 'team_access_expiry_cleared';
+        await auditOrganizer(c, managed.organizer, action, Number(managed.game.id), {
+          teamId: change.teamId,
+          teamName: change.name,
+          expiresAt: change.expiresAt,
+        });
+        await recordEvent(c.env.DB, Number(managed.game.id), action, actorEventFor(managed.organizer), {
+          teamId: change.teamId,
+          teamName: change.name,
+          expiresAt: change.expiresAt,
+        });
+      }
+    }
+
+    return ok(c, {
+      changed: result.changed.map((change) => ({
+        teamId: change.teamId,
+        name: change.name,
+        previousName: change.previousName,
+        expiresAt: change.expiresAt,
+      })),
+      bundle: await organizerBundle(c.env, (await getGame(c.env.DB, Number(managed.game.id))) as GameRow, origin, { canManage: true }),
+    });
+  });
+
+  /**
+   * M16 — edit every team at once ("the whole team list").
+   *
+   * All-or-nothing: the names are validated together against the game's final
+   * state, so a bulk save can never leave two teams sharing a name or apply half
+   * a change. Each changed team still gets its own history entry.
+   */
+  app.patch('/api/sampling/games/:id/teams', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    if (!checkRateLimit(c, 60, 60)) return fail(c, 'Too many changes at once. Give it a second.', 429);
+
+    const body = await readJson(c);
+    const list = Array.isArray(body.teams) ? body.teams : Array.isArray(body) ? body : null;
+    if (!list) return fail(c, 'Send the teams you want to change.', 400);
+
+    const edits = list
+      .filter((entry: any) => entry && typeof entry === 'object')
+      .map((entry: any) => ({
+        id: Number(entry.id),
+        ...(entry.name !== undefined ? { name: entry.name } : {}),
+        ...(entry.accessExpiresAt !== undefined ? { accessExpiresAt: entry.accessExpiresAt } : {}),
+      }));
+
+    const result = await updateTeams(c.env.DB, managed.game, edits);
+    if (!result.ok) return fail(c, result.message, result.status);
+
+    const origin = linkOrigin(c.req.raw, c.env);
+    const renamed = result.changed.filter((change) => change.previousName !== change.name);
+    const reExpired = result.changed.filter((change) => String(change.previousExpiresAt ?? '') !== String(change.expiresAt ?? ''));
+    if (renamed.length) {
+      const detail = {
+        bulk: true,
+        teams: renamed.map((change) => ({ teamId: change.teamId, previousName: change.previousName, teamName: change.name })),
+      };
+      await auditOrganizer(c, managed.organizer, 'team_renamed', Number(managed.game.id), detail);
+      await recordEvent(c.env.DB, Number(managed.game.id), 'team_renamed', actorEventFor(managed.organizer), detail);
+    }
+    if (reExpired.length) {
+      const detail = {
+        bulk: true,
+        teams: reExpired.map((change) => ({ teamId: change.teamId, expiresAt: change.expiresAt })),
+      };
+      await auditOrganizer(c, managed.organizer, 'team_access_expiry_updated', Number(managed.game.id), detail);
+      await recordEvent(c.env.DB, Number(managed.game.id), 'team_access_expiry_updated', actorEventFor(managed.organizer), detail);
+    }
+
+    return ok(c, {
+      changed: result.changed.map((change) => ({
+        teamId: change.teamId,
+        name: change.name,
+        previousName: change.previousName,
+        expiresAt: change.expiresAt,
+      })),
+      bundle: await organizerBundle(c.env, (await getGame(c.env.DB, Number(managed.game.id))) as GameRow, origin, { canManage: true }),
     });
   });
 
