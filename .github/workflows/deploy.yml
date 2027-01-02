@@ -63,8 +63,58 @@ jobs:
       - name: Raw delivery tests
         run: node scripts/ci-run.mjs "npm run test:raw-delivery"
 
+      # M14 — the Splash Studio and the PHANTOM Storage Management Centre. The
+      # suite drives the real worker against SQLite behind the D1 shim with an
+      # in-memory R2 binding, so quota enforcement, cleanup protection and the
+      # publish/announcement lifecycle are exercised as behaviour, not as prose.
+      - name: Splash Studio + Storage Management tests (real worker + SQLite + R2)
+        run: node scripts/ci-run.mjs "npm run test:storage"
+
+      - name: Splash Studio + Storage UI checks
+        run: node scripts/ci-run.mjs "npm run test:storage-ui"
+
       - name: Production build
         run: npm run build
+
+      # M14 — the two journeys the Splash Studio and the Storage Management
+      # Centre exist for: PHANTOM reads the storage centre and is told the truth
+      # about capacity, and an organizer publishes a Splash that a team link sees
+      # while an unpublished edit stays invisible.
+      - name: Splash Studio + Storage Management journeys (jsdom against wrangler pages dev)
+        run: |
+          mkdir -p /tmp/browser && cd /tmp/browser && npm i jsdom --no-audit --no-fund
+          cd "${{ github.workspace }}"
+          npx --no-install wrangler pages dev dist --port 8796 --d1 DB --persist-to /tmp/wrangler-m14 \
+            --binding ADMIN_PASSWORD=DevPreviewPassword1 --binding JWT_SECRET=ci-secret \
+            --binding PHANTOM_EMAIL=coderxsociety@gmail.com > /tmp/wrangler-m14.log 2>&1 &
+          WRANGLER_PID=$!
+          trap 'kill $WRANGLER_PID 2>/dev/null || true' EXIT
+          UP=false
+          for i in $(seq 1 60); do
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8796/api/auth/login \
+              -H 'Content-Type: application/json' -d '{"identifier":"probe","password":"probe"}' || true)
+            if [ "$CODE" = "400" ] || [ "$CODE" = "401" ]; then UP=true; break; fi
+            sleep 2
+          done
+          if [ "$UP" != "true" ]; then
+            echo "::error::wrangler pages dev never became ready — last log lines:"
+            tail -40 /tmp/wrangler-m14.log || true
+            exit 1
+          fi
+          # pipefail is on by default in this shell, so the diagnostics below
+          # would be skipped on a failure without turning it off first.
+          set +e
+          NODE_PATH=/tmp/browser/node_modules CODE_RX_PREVIEW=http://127.0.0.1:8796 \
+            node scripts/m14-browser-check.mjs 2>&1 | tee /tmp/m14-journeys.log
+          STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$STATUS" != "0" ]; then
+            echo "--- failing checks ---"
+            grep -E '^FAIL' /tmp/m14-journeys.log | head -30 || true
+            echo "--- worker log ---"
+            tail -40 /tmp/wrangler-m14.log || true
+          fi
+          exit $STATUS
 
       - name: Browser-level CGM journeys (jsdom against wrangler pages dev)
         run: |

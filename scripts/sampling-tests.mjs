@@ -201,11 +201,13 @@ const strangerToken = await makeMember('other.organizer@example.com', 'Other Org
 check('two independent organizer sessions exist', Boolean(ownerToken) && Boolean(strangerToken));
 
 const samplingTables = q("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'sampling_%' ORDER BY name").map((row) => row.name);
-check('the sampling tables exist (phase 1 + M2 + M3 + M10/M11)',
+check('the sampling tables exist (phase 1 + M2 + M3 + M10/M11 + M14 splash)',
   JSON.stringify(samplingTables) === JSON.stringify([
     'sampling_bulk_plans', 'sampling_claims', 'sampling_consignments', 'sampling_draws',
     'sampling_events', 'sampling_games', 'sampling_invitations', 'sampling_number_consignments',
-    'sampling_participants', 'sampling_spin_approvals', 'sampling_teams',
+    'sampling_participants', 'sampling_spin_approvals', 'sampling_splash',
+    'sampling_splash_announcement_revisions', 'sampling_splash_announcements',
+    'sampling_splash_revisions', 'sampling_teams',
   ]),
   samplingTables.join(','));
 check('a member can hold only one participation per game (partial unique index)',

@@ -765,7 +765,7 @@ const main = async () => {
   // 2027-01-04: SAMPLING M10/M11 landed the participant and invitation tables
   // plus the registration policy columns, and moved the shared marker with them.
   check('schema version marker was advanced',
-    db.query("SELECT setting_value FROM system_settings WHERE setting_key = 'vault_schema_version'")[0].setting_value.includes('2027-01-05-sampling-flexible-spinning-v1'));
+    db.query("SELECT setting_value FROM system_settings WHERE setting_key = 'vault_schema_version'")[0].setting_value.includes('2027-01-06-sampling-splash-and-storage-v1'));
   // Phase 20 adds the review section's own table: one row per answer, so a
   // client who changes their mind leaves a trail instead of overwriting.
   // Phase 20 adds the review table, the signature table and the message table:
@@ -810,9 +810,11 @@ const main = async () => {
   // SAMPLING M10/M11 added participants and invitations; M13 adds the spin
   // approvals table, so the sampling term is 4 (games, teams, draws, events)
   // + 3 (Phase 2) + 1 (M3 claims) + 2 (M10/M11) + 1 (M13 approvals).
+  // M14 adds 13 tables: 4 Splash Studio tables and the 9-table platform storage
+  // registry (storage_*), all additive and all counted here.
   check('the 63 pre-existing tables are untouched and the later modules were added',
-    allTables.length === 63 + 11 + 3 + 64 + 11 + 1 + 1 + Number(businessTableCount),
-    `${allTables.length} user tables (63 base + 11 client + 3 inbox + 64 CGM + 11 sampling + 1 founders + 1 diagnostics + ${businessTableCount} business)`);
+    allTables.length === 63 + 11 + 3 + 64 + 11 + 1 + 1 + 13 + Number(businessTableCount),
+    `${allTables.length} user tables (63 base + 11 client + 3 inbox + 64 CGM + 11 sampling + 1 founders + 1 diagnostics + 13 M14 + ${businessTableCount} business)`);
   check('the self-test has a table of its own to write to', allTables.includes('diagnostic_heartbeats'));
   check('the signature table hangs off the document, the client and the project',
     db.query('PRAGMA foreign_key_list(client_document_signatures)').length === 3);
@@ -827,7 +829,7 @@ const main = async () => {
       db.query("SELECT sql FROM sqlite_master WHERE name = 'client_document_reviews'")[0].sql));
 
   const preExistingIndexes = db.query(
-    `SELECT COUNT(*) AS c FROM sqlite_master WHERE type='index' AND name NOT LIKE 'idx_client%' AND name NOT LIKE 'idx_cgm%' AND name NOT LIKE 'idx_sampling%' AND name NOT LIKE 'sqlite_%'`,
+    `SELECT COUNT(*) AS c FROM sqlite_master WHERE type='index' AND name NOT LIKE 'idx_client%' AND name NOT LIKE 'idx_cgm%' AND name NOT LIKE 'idx_sampling%' AND name NOT LIKE 'idx_splash%' AND name NOT LIKE 'idx_storage%' AND name NOT LIKE 'sqlite_%'`,
   )[0].c;
   // The founders' order index (`idx_founder_profiles_order`) is the newest
   // addition: it makes the leadership roster one ordered read.
@@ -851,6 +853,19 @@ const main = async () => {
   // deliberately so a dropped index is caught rather than silently tolerated.
   check('Sampling indexes enforce one number, one turn, one consignment, one claim, one participation and one approval lookup',
     Number(samplingIndexes) === 24, `${samplingIndexes} sampling indexes`);
+
+  // M14 — the Splash Studio and the platform storage registry bring indexes of
+  // their own. They are counted separately, exactly like the sampling ones, so
+  // the pre-existing count above still proves nothing was dropped or renamed.
+  const splashIndexes = db.query(
+    "SELECT COUNT(*) AS c FROM sqlite_master WHERE type='index' AND name LIKE 'idx_splash%'",
+  )[0].c;
+  const storageIndexes = db.query(
+    "SELECT COUNT(*) AS c FROM sqlite_master WHERE type='index' AND name LIKE 'idx_storage%'",
+  )[0].c;
+  check('M14 adds its own indexes: 4 for Splash revisions and announcements, 10 for the storage registry',
+    Number(splashIndexes) === 4 && Number(storageIndexes) === 10,
+    `${splashIndexes} splash / ${storageIndexes} storage`);
 
   const portalDark = await request('GET', '/api/client/me', {});
   check('portal is dark until PHANTOM enables it (404)', portalDark.status === 404, `got ${portalDark.status}`);
