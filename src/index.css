@@ -7923,3 +7923,12 @@ body.biz-setup-overlay-open { overflow: hidden; }
   outline: 2px solid var(--biz-accent);
   outline-offset: 2px;
 }
+
+/* ---------------------------------------------------------------------------
+   M13 — flexible team spinning
+   --------------------------------------------------------------------------- */
+.sampling-rules { border-color: rgb(209 250 229); }
+.sampling-rules .sampling-label { margin-top: 0; }
+.sampling-rules input[type='checkbox'] { cursor: pointer; }
+.sampling-rules input[type='number'] { min-width: 5rem; }
+.sampling-rules input[type='number']:disabled { cursor: not-allowed; opacity: 0.6; }

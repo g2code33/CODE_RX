@@ -179,10 +179,14 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
     else if (status === 'ended') setPhase('ended');
     else if (status === 'paused') setPhase('paused');
     else if (status === 'draft') setPhase('waiting');
-    else setPhase(next.isMyTurn ? 'mine' : 'waiting');
+    // M13 — with spin-anytime on, every team "has the floor": the screen must
+    // not tell a team to wait for a turn that no longer exists. A team blocked
+    // by the rules still sees its own screen, with the blocker explained.
+    else setPhase(next.isMyTurn || next.spin?.anytime ? 'mine' : 'waiting');
     // A team that has just become active gets a soft chime (if sound is on).
-    if (previousTurn.current === false && next.isMyTurn) tone([784, 1046]);
-    previousTurn.current = next.isMyTurn;
+    const canSpinNow = next.spin ? next.spin.eligible : next.isMyTurn;
+    if (previousTurn.current === false && canSpinNow) tone([784, 1046]);
+    previousTurn.current = canSpinNow;
   }, [tone]);
 
   // Keep the current bundle reachable from the poll without re-creating it.
@@ -207,7 +211,7 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
   useEffect(() => { void load(false); }, [load]);
 
   // Live updates: the phone learns about its turn without being refreshed.
-  const isMyTurn = bundle?.isMyTurn;
+  const isMyTurn = bundle?.isMyTurn || Boolean(bundle?.spin?.anytime);
   const status = bundle?.game.status;
   useEffect(() => {
     if (spinning.current) return undefined;
@@ -281,7 +285,10 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
   }), [available, skipAnimation]);
 
   const spin = async () => {
-    if (!bundle || spinning.current || !bundle.isMyTurn) return;
+    // M13 — the server decides. A team that is out of spins, waiting on a
+    // condition or waiting out a period cannot even start the animation.
+    const allowed = bundle ? (bundle.spin ? bundle.spin.eligible : bundle.isMyTurn) : false;
+    if (!bundle || spinning.current || !allowed) return;
     spinning.current = true;
     setNotice(null);
     setLastDraw(null);
@@ -410,7 +417,29 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
   const game = bundle.game;
   const team = bundle.team;
   const finished = phase === 'completed' || phase === 'ended';
-  const myTurn = phase === 'mine' || phase === 'spinning';
+  // M13 — what the server says about this team right now.
+  const spinState = bundle?.spin ?? null;
+  const canSpin = spinState ? spinState.eligible : Boolean(bundle?.isMyTurn);
+  const blockedReasons = (spinState?.reasons || []).filter((reason) => reason.code !== 'WAITING_FOR_TURN' || spinState?.turnRequired);
+  const unmet = (spinState?.conditions || []).filter((condition) => !condition.satisfied);
+  const [waitLeft, setWaitLeft] = useState<number | null>(spinState?.retryAfterSeconds ?? null);
+
+  // M13 — a waiting period is counted down for the reader, but the decision is
+  // always the server's: when the clock runs out we simply re-read the game.
+  useEffect(() => {
+    setWaitLeft(spinState?.retryAfterSeconds ?? null);
+  }, [spinState?.retryAfterSeconds]);
+  useEffect(() => {
+    if (waitLeft === null || waitLeft <= 0) return undefined;
+    const timer = window.setInterval(() => {
+      setWaitLeft((current) => (current === null ? null : Math.max(0, current - 1)));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [waitLeft]);
+  useEffect(() => {
+    if (waitLeft === 0 && !spinning.current) void load(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waitLeft]);
   const paused = phase === 'paused';
   // After a draw the server already points at the team that is up next, so the
   // reveal and the "next up" line always name the same team.
@@ -470,15 +499,91 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
             <strong>Paused</strong>
             The organizer paused the game. Hold tight — this screen updates by itself.
           </div>
-        ) : myTurn ? (
-          <div className="sampling-turn-banner sampling-turn-banner--mine" data-testid="sampling-team-status" data-status="mine" aria-live="polite">
-            <strong>It’s your turn!</strong>
-            {phase === 'spinning' ? 'Drawing your number…' : 'Tap SPIN to draw your number.'}
+        ) : canSpin ? (
+          <div className="sampling-turn-banner sampling-turn-banner--mine" data-testid="sampling-team-status"
+            data-status={spinState?.anytime ? 'anytime' : 'mine'} aria-live="polite">
+            <strong>{spinState?.anytime ? 'You can spin now' : 'It’s your turn!'}</strong>
+            {phase === 'spinning'
+              ? 'Drawing your number…'
+              : spinState?.anytime ? 'Any team may spin — this one is yours to take.' : 'Tap SPIN to draw your number.'}
+          </div>
+        ) : blockedReasons.length ? (
+          <div className="sampling-turn-banner sampling-turn-banner--waiting" data-testid="sampling-team-status"
+            data-status="blocked" data-code={spinState?.code || ''} aria-live="polite">
+            <strong>{spinState?.reasonLabel || 'Not just yet'}</strong>
+            {spinState?.message || 'This screen updates by itself when you can spin.'}
           </div>
         ) : (
           <div className="sampling-turn-banner sampling-turn-banner--waiting" data-testid="sampling-team-status" data-status="waiting" aria-live="polite">
             <strong>Wait for your turn</strong>
             {game.currentTeamName ? `${game.currentTeamName} is playing now.` : 'The game has not started yet.'}
+          </div>
+        )}
+
+        {/* M13 — the rules this game plays by, and exactly what is left. */}
+        {spinState && (
+          <div className="sampling-stage-card" data-testid="sampling-team-spins"
+            data-eligible={canSpin ? 'true' : 'false'} data-code={spinState.code || ''}>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[10px] font-black uppercase tracking-wider text-slate-500">Your spins</p>
+              <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700"
+                data-testid="sampling-team-spin-count">
+                {spinState.maxSpins === null
+                  ? `${spinState.spinCount} so far · no limit`
+                  : `${spinState.spinCount} of ${spinState.maxSpins}`}
+              </span>
+            </div>
+            {spinState.maxSpins !== null && (
+              <p className="mt-0.5 text-[11px] font-semibold text-slate-600" data-testid="sampling-team-spin-remaining">
+                {spinState.remaining && spinState.remaining > 0
+                  ? `${spinState.remaining} spin${spinState.remaining === 1 ? '' : 's'} left`
+                  : 'All spins used — the organiser still runs the game.'}
+              </p>
+            )}
+
+            {unmet.length > 0 && (
+              <div className="mt-2" data-testid="sampling-team-conditions">
+                <p className="text-[10px] font-black uppercase tracking-wider text-amber-700">
+                  {spinState.conditionMode === 'all' ? 'Waiting for all of these' : 'Waiting for one of these'}
+                </p>
+                <ul className="mt-1 grid gap-0.5">
+                  {unmet.map((condition) => (
+                    <li key={condition.type} className="text-[11px] font-semibold text-slate-700"
+                      data-testid={`sampling-team-condition-${condition.type}`} data-satisfied="false">
+                      · {condition.label} — {condition.detail}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {spinState.approvalPending && (
+              <p className="mt-1.5 rounded-lg bg-amber-50 px-2 py-1.5 text-[11px] font-bold text-amber-800"
+                data-testid="sampling-team-approval">
+                Waiting for the organiser to approve your next spin.
+              </p>
+            )}
+
+            {waitLeft !== null && waitLeft > 0 && (
+              <p className="mt-1.5 rounded-lg bg-amber-50 px-2 py-1.5 text-[11px] font-bold text-amber-800"
+                data-testid="sampling-team-wait" data-seconds={waitLeft}>
+                You can spin again in {waitLeft} second{waitLeft === 1 ? '' : 's'}.
+              </p>
+            )}
+
+            {!canSpin && blockedReasons.length > 0 && !waitLeft && (
+              <p className="mt-1.5 text-[11px] font-semibold text-slate-600" data-testid="sampling-team-blocked">
+                {blockedReasons[0].message}
+              </p>
+            )}
+
+            <p className="mt-1.5 text-[10px] font-semibold text-slate-400">
+              {spinState.policy.anytime
+                ? 'Any team may spin when eligible.'
+                : 'Teams spin in turn order.'}
+              {spinState.maxSpins === null ? '' : ` Each team gets ${spinState.maxSpins}.`}
+              {' '}Only the organiser ends the game.
+            </p>
           </div>
         )}
 
@@ -572,7 +677,7 @@ export const SamplingTeam = ({ token, onExit }: { token: string; onExit: () => v
           </div>
         )}
 
-        {myTurn && !finished ? (
+        {canSpin && !finished ? (
           <button
             type="button"
             className="sampling-spin"

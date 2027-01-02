@@ -1,8 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  ArrowLeft, Check, Copy, Crown, Dices, FileDown, Flag, Link2, Pause, Play, Plus, RefreshCw,
-  RotateCcw, Share2, ShieldOff, Sparkles, Trophy, Users,
-} from 'lucide-react';
+import { ArrowLeft, Check, Copy, Crown, Dices, FileDown, Flag, Link2, Pause, Play, Plus, RefreshCw, RotateCcw, Share2, ShieldOff, Sparkles, Trophy, Users, Gauge } from 'lucide-react';
 import { appDialog } from '../AppDialog';
 import {
   copyText, downloadText, goToSampling, sampling, shareLink,
@@ -13,6 +10,7 @@ import {
 import { SamplingSetup } from './SamplingSetup';
 import { SamplingConsignments } from './SamplingConsignments';
 import { SamplingSharing } from './SamplingSharing';
+import { SamplingSpinPanel } from './SamplingSpinPanel';
 
 /**
  * CODE Rx — SAMPLING workspace.
@@ -480,6 +478,15 @@ const TeamProgress = ({ team, active, gameId, archived, onFlash, onReload }: {
         <span className="truncate text-sm font-black text-slate-900">{team.name}</span>
         <span className="text-[11px] font-black text-emerald-700">{team.drawCount} drawn</span>
       </div>
+      <div className="sampling-row">
+        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400" data-testid={`sampling-spin-count-${team.id}`}>
+          {team.spin?.maxSpins === null || team.spin?.maxSpins === undefined
+            ? `${team.spin?.count ?? team.drawCount} spins`
+            : `${team.spin?.count ?? 0} of ${team.spin.maxSpins} spins`}
+        </span>
+        {team.spin?.eligible && <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700">Can spin</span>}
+        {team.spin?.exhausted && <span className="text-[10px] font-black uppercase tracking-wider text-amber-700">Out of spins</span>}
+      </div>
       <div className="mt-1 flex flex-wrap gap-1">
         {team.numbers.length ? team.numbers.slice(-12).map((number) => (
           <span key={number} className={`sampling-chip ${active ? 'sampling-chip--gold' : ''}`}>{number}</span>
@@ -921,6 +928,13 @@ const GameView = ({ gameId, onBack, onOpenNew }: { gameId: number; onBack: () =>
           )}
         </div>
       </div>
+
+      <div className="sampling-section-title"><Gauge className="h-3.5 w-3.5" /> Flexible team spinning</div>
+      <SamplingSpinPanel
+        bundle={bundle}
+        onFlash={flash}
+        onReload={(next) => { if (next) setBundle(next); else void load(true); }}
+      />
 
       <div className="sampling-section-title"><Users className="h-3.5 w-3.5" /> Sharing &amp; participants</div>
       <section className="sampling-card" data-testid="sampling-sharing-entry">
