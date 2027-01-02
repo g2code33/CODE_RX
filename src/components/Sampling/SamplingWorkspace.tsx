@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Check, Copy, Crown, Dices, FileDown, Flag, Link2, Pause, Play, Plus, RefreshCw, RotateCcw, Share2, ShieldOff, Sparkles, Trophy, Users, Gauge } from 'lucide-react';
+import { ArrowLeft, Check, Copy, Crown, Dices, FileDown, Flag, Link2, Megaphone, Pause, Play, Plus, RefreshCw, RotateCcw, Share2, ShieldOff, Sparkles, Trophy, Users, Gauge } from 'lucide-react';
 import { appDialog } from '../AppDialog';
 import {
   copyText, downloadText, goToSampling, sampling, shareLink,
@@ -11,6 +11,7 @@ import { SamplingSetup } from './SamplingSetup';
 import { SamplingConsignments } from './SamplingConsignments';
 import { SamplingSharing } from './SamplingSharing';
 import { SamplingSpinPanel } from './SamplingSpinPanel';
+import { SplashStudio } from '../SplashStudio/SplashStudio';
 
 /**
  * CODE Rx — SAMPLING workspace.
@@ -843,6 +844,24 @@ const GameView = ({ gameId, onBack, onOpenNew }: { gameId: number; onBack: () =>
         </div>
       </section>
 
+      <section className="sampling-card mt-3" data-testid="sampling-splash-entry">
+        <div className="sampling-row">
+          <div className="min-w-0">
+            <p className="flex items-center gap-1.5 text-sm font-black text-slate-900">
+              <Megaphone className="h-3.5 w-3.5 text-emerald-500" /> Splash
+            </p>
+            <p className="text-[11px] font-semibold text-slate-500" data-testid="sampling-splash-summary">
+              The introduction and announcements every team, guest and member sees.
+            </p>
+          </div>
+          <button type="button" className="sampling-button"
+            onClick={() => goToSampling({ page: 'game', id: game.id, view: 'splash' })}
+            data-testid="sampling-open-splash">
+            <Megaphone className="h-3.5 w-3.5" /> Open Splash Studio
+          </button>
+        </div>
+      </section>
+
       {bundle.claims && <ClaimsBoard claims={bundle.claims} />}
 
       {game.status === 'draft' && (
@@ -967,7 +986,7 @@ const GameView = ({ gameId, onBack, onOpenNew }: { gameId: number; onBack: () =>
 // ---------------------------------------------------------------------------
 
 export const SamplingWorkspace = ({ route, onExit }: {
-  route: { page: 'home' } | { page: 'game'; id: number; view?: 'monitor' | 'consignments' };
+  route: { page: 'home' } | { page: 'game'; id: number; view?: 'monitor' | 'consignments' | 'splash' };
   onExit: () => void;
 }) => {
   const [data, setData] = useState<WorkspaceData | null>(null);
@@ -1048,7 +1067,12 @@ export const SamplingWorkspace = ({ route, onExit }: {
       {header}
       <main className="sampling-main">
         {route.page === 'game' ? (
-          route.view === 'consignments' ? (
+          route.view === 'splash' ? (
+            <SplashStudio
+              gameId={route.id}
+              onBack={() => goToSampling({ page: 'game', id: route.id })}
+            />
+          ) : route.view === 'consignments' ? (
             <SamplingConsignments
               gameId={route.id}
               onBack={() => goToSampling({ page: 'game', id: route.id })}

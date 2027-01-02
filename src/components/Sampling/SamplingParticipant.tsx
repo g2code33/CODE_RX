@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { SplashPublic } from '../SplashStudio/SplashPublic';
 import { ArrowLeft, CalendarClock, RefreshCw, ShieldCheck, Trophy } from 'lucide-react';
 import { samplingParticipant, type ParticipantBundle } from '../../lib/sampling';
 
@@ -60,6 +61,10 @@ export const SamplingParticipant = ({ token, onExit }: { token: string; onExit: 
         <button type="button" className="sampling-back" onClick={onExit} data-testid="sampling-participant-back">
           <ArrowLeft className="h-3.5 w-3.5" /> Back
         </button>
+
+        {/* M14 — a participant's own link (including from the member portal)
+            carries the same published Splash as the team link. */}
+        <SplashPublic surface={{ kind: 'participant', token }} />
 
         {loading && <p className="sampling-stage-note" data-testid="sampling-participant-loading">Opening your record…</p>}
 
