@@ -455,6 +455,8 @@ const sharingUi = src('src/components/Sampling/SamplingSharing.tsx');
 const portalUi = src('src/components/Sampling/SamplingPortal.tsx');
 const dashboardSrc = src('src/components/Dashboard.tsx');
 const appSrc = src('src/App.tsx');
+const setupUi = src('src/components/Sampling/SamplingSetup.tsx');
+const teamUi = src('src/components/Sampling/SamplingTeam.tsx');
 
 check('the reveal is animated in two deliberate beats',
   /OUTCOME_DELAY_MS\s*=\s*\d+/.test(teamSrc) && /setOutcomeStage\('outcome'\)/.test(teamSrc)
@@ -532,8 +534,8 @@ check('claims have their own table with one claim per draw',
   && /UNIQUE INDEX IF NOT EXISTS idx_sampling_claim_draw ON sampling_claims\(draw_id\)/.test(schemaSrc));
 check('a link expiry is a stored column with a live-database migration',
   /access_expires_at DATETIME/.test(schemaSrc) && /column: 'access_expires_at'/.test(platformSchema));
-check('the schema version records the participant milestone',
-  /VAULT_SCHEMA_VERSION = '2027-01-04-sampling-participants-invitations-v1'/.test(platformSchema));
+check('the schema version records the spinning milestone',
+  /VAULT_SCHEMA_VERSION = '2027-01-05-sampling-flexible-spinning-v1'/.test(platformSchema));
 check('the claim is written in the same transaction as the draw',
   /claim_policy <> 'none'/.test(serviceSrc) && /INSERT INTO sampling_claims/.test(serviceSrc));
 check('the claim rules keep fulfilment out of the participant path',
@@ -688,6 +690,128 @@ check('the standalone routes still exist and still render',
   && /SamplingJoin/.test(appSrc) && /SamplingParticipant/.test(appSrc));
 check('the portal styling follows the CodeRx palette, not a new one',
   /bg-emerald-700/.test(portalUi) && /border-emerald-100/.test(portalUi) && !/#7c3aed|purple-/.test(portalUi));
+
+// ===========================================================================
+section('16. M13 — flexible team spinning: rules, counter, blockers and approval');
+
+const spinSrc = src('functions/lib/sampling/spin.ts');
+const rulesUi = src('src/components/Sampling/SpinRulesEditor.tsx');
+const spinPanelUi = src('src/components/Sampling/SamplingSpinPanel.tsx');
+
+check('the rules are a versioned document with shipped defaults',
+  /version: 1/.test(spinSrc) && /anytime: false,/.test(spinSrc) && /maxSpins: null/.test(spinSrc)
+  && /conditionMode: 'all'/.test(spinSrc) && /conditions: \[\]/.test(spinSrc));
+check('the column default is the old behaviour, so existing games are untouched',
+  /spin_policy TEXT NOT NULL DEFAULT '\{"version":1,"anytime":false,"maxSpins":null,"conditionMode":"all","conditions":\[\]\}'/.test(schemaSrc));
+check('a broken or unknown stored policy falls back to turn order, never to something looser',
+  /parseStoredSpinPolicy/.test(spinSrc) && /catch \{ return DEFAULT_SPIN_POLICY; \}/.test(spinSrc));
+check('a zero, negative, fractional or oversized maximum is an error, never "unlimited"',
+  /value <= 0/.test(spinSrc) && /Math\.floor\(value\) !== value/.test(spinSrc) && /SPIN_LIMITS\.maxSpins/.test(spinSrc));
+check('a maximum beyond the number pool is refused with the pool named',
+  /cannot spin more than the \$\{options\.totalNumbers\}/.test(spinSrc));
+check('only conditions the engine can actually evaluate are accepted',
+  /SPIN_CONDITION_TYPES/.test(spinSrc) && !/previous_task_completed:/.test(spinSrc)
+  && /UNSUPPORTED_CONDITION_TYPES = \['previous_task_completed', 'answer_correct'\]/.test(spinSrc));
+check('an unsupported condition is refused by name rather than ignored',
+  /not supported by this game engine/.test(spinSrc));
+check('the waiting period is bounded and measured in seconds',
+  /minWaitSeconds: 5/.test(spinSrc) && /maxWaitSeconds: 3600/.test(spinSrc));
+check('ALL and ANY are the only two evaluation modes',
+  /conditionMode === 'any'\s*\n?\s*\? items\.some/.test(spinSrc) || /items\.some\(\(item\) => item\.satisfied\)/.test(spinSrc));
+check('the first spin is never blocked by a previous-spin condition',
+  /if \(facts\.lastDrawTurn === null\)/.test(spinSrc) && /First spin/.test(spinSrc));
+check('an organiser approval is bound to the team and the spin it authorises',
+  /granted_after_turn/.test(schemaSrc) && /consumed_draw_id/.test(schemaSrc)
+  && /liveSpinApproval/.test(serviceSrc));
+check('an approval is spent by the draw it authorised, inside the same batch',
+  /3b\. Spend the organiser approval/.test(serviceSrc) && /consumed_draw_id = \(SELECT d\.id FROM sampling_draws/.test(serviceSrc));
+check('the eligibility evaluator is the one authority for the route, the screen and the monitor',
+  /export const spinEligibility/.test(serviceSrc)
+  && (serviceSrc.match(/spinEligibility\(/g) || []).length >= 3);
+check('every reason code the specification names exists',
+  ['GAME_NOT_ACTIVE', 'TEAM_NOT_ELIGIBLE', 'WAITING_FOR_TURN', 'SPIN_LIMIT_REACHED',
+    'NO_NUMBERS_AVAILABLE', 'PREVIOUS_OUTCOME_PENDING', 'ORGANISER_APPROVAL_REQUIRED',
+    'ANOTHER_TEAM_SPIN_REQUIRED', 'WAITING_PERIOD_NOT_ELAPSED']
+    .every((code) => new RegExp(`'${code}'`).test(spinSrc)));
+check('the team limit is enforced inside the INSERT, not by a prior read',
+  /SELECT COUNT\(\*\) FROM sampling_draws sd\s*\n?\s*WHERE sd\.game_id = g\.id AND sd\.team_id = \?\) < \?/.test(serviceSrc));
+check('spin-anytime relaxes the turn guard and nothing else',
+  /\(\? = 1 OR g\.current_team_id = \?\)/.test(serviceSrc) && /\(\? = 1 OR current_team_id = \?\)/.test(serviceSrc));
+check('an out-of-turn spin leaves the organiser’s turn pointer alone',
+  /current_team_id = CASE WHEN \? = 1 THEN current_team_id ELSE \? END/.test(serviceSrc));
+check('the draw records the rules that were in force',
+  /anytime,\s*\n\s*spinCount: myDraws\.length \+ 1,/.test(serviceSrc));
+check('a retry is answered before eligibility, so a landed spin is never reported as refused',
+  /const replay = requestId \? await readDrawByKey/.test(routesSrc));
+check('the legacy snake_case codes survive for existing clients',
+  /case: legacyCode|code: terminal \? 'game_over' : legacyCode/.test(routesSrc) || /legacyCode/.test(routesSrc));
+check('only the organiser can save rules, and it is audited',
+  /spin-policy', async \(c: any\) => \{/.test(routesSrc) && /spin_policy_updated/.test(routesSrc)
+  && /auditOrganizer\(c, managed\.organizer, 'spin_policy_updated'/.test(routesSrc));
+check('a team link cannot reach the rules or the approval routes',
+  !/team\/:token\/spin-policy/.test(routesSrc) && !/team\/:token\/.*approval/.test(routesSrc));
+check('skipping a turn is refused when turn order is switched off',
+  /Turn order is switched off for this game/.test(serviceSrc));
+check('nothing in the engine ends a game because of a spin limit',
+  !/SPIN_LIMIT_REACHED[^]*?status = 'completed'/.test(serviceSrc)
+  && /Only the organiser can end or complete a game/.test(serviceSrc));
+
+// --- organiser UI
+check('the setup screen carries the flexible spinning editor',
+  /SpinRulesEditor/.test(setupUi) && /spinPolicy/.test(setupUi));
+check('the rules are sent at creation only when the organiser changed something',
+  /\.\.\.\(spinPolicy\.anytime \|\| spinPolicy\.maxSpins !== null \|\| spinPolicy\.conditions\.length/.test(setupUi));
+check('the editor offers spin-anytime, a limit and a limit value',
+  /data-testid="sampling-rules-anytime"/.test(rulesUi) && /data-testid="sampling-rules-limit-toggle"/.test(rulesUi)
+  && /data-testid="sampling-rules-limit"/.test(rulesUi));
+check('the maximum input only appears when the maximum is on',
+  /\{limitEnabled && \(/.test(rulesUi));
+check('every condition the engine supports is offered, and nothing else',
+  /previous_outcome_resolved/.test(rulesUi) && /organiser_approval/.test(rulesUi)
+  && /another_team_spun/.test(rulesUi) && /min_wait_seconds/.test(rulesUi)
+  && !/previous_task_completed|answer_correct/.test(rulesUi));
+check('the ALL/ANY choice appears only when there is a real choice to make',
+  /value\.conditions\.length > 1/.test(rulesUi) && /sampling-rules-mode-all/.test(rulesUi)
+  && /sampling-rules-mode-any/.test(rulesUi));
+check('the empty condition state is explained rather than left blank',
+  /data-testid="sampling-rules-empty"/.test(rulesUi));
+check('the organiser sees a plain-language summary before saving',
+  /data-testid="sampling-rules-summary"/.test(rulesUi) && /describePolicy/.test(rulesUi));
+check('the summary says completion belongs to the organiser',
+  /only you can end the game/.test(rulesUi));
+check('the monitor lets the organiser save, revert and see that rules are frozen',
+  /data-testid="sampling-spin-save"/.test(spinPanelUi) && /data-testid="sampling-spin-revert"/.test(spinPanelUi)
+  && /its rules are history/.test(spinPanelUi));
+check('the monitor shows each team’s count, state and blockers',
+  /sampling-spin-team-count-/.test(spinPanelUi) && /sampling-spin-team-state-/.test(spinPanelUi));
+check('approval is offered, withdrawn and named per team',
+  /sampling-spin-approve-/.test(spinPanelUi) && /sampling-spin-revoke-/.test(spinPanelUi));
+check('the monitor never offers to end the game itself',
+  !/sampling\.end\(/.test(spinPanelUi) && !/sampling\.archive\(/.test(spinPanelUi));
+check('the panel is mounted in the monitor above the sharing section',
+  /SamplingSpinPanel/.test(workspaceSrc) && /Flexible team spinning/.test(workspaceSrc));
+
+// --- team UI
+check('the team page shows its own spin counter and what remains',
+  /data-testid="sampling-team-spins"/.test(teamUi) && /data-testid="sampling-team-spin-count"/.test(teamUi)
+  && /data-testid="sampling-team-spin-remaining"/.test(teamUi));
+check('the team page lists the conditions that are still unmet',
+  /sampling-team-condition-/.test(teamUi) && /Waiting for all of these/.test(teamUi)
+  && /Waiting for one of these/.test(teamUi));
+check('the team page names a pending approval and counts down a waiting period',
+  /data-testid="sampling-team-approval"/.test(teamUi) && /data-testid="sampling-team-wait"/.test(teamUi));
+check('the spin button follows server eligibility, not just the turn flag',
+  /\{canSpin && !finished \? \(/.test(teamUi) && /spinState \? spinState\.eligible : Boolean\(bundle\.isMyTurn\)/.test(teamUi));
+check('the team cannot start an animation the server would refuse',
+  /const allowed = bundle \? \(bundle\.spin \? bundle\.spin\.eligible : bundle\.isMyTurn\) : false;/.test(teamUi));
+check('an anytime game never says “wait for your turn”',
+  /Wait for your turn/.test(teamUi) && /data-status=\{spinState\?\.anytime \? 'anytime' : 'mine'\}/.test(teamUi));
+check('the countdown hooks sit above the early returns, so hook order never changes',
+  teamUi.indexOf('const [waitLeft, setWaitLeft]') < teamUi.indexOf("if (phase === 'error' || !bundle)"));
+check('the team is reminded that only the organiser ends the game',
+  /Only the organiser ends the game/.test(teamUi));
+
+// ===========================================================================
 
 // ===========================================================================
 console.log(`\nSAMPLING UI TESTS: ${passed} passed, ${failures.length} failed`);

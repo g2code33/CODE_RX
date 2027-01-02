@@ -765,7 +765,7 @@ const main = async () => {
   // 2027-01-04: SAMPLING M10/M11 landed the participant and invitation tables
   // plus the registration policy columns, and moved the shared marker with them.
   check('schema version marker was advanced',
-    db.query("SELECT setting_value FROM system_settings WHERE setting_key = 'vault_schema_version'")[0].setting_value.includes('2027-01-04-sampling-participants-invitations-v1'));
+    db.query("SELECT setting_value FROM system_settings WHERE setting_key = 'vault_schema_version'")[0].setting_value.includes('2027-01-05-sampling-flexible-spinning-v1'));
   // Phase 20 adds the review section's own table: one row per answer, so a
   // client who changes their mind leaves a trail instead of overwriting.
   // Phase 20 adds the review table, the signature table and the message table:
@@ -807,12 +807,12 @@ const main = async () => {
   const businessTableCount = db.query(
     "SELECT COUNT(*) AS c FROM sqlite_master WHERE type='table' AND name LIKE 'business%'",
   )[0].c;
-  // SAMPLING M10/M11 add two more tables of its own (participants and
-  // invitations), so the sampling term is 4 (games, teams, draws, events)
-  // + 3 (Phase 2) + 1 (M3 claims) + 2 (M10/M11).
+  // SAMPLING M10/M11 added participants and invitations; M13 adds the spin
+  // approvals table, so the sampling term is 4 (games, teams, draws, events)
+  // + 3 (Phase 2) + 1 (M3 claims) + 2 (M10/M11) + 1 (M13 approvals).
   check('the 63 pre-existing tables are untouched and the later modules were added',
-    allTables.length === 63 + 11 + 3 + 64 + 10 + 1 + 1 + Number(businessTableCount),
-    `${allTables.length} user tables (63 base + 11 client + 3 inbox + 64 CGM + 10 sampling + 1 founders + 1 diagnostics + ${businessTableCount} business)`);
+    allTables.length === 63 + 11 + 3 + 64 + 11 + 1 + 1 + Number(businessTableCount),
+    `${allTables.length} user tables (63 base + 11 client + 3 inbox + 64 CGM + 11 sampling + 1 founders + 1 diagnostics + ${businessTableCount} business)`);
   check('the self-test has a table of its own to write to', allTables.includes('diagnostic_heartbeats'));
   check('the signature table hangs off the document, the client and the project',
     db.query('PRAGMA foreign_key_list(client_document_signatures)').length === 3);
@@ -846,12 +846,11 @@ const main = async () => {
   const samplingIndexes = db.query(
     `SELECT COUNT(*) AS c FROM sqlite_master WHERE type='index' AND name LIKE 'idx_sampling%'`,
   )[0].c;
-  // 2027-01-04: SAMPLING M10/M11 added five more indexes (participant game,
-  // participant team, the one-participation-per-member partial unique index, the
-  // invitation lookup and the discovery scan). The pin is maintained
+  // 2027-01-05: SAMPLING M13 adds one more index — the approval lookup that
+  // ties a decision to the spin it authorises. The pin is maintained
   // deliberately so a dropped index is caught rather than silently tolerated.
-  check('Sampling indexes enforce one number, one turn, one consignment, one claim and one participation per member',
-    Number(samplingIndexes) === 23, `${samplingIndexes} sampling indexes`);
+  check('Sampling indexes enforce one number, one turn, one consignment, one claim, one participation and one approval lookup',
+    Number(samplingIndexes) === 24, `${samplingIndexes} sampling indexes`);
 
   const portalDark = await request('GET', '/api/client/me', {});
   check('portal is dark until PHANTOM enables it (404)', portalDark.status === 404, `got ${portalDark.status}`);

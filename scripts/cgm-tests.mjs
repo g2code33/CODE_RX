@@ -4433,7 +4433,7 @@ check('the migration discipline is pinned: new SAFE_MIGRATIONS entries REQUIRE a
   // columns to `sampling_games` and bumped the shared version with them. The
   // pin below is the CURRENT stamp on purpose: any future migration must move
   // it in the same commit, which is exactly the discipline being tested.
-  && /VAULT_SCHEMA_VERSION = '2027-01-04-sampling-participants-invitations-v1'/.test(schemaSrc));
+  && /VAULT_SCHEMA_VERSION = '2027-01-05-sampling-flexible-spinning-v1'/.test(schemaSrc));
 
 // ---------------------------------------------------------------------------
 // 39. Re-choose: organizer asks, PHANTOM approves, the member starts fresh

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ArrowLeft, Dices, Minus, Plus, Sparkles, Trash2, Users } from 'lucide-react';
-import { sampling, type OrganizerGameBundle } from '../../lib/sampling';
+import { sampling, type OrganizerGameBundle, type SpinPolicy } from '../../lib/sampling';
+import { DEFAULT_SPIN_POLICY, SpinRulesEditor } from './SpinRulesEditor';
 
 /**
  * CODE Rx — Sampling: game setup.
@@ -37,6 +38,7 @@ export const SamplingSetup = ({ onCancel, onCreated }: {
   const [instructions, setInstructions] = useState('');
   const [names, setNames] = useState<string[]>(defaultNames(4));
   const [namesEdited, setNamesEdited] = useState(false);
+  const [spinPolicy, setSpinPolicy] = useState<SpinPolicy>(DEFAULT_SPIN_POLICY);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -96,6 +98,10 @@ export const SamplingSetup = ({ onCancel, onCreated }: {
         totalNumbers: Math.floor(totalValue),
         teamNames: names.map((name) => name.trim()),
         instructions: instructions.trim() || undefined,
+        // M13 — the rules are validated on the server before the game exists.
+        ...(spinPolicy.anytime || spinPolicy.maxSpins !== null || spinPolicy.conditions.length
+          ? { spinPolicy }
+          : {}),
       });
       onCreated(bundle);
     } catch (failure: any) {
@@ -215,6 +221,13 @@ export const SamplingSetup = ({ onCancel, onCreated }: {
                 )}
               </div>
             </div>
+
+            <SpinRulesEditor
+              value={spinPolicy}
+              onChange={setSpinPolicy}
+              totalNumbers={totalValid ? Math.floor(totalValue) : undefined}
+              disabled={busy}
+            />
 
             <div>
               <label className="sampling-label" htmlFor="sampling-instructions">Instructions <span className="font-semibold normal-case tracking-normal text-slate-400">(optional)</span></label>

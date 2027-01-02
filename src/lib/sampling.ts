@@ -106,6 +106,113 @@ export interface SamplingGameSummary {
   version: number;
   latestDraw: { number: number; teamId: number } | null;
   organizer?: string;
+  /** M13 — the spinning rules in force, as the server states them. */
+  spinning?: SpinningRulesView;
+}
+
+// ---------------------------------------------------------------------------
+// M13 — flexible team spinning
+// ---------------------------------------------------------------------------
+
+export type SpinConditionType =
+  | 'previous_outcome_resolved'
+  | 'organiser_approval'
+  | 'another_team_spun'
+  | 'min_wait_seconds';
+
+export type SpinConditionMode = 'all' | 'any';
+
+export type SpinCondition =
+  | { type: 'previous_outcome_resolved' }
+  | { type: 'organiser_approval' }
+  | { type: 'another_team_spun' }
+  | { type: 'min_wait_seconds'; seconds: number };
+
+/** What an organiser saves. The server validates every field again. */
+export interface SpinPolicy {
+  anytime: boolean;
+  maxSpins: number | null;
+  conditionMode: SpinConditionMode;
+  conditions: SpinCondition[];
+}
+
+export type SpinReasonCode =
+  | 'GAME_NOT_ACTIVE'
+  | 'TEAM_NOT_ELIGIBLE'
+  | 'WAITING_FOR_TURN'
+  | 'SPIN_LIMIT_REACHED'
+  | 'NO_NUMBERS_AVAILABLE'
+  | 'PREVIOUS_OUTCOME_PENDING'
+  | 'ORGANISER_APPROVAL_REQUIRED'
+  | 'ANOTHER_TEAM_SPIN_REQUIRED'
+  | 'WAITING_PERIOD_NOT_ELAPSED';
+
+export interface SpinConditionResult {
+  type: SpinConditionType;
+  label: string;
+  satisfied: boolean;
+  detail: string;
+  waitSeconds?: number;
+}
+
+/** The rules as the server states them, for anybody who can see the game. */
+export interface SpinningRulesView {
+  anytime: boolean;
+  maxSpins: number | null;
+  conditionMode: SpinConditionMode;
+  conditions: Array<{ type: SpinConditionType; label: string; seconds?: number }>;
+  summary: string;
+}
+
+/** The eligibility block on the team screen. */
+export interface SpinEligibilityView {
+  policy: SpinningRulesView;
+  eligible: boolean;
+  code: SpinReasonCode | null;
+  message: string | null;
+  reasons: Array<{ code: SpinReasonCode; message: string }>;
+  spinCount: number;
+  maxSpins: number | null;
+  remaining: number | null;
+  exhausted: boolean;
+  anytime: boolean;
+  isMyTurn: boolean;
+  turnRequired: boolean;
+  firstSpin: boolean;
+  conditionMode: SpinConditionMode;
+  conditions: SpinConditionResult[];
+  retryAfterSeconds: number | null;
+  approvalRequired: boolean;
+  approvalPending: boolean;
+  poolRemaining: number;
+  gameStatus: SamplingGameStatus;
+  reasonLabel: string | null;
+}
+
+/** The organiser's per-team spin state. */
+export interface TeamSpinState {
+  count: number;
+  maxSpins: number | null;
+  remaining: number | null;
+  exhausted: boolean;
+  eligible: boolean;
+  code: SpinReasonCode | null;
+  reasonLabel: string | null;
+  message: string | null;
+  conditions: SpinConditionResult[];
+  approvalRequired: boolean;
+  approvalPending: boolean;
+  retryAfterSeconds: number | null;
+}
+
+export interface SpinningSummary {
+  teams: number;
+  eligible: number;
+  exhausted: number;
+  awaitingConditions: number;
+  allExhausted: boolean;
+  gameStillRunning: boolean;
+  completion: string;
 }
 
 export interface SamplingTeamSummary {
@@ -121,6 +228,8 @@ export interface SamplingTeamSummary {
   tokenSealed?: boolean;
   accessExpiresAt?: string | null;
   accessExpired?: boolean;
+  /** M13 — only the organiser's snapshot carries this. */
+  spin?: TeamSpinState | null;
 }
 
 export interface SamplingDraw {
@@ -213,6 +322,11 @@ export interface OrganizerGameBundle {
   claims?: {
     summary: ClaimsSummary;
     latest: OrganizerClaimView[];
+  };
+  /** M13 — rules plus each team's counters and the honest exhaustion summary. */
+  spinning?: {
+    policy: SpinningRulesView;
+    summary: SpinningSummary;
   };
 }
 
@@ -540,6 +654,8 @@ export interface TeamGameBundle {
   }>;
   draws: SamplingDraw[];
   isMyTurn: boolean;
+  /** M13 — counters, rules and exactly which conditions remain. */
+  spin?: SpinEligibilityView;
   consignments?: TeamConsignmentProjection;
   /** This team's own claims — never another team's. */
   claims?: ParticipantClaim[];
@@ -638,6 +754,7 @@ export const sampling = {
     totalNumbers: number;
     teamNames: string[];
     instructions?: string;
+    spinPolicy?: SpinPolicy;
   }) => memberRequest<OrganizerGameBundle>('/api/sampling/games', { method: 'POST', body }),
   game: (id: number) => memberRequest<OrganizerGameBundle>(`/api/sampling/games/${id}`),
   history: (id: number) => memberRequest<{ events: SamplingEvent[] }>(`/api/sampling/games/${id}/history`),
@@ -669,6 +786,22 @@ export const sampling = {
     defaultConsignmentVisibility?: ConsignmentVisibility;
     gameMode?: 'competitive' | 'fair_selection';
   }) => memberRequest<OrganizerGameBundle>(`/api/sampling/games/${id}/settings`, { method: 'PATCH', body: patch }),
+
+  /** M13 — save the spinning rules; the server validates and audits them. */
+  setSpinPolicy: (id: number, policy: SpinPolicy) =>
+    memberRequest<OrganizerGameBundle>(`/api/sampling/games/${id}/spin-policy`, { method: 'PATCH', body: policy }),
+  approveSpin: (id: number, teamId: number) =>
+    memberRequest<{
+      approval: {
+        id: number; teamId: number; teamName: string; afterTurn: number;
+        grantedAt: string; grantedBy: string; created: boolean;
+      };
+      bundle: OrganizerGameBundle;
+    }>(`/api/sampling/games/${id}/teams/${teamId}/spin-approval`, { method: 'POST', body: {} }),
+  revokeSpinApproval: (id: number, teamId: number) =>
+    memberRequest<{ revoked: number; bundle: OrganizerGameBundle }>(
+      `/api/sampling/games/${id}/teams/${teamId}/spin-approval/revoke`, { method: 'POST', body: {} },
+    ),
 
   // --- consignment studio -------------------------------------------------
   consignmentBoard: (id: number) => memberRequest<ConsignmentBoard>(`/api/sampling/games/${id}/consignments`),

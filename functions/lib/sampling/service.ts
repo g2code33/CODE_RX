@@ -16,6 +16,20 @@
 
 import type { Context } from 'hono';
 import type { Env } from '../../env';
+import {
+  DEFAULT_SPIN_POLICY,
+  REASON_LABEL,
+  parseStoredSpinPolicy,
+  parseSpinPolicyInput as parseSpinPolicyInputValue,
+  spinPolicyView,
+  conditionReasonCode,
+  evaluateConditions,
+  type ConditionMode,
+  type ConditionResult,
+  type SpinConditionType,
+  type SpinPolicy,
+  type SpinReasonCode,
+} from './spin';
 import { audit as platformAudit } from '../vault';
 import { openTeamToken, sealTeamToken, teamTokenHash } from './tokens';
 import {
@@ -106,6 +120,8 @@ export interface GameRow {
   max_participants?: number | null;
   requires_approval?: number | null;
   registration_closed?: number | null;
+  // M13 — flexible team spinning (see sampling/spin.ts for the rules).
+  spin_policy?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -580,6 +596,240 @@ export const setTeamAccessExpiry = async (
 };
 
 // ---------------------------------------------------------------------------
+// M13 — flexible team spinning
+// ---------------------------------------------------------------------------
+// ONE evaluator answers "may this team spin now?" for the team screen, the spin
+// route and the organiser monitor. It reads only authoritative game state: the
+// game row, the team rows, the draw history and the approval table. A browser
+// cannot vote on any of it.
+
+export const spinPolicyOf = (game: GameRow): SpinPolicy =>
+  parseStoredSpinPolicy(game.spin_policy ?? null);
+
+/** D1 stores DATETIME as UTC 'YYYY-MM-DD HH:MM:SS'; parse it as UTC, always. */
+const utcMs = (value: string | null | undefined): number | null => {
+  if (!value) return null;
+  const text = String(value).trim();
+  const iso = text.includes('T') ? text : `${text.replace(' ', 'T')}Z`;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+export interface SpinApprovalRow {
+  id: number;
+  game_id: number;
+  team_id: number;
+  granted_after_turn: number;
+  granted_by_user_id: number | null;
+  granted_by_label: string;
+  granted_at: string;
+  consumed_draw_id: number | null;
+  consumed_at: string | null;
+  revoked_at: string | null;
+}
+
+/** The live approval for the spin that follows `afterTurn`, if there is one. */
+export const liveSpinApproval = (
+  db: D1Database,
+  gameId: number,
+  teamId: number,
+  afterTurn: number,
+): Promise<SpinApprovalRow | null> =>
+  oneRow<SpinApprovalRow>(db.prepare(
+    `SELECT * FROM sampling_spin_approvals
+      WHERE game_id = ? AND team_id = ? AND granted_after_turn = ?
+        AND consumed_draw_id IS NULL AND revoked_at IS NULL
+      ORDER BY id DESC LIMIT 1`,
+  ).bind(gameId, teamId, afterTurn));
+
+export type SpinApprovalResult =
+  | { ok: true; approval: SpinApprovalRow; created: boolean }
+  | { ok: false; message: string; status: 400 | 409 };
+
+/**
+ * Grants approval for the NEXT spin only. It is keyed to the team's current
+ * last spin, so once that spin happens the approval is spent — it can never be
+ * reused for a later turn, and a stale approval cannot silently authorise one.
+ */
+export const grantSpinApproval = async (
+  db: D1Database,
+  game: GameRow,
+  team: TeamRow,
+  actor: { userId: number | null; label: string },
+): Promise<SpinApprovalResult> => {
+  if (game.archived_at) return { ok: false, message: 'This game is archived.', status: 409 };
+  if (game.status !== 'active' && game.status !== 'paused') {
+    return { ok: false, message: 'Approve spins while the game is in play.', status: 409 };
+  }
+  if (team.status === 'revoked') return { ok: false, message: 'That team link is revoked.', status: 409 };
+
+  const gameId = Number(game.id);
+  const teamId = Number(team.id);
+  const last = await oneRow<{ turn_index: number | null }>(db.prepare(
+    'SELECT MAX(turn_index) AS turn_index FROM sampling_draws WHERE game_id = ? AND team_id = ?',
+  ).bind(gameId, teamId));
+  const afterTurn = last?.turn_index === null || last?.turn_index === undefined ? -1 : Number(last.turn_index);
+
+  const existing = await liveSpinApproval(db, gameId, teamId, afterTurn);
+  if (existing) return { ok: true, approval: existing, created: false };
+
+  const result = await db.prepare(
+    `INSERT INTO sampling_spin_approvals
+       (game_id, team_id, granted_after_turn, granted_by_user_id, granted_by_label, granted_at)
+     VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+  ).bind(gameId, teamId, afterTurn, actor.userId, actor.label.slice(0, 160)).run();
+
+  const approval = await oneRow<SpinApprovalRow>(
+    db.prepare('SELECT * FROM sampling_spin_approvals WHERE id = ?').bind(Number(result.meta?.last_row_id)),
+  );
+  if (!approval) return { ok: false, message: 'The approval could not be recorded.', status: 409 };
+  return { ok: true, approval, created: true };
+};
+
+export const revokeSpinApproval = async (
+  db: D1Database,
+  gameId: number,
+  teamId: number,
+): Promise<number> => {
+  const result = await db.prepare(
+    `UPDATE sampling_spin_approvals
+        SET revoked_at = CURRENT_TIMESTAMP
+      WHERE game_id = ? AND team_id = ? AND consumed_draw_id IS NULL AND revoked_at IS NULL`,
+  ).bind(gameId, teamId).run();
+  return Number(result.meta?.changes || 0);
+};
+
+export interface SpinEligibilityView {
+  policy: ReturnType<typeof spinPolicyView>;
+  eligible: boolean;
+  code: SpinReasonCode | null;
+  message: string | null;
+  reasons: Array<{ code: SpinReasonCode; message: string }>;
+  spinCount: number;
+  maxSpins: number | null;
+  remaining: number | null;
+  exhausted: boolean;
+  anytime: boolean;
+  isMyTurn: boolean;
+  turnRequired: boolean;
+  firstSpin: boolean;
+  conditionMode: ConditionMode;
+  conditions: ConditionResult[];
+  retryAfterSeconds: number | null;
+  approvalRequired: boolean;
+  approvalPending: boolean;
+  poolRemaining: number;
+}
+
+export const spinEligibility = async (
+  db: D1Database,
+  game: GameRow,
+  team: TeamRow,
+  options: { teams?: TeamRow[]; draws?: DrawRow[]; nowMs?: number } = {},
+): Promise<SpinEligibilityView> => {
+  const policy = spinPolicyOf(game);
+  const gameId = Number(game.id);
+  const teamId = Number(team.id);
+  const draws = options.draws ?? await getDraws(db, gameId);
+  const mine = draws.filter((draw) => Number(draw.team_id) === teamId);
+  const last = mine.length ? mine[mine.length - 1] : null;
+  const spinCount = mine.length;
+  const maxSpins = policy.maxSpins;
+  const remaining = maxSpins === null ? null : Math.max(0, maxSpins - spinCount);
+  const poolRemaining = Math.max(0, Number(game.total_numbers) - Number(game.drawn_count));
+  const isMyTurn = Number(game.current_team_id) === teamId;
+  const turnRequired = !policy.anytime;
+
+  const needsApprovalCondition = policy.conditions.some((condition) => condition.type === 'organiser_approval');
+  let approval: { id: number; grantedAtMs: number } | null = null;
+  let pendingClaims = 0;
+  if (last && policy.conditions.some((condition) => condition.type === 'previous_outcome_resolved')) {
+    const row = await oneRow<{ open: number }>(db.prepare(
+      // "Open" means the TEAM has not settled the outcome yet. A claimed
+      // reward is the team's own action completed — what happens at the desk
+      // afterwards belongs to the claims engine (M3/M4), not to the spin rules.
+      `SELECT COUNT(*) AS open FROM sampling_claims
+        WHERE game_id = ? AND draw_id = ? AND status IN ('pending','disputed')`,
+    ).bind(gameId, Number(last.id)));
+    pendingClaims = Number(row?.open || 0);
+  }
+  if (last && needsApprovalCondition) {
+    const row = await liveSpinApproval(db, gameId, teamId, Number(last.turn_index));
+    if (row) approval = { id: Number(row.id), grantedAtMs: utcMs(row.granted_at) ?? 0 };
+  }
+
+  const evaluation = evaluateConditions(policy, {
+    lastDrawTurn: last ? Number(last.turn_index) : null,
+    lastDrawAtMs: last ? utcMs(last.drawn_at) : null,
+    nowMs: options.nowMs ?? Date.now(),
+    pendingClaims,
+    anotherTeamSpunSince: last
+      ? draws.some((draw) => Number(draw.team_id) !== teamId && Number(draw.turn_index) > Number(last.turn_index))
+      : false,
+    approval,
+  });
+
+  const reasons: Array<{ code: SpinReasonCode; message: string }> = [];
+  const push = (code: SpinReasonCode, message: string) => {
+    if (!reasons.some((entry) => entry.code === code)) reasons.push({ code, message });
+  };
+
+  if (team.status === 'revoked') {
+    push('TEAM_NOT_ELIGIBLE', 'This team link has been revoked by the organiser.');
+  }
+  if (game.status !== 'active') {
+    push('GAME_NOT_ACTIVE', game.status === 'paused'
+      ? 'The organiser paused the game. Hold tight.'
+      : game.status === 'draft' ? 'The game has not started yet.' : 'The game is not in play.');
+  }
+  if (turnRequired && game.status === 'active' && !isMyTurn) {
+    push('WAITING_FOR_TURN', 'It is another team’s turn.');
+  }
+  if (maxSpins !== null && spinCount >= maxSpins) {
+    push('SPIN_LIMIT_REACHED', `This team has used all ${maxSpins} of its spins.`);
+  }
+  if (poolRemaining <= 0) {
+    push('NO_NUMBERS_AVAILABLE', 'Every number has been drawn.');
+  }
+  if (!evaluation.satisfied) {
+    for (const item of evaluation.items) {
+      if (item.satisfied) continue;
+      push(conditionReasonCode(item.type as SpinConditionType), item.detail);
+    }
+  }
+
+  const code = reasons.length ? reasons[0].code : null;
+  return {
+    policy: spinPolicyView(policy),
+    eligible: reasons.length === 0,
+    code,
+    message: reasons.length ? reasons[0].message : null,
+    reasons,
+    spinCount,
+    maxSpins,
+    remaining,
+    exhausted: maxSpins !== null && spinCount >= maxSpins,
+    anytime: policy.anytime,
+    isMyTurn,
+    turnRequired,
+    firstSpin: evaluation.firstSpin,
+    conditionMode: policy.conditionMode,
+    conditions: evaluation.items,
+    retryAfterSeconds: evaluation.retryAfterSeconds,
+    approvalRequired: needsApprovalCondition,
+    approvalPending: needsApprovalCondition && !approval,
+    poolRemaining,
+  };
+};
+
+/** The team-facing block: their counters, the rules, and exactly what is left. */
+export const teamSpinView = (game: GameRow, eligibility: SpinEligibilityView) => ({
+  ...eligibility,
+  gameStatus: game.status,
+  reasonLabel: eligibility.code ? REASON_LABEL[eligibility.code] : null,
+});
+
+// ---------------------------------------------------------------------------
 // Snapshots (what the two frontends receive)
 // ---------------------------------------------------------------------------
 
@@ -597,6 +847,21 @@ export interface TeamSnapshot {
   tokenSealed?: boolean;
   accessExpiresAt?: string | null;
   accessExpired?: boolean;
+  /** M13 — only the organiser snapshot fills this in. */
+  spin?: {
+    count: number;
+    maxSpins: number | null;
+    remaining: number | null;
+    exhausted: boolean;
+    eligible: boolean;
+    code: SpinReasonCode | null;
+    reasonLabel: string | null;
+    message: string | null;
+    conditions: ConditionResult[];
+    approvalRequired: boolean;
+    approvalPending: boolean;
+    retryAfterSeconds: number | null;
+  } | null;
 }
 
 export interface DrawSnapshot {
@@ -651,6 +916,8 @@ export const gamePublicState = (game: GameRow, teams: TeamRow[], draws: DrawRow[
     requireConsignments: Boolean(Number(game.require_consignments || 0)),
     defaultConsignmentVisibility: normaliseVisibility(game.default_consignment_visibility),
     gameMode: gameModeOf(game),
+    // M13 — the rules, stated for everybody who can see the game. No internals.
+    spinning: spinPolicyView(spinPolicyOf(game)),
     totalNumbers: Number(game.total_numbers),
     teamCount: Number(game.team_count),
     turn: Number(game.current_turn),
@@ -736,6 +1003,19 @@ export interface OrganizerGameBundle {
     summary: Awaited<ReturnType<typeof claimsSummary>>;
     latest: OrganizerClaimView[];
   };
+  /** M13 — the rules, each team's counters, and whether anything has run out. */
+  spinning: {
+    policy: ReturnType<typeof spinPolicyView>;
+    summary: {
+      teams: number;
+      eligible: number;
+      exhausted: number;
+      awaitingConditions: number;
+      allExhausted: boolean;
+      gameStillRunning: boolean;
+      completion: string;
+    };
+  };
 }
 
 /** The full organizer view, with each team's live link. */
@@ -754,6 +1034,9 @@ export const organizerBundle = async (
     organizerClaimViews(env.DB, Number(game.id), 12),
   ]);
   const snapshots = teamSnapshots(teams, draws);
+  // M13 — one evaluation per team, from the same rows the monitor already read.
+  const policy = spinPolicyOf(game);
+  const spinStates = await Promise.all(teams.map((team) => spinEligibility(env.DB, game, team, { teams, draws })));
   const withLinks: TeamSnapshot[] = [];
   for (const snapshot of snapshots) {
     const row = teams.find((team) => Number(team.id) === snapshot.id);
@@ -766,6 +1049,8 @@ export const organizerBundle = async (
         sealed = true;
       }
     }
+    const index = snapshots.findIndex((entry) => entry.id === snapshot.id);
+    const spin = index >= 0 ? spinStates[index] : null;
     withLinks.push({
       ...snapshot,
       link,
@@ -773,6 +1058,20 @@ export const organizerBundle = async (
       tokenSealed: sealed,
       accessExpiresAt: row?.access_expires_at ?? null,
       accessExpired: isExpired(row?.access_expires_at ?? null),
+      spin: spin ? {
+        count: spin.spinCount,
+        maxSpins: spin.maxSpins,
+        remaining: spin.remaining,
+        exhausted: spin.exhausted,
+        eligible: spin.eligible,
+        code: spin.code,
+        reasonLabel: spin.code ? REASON_LABEL[spin.code] : null,
+        message: spin.message,
+        conditions: spin.conditions,
+        approvalRequired: spin.approvalRequired,
+        approvalPending: spin.approvalPending,
+        retryAfterSeconds: spin.retryAfterSeconds,
+      } : null,
     });
   }
   return {
@@ -789,6 +1088,27 @@ export const organizerBundle = async (
       lockReason: consignmentLockReason(game),
     },
     claims: { summary: claimSummary, latest: latestClaims },
+    // M13 — what the organiser needs to run flexible spinning, and nothing that
+    // would let the monitor end a game on its own.
+    spinning: {
+      policy: spinPolicyView(policy),
+      summary: {
+        teams: spinStates.length,
+        eligible: spinStates.filter((state) => state.eligible).length,
+        exhausted: spinStates.filter((state) => state.exhausted).length,
+        awaitingConditions: spinStates.filter((state) => state.code
+          && state.code !== 'WAITING_FOR_TURN'
+          && state.code !== 'SPIN_LIMIT_REACHED'
+          && state.code !== 'GAME_NOT_ACTIVE'
+          && state.code !== 'NO_NUMBERS_AVAILABLE').length,
+        allExhausted: policy.maxSpins !== null
+          && spinStates.length > 0
+          && spinStates.every((state) => state.exhausted),
+        gameStillRunning: game.status === 'active',
+        // Said plainly in the payload: the limits are information, not a verdict.
+        completion: 'Only the organiser can end or complete a game.',
+      },
+    },
   };
 };
 
@@ -801,6 +1121,9 @@ export const teamBundle = async (
 ) => {
   const [teams, draws] = await Promise.all([getTeams(env.DB, Number(game.id)), getDraws(env.DB, Number(game.id))]);
   const snapshots = teamSnapshots(teams, draws);
+  // M13 — the same evaluator the spin route enforces, so the screen and the
+  // server can never disagree about whether this team may spin.
+  const eligibility = await spinEligibility(env.DB, game, team, { teams, draws });
   const mine = snapshots.find((entry) => entry.id === Number(team.id));
   const isMyTurn = game.status === 'active' && Number(game.current_team_id) === Number(team.id);
   const visible: TeamVisibleTeam[] = snapshots.map((entry) => ({
@@ -828,6 +1151,8 @@ export const teamBundle = async (
     teams: visible,
     draws: drawSnapshots(draws, teams),
     isMyTurn,
+    // M13 — counters, rules and exactly which conditions remain.
+    spin: teamSpinView(game, eligibility),
     // The consignment projection: public ones on the board, revealed ones on
     // numbers already drawn, and nothing else — hidden content never enters the
     // payload, so it cannot be read from the page source either.
@@ -915,9 +1240,18 @@ export const createGame = async (
 
 export type DrawOutcome =
   | { ok: true; draw: DrawRow; replayed: boolean; game: GameRow; team: TeamRow }
-  | { ok: false; code: 'not_active' | 'not_your_turn' | 'no_numbers' | 'revoked' | 'conflict' | 'game_over'; message: string };
+  | {
+    ok: false;
+    code: 'not_active' | 'not_your_turn' | 'no_numbers' | 'revoked' | 'conflict' | 'game_over'
+      | 'limit' | 'conditions' | 'not_eligible';
+    message: string;
+    /** M13 — what to tell the team, and when to try again. */
+    reason?: SpinReasonCode;
+    retryAfterSeconds?: number | null;
+    conditions?: ConditionResult[];
+  };
 
-const readDrawByKey = (db: D1Database, gameId: number, key: string): Promise<DrawRow | null> =>
+export const readDrawByKey = (db: D1Database, gameId: number, key: string): Promise<DrawRow | null> =>
   oneRow<DrawRow>(db.prepare(
     'SELECT * FROM sampling_draws WHERE game_id = ? AND idempotency_key = ? LIMIT 1',
   ).bind(gameId, key));
@@ -957,6 +1291,29 @@ export const drawNumber = async (
     return { ok: false, code: 'revoked', message: 'This team link has been revoked by the organizer.' };
   }
 
+  // M13 — the rules that are not about turn order. They are re-checked inside
+  // the write (see the batch below) so a race cannot slip past them; this first
+  // pass exists so the team is told WHY, in words, instead of "try again".
+  const policy = spinPolicyOf(input.game);
+  const preflight = await spinEligibility(db, input.game, input.team, { teams: input.teams });
+  if (!preflight.eligible) {
+    const blocking = preflight.reasons.find((reason) => reason.code !== 'WAITING_FOR_TURN');
+    if (blocking) {
+      const code = blocking.code === 'SPIN_LIMIT_REACHED' ? 'limit'
+        : blocking.code === 'NO_NUMBERS_AVAILABLE' ? 'no_numbers'
+          : blocking.code === 'TEAM_NOT_ELIGIBLE' ? 'not_eligible'
+            : 'conditions';
+      return {
+        ok: false,
+        code,
+        message: blocking.message,
+        reason: blocking.code,
+        retryAfterSeconds: preflight.retryAfterSeconds,
+        conditions: preflight.conditions,
+      };
+    }
+  }
+
   for (let attempt = 0; attempt < 6; attempt += 1) {
     const game = await getGame(db, gameId);
     if (!game) return { ok: false, code: 'game_over', message: 'This game no longer exists.' };
@@ -964,7 +1321,8 @@ export const drawNumber = async (
     if (game.status === 'ended') return { ok: false, code: 'game_over', message: 'The organizer ended this game.' };
     if (game.status === 'paused') return { ok: false, code: 'not_active', message: 'The organizer paused the game. Hold tight.' };
     if (game.status !== 'active') return { ok: false, code: 'not_active', message: 'The game has not started yet.' };
-    if (Number(game.current_team_id) !== teamId) {
+    const anytime = spinPolicyOf(game).anytime;
+    if (!anytime && Number(game.current_team_id) !== teamId) {
       return { ok: false, code: 'not_your_turn', message: 'It is not your turn yet.' };
     }
 
@@ -983,6 +1341,9 @@ export const drawNumber = async (
     }
 
     const turn = Number(game.current_turn);
+    const maxSpins = spinPolicyOf(game).maxSpins;
+    const myDraws = draws.filter((draw) => Number(draw.team_id) === teamId);
+    const lastSpinTurn = myDraws.length ? Number(myDraws[myDraws.length - 1].turn_index) : -1;
     const currentPosition = Number(teams.find((entry) => Number(entry.id) === teamId)?.position || 0);
     const nextPosition = nextTeamPosition(currentPosition, teams.length);
     const nextTeam = teams.find((entry) => Number(entry.position) === nextPosition) || null;
@@ -1005,12 +1366,19 @@ export const drawNumber = async (
            FROM sampling_games g
           WHERE g.id = ?
             AND g.status = 'active'
-            AND g.current_team_id = ?
+            AND (? = 1 OR g.current_team_id = ?)
             AND g.current_turn = ?
+            AND (? IS NULL OR (SELECT COUNT(*) FROM sampling_draws sd
+                                WHERE sd.game_id = g.id AND sd.team_id = ?) < ?)
             AND NOT EXISTS (SELECT 1 FROM sampling_draws d WHERE d.game_id = g.id AND d.number = ?)
             AND NOT EXISTS (SELECT 1 FROM sampling_draws d WHERE d.game_id = g.id AND d.turn_index = g.current_turn)
             AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM sampling_draws d WHERE d.game_id = g.id AND d.idempotency_key = ?))`,
-      ).bind(teamId, number, key || null, gameId, teamId, turn, number, key || null, key || null),
+      ).bind(
+        teamId, number, key || null, gameId,
+        anytime ? 1 : 0, teamId, turn,
+        maxSpins, teamId, maxSpins,
+        number, key || null, key || null,
+      ),
 
       // 1b. The claim, if this number carries a claimable consignment. It is
       //     created in the SAME transaction as the draw, so a drawn reward can
@@ -1037,14 +1405,26 @@ export const drawNumber = async (
         `UPDATE sampling_games
             SET current_turn = current_turn + 1,
                 drawn_count = drawn_count + 1,
-                current_team_id = ?,
+                current_team_id = CASE WHEN ? = 1 THEN current_team_id ELSE ? END,
                 status = ?,
                 completed_at = CASE WHEN ? = 'completed' THEN CURRENT_TIMESTAMP ELSE completed_at END,
                 version = version + 1,
                 updated_at = CURRENT_TIMESTAMP
-          WHERE id = ? AND status = 'active' AND current_team_id = ? AND current_turn = ?
+          WHERE id = ? AND status = 'active'
+            AND (? = 1 OR current_team_id = ?)
+            AND current_turn = ?
             AND EXISTS (SELECT 1 FROM sampling_draws d WHERE d.game_id = sampling_games.id AND d.turn_index = ?)`,
-      ).bind(nextTeam ? Number(nextTeam.id) : null, nextStatus, nextStatus, gameId, teamId, turn, turn),
+      ).bind(
+        anytime ? 1 : 0,
+        nextTeam ? Number(nextTeam.id) : null,
+        nextStatus,
+        nextStatus,
+        gameId,
+        anytime ? 1 : 0,
+        teamId,
+        turn,
+        turn,
+      ),
 
       // 3. Team counters — same guard.
       db.prepare(
@@ -1052,6 +1432,18 @@ export const drawNumber = async (
             SET draw_count = draw_count + 1, last_draw_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
           WHERE id = ? AND EXISTS (SELECT 1 FROM sampling_draws d WHERE d.game_id = ? AND d.turn_index = ?)`,
       ).bind(teamId, gameId, turn),
+
+      // 3b. Spend the organiser approval that authorised THIS spin. Keyed to
+      //     the team's previous spin, so it cannot drift forward, and only
+      //     marked when the draw above really landed.
+      db.prepare(
+        `UPDATE sampling_spin_approvals
+            SET consumed_draw_id = (SELECT d.id FROM sampling_draws d WHERE d.game_id = ? AND d.turn_index = ?),
+                consumed_at = CURRENT_TIMESTAMP
+          WHERE game_id = ? AND team_id = ? AND granted_after_turn = ?
+            AND consumed_draw_id IS NULL AND revoked_at IS NULL
+            AND EXISTS (SELECT 1 FROM sampling_draws d WHERE d.game_id = ? AND d.turn_index = ?)`,
+      ).bind(gameId, turn, gameId, teamId, lastSpinTurn, gameId, turn),
 
       // 4. The game's own history entry — same guard.
       db.prepare(
@@ -1061,7 +1453,21 @@ export const drawNumber = async (
       ).bind(
         gameId,
         input.team.name.slice(0, 160),
-        JSON.stringify({ number, turn: turn + 1, teamId, teamName: input.team.name }),
+        JSON.stringify({
+          number,
+          turn: turn + 1,
+          teamId,
+          teamName: input.team.name,
+          anytime,
+          spinCount: myDraws.length + 1,
+          maxSpins,
+          ...(policy.conditions.length
+            ? {
+              conditions: policy.conditions.map((condition) => condition.type),
+              conditionMode: policy.conditionMode,
+            }
+            : {}),
+        }),
         gameId,
         turn,
       ),
@@ -1093,8 +1499,23 @@ export const drawNumber = async (
     if (after.status === 'paused') return { ok: false, code: 'not_active', message: 'The organizer paused the game. Hold tight.' };
     if (after.status === 'completed') return { ok: false, code: 'game_over', message: 'This game is complete — every number has been drawn.' };
     if (after.status === 'ended') return { ok: false, code: 'game_over', message: 'The organizer ended this game.' };
-    if (Number(after.current_team_id) !== teamId) {
+    if (!spinPolicyOf(after).anytime && Number(after.current_team_id) !== teamId) {
       return { ok: false, code: 'not_your_turn', message: 'It is not your turn yet.' };
+    }
+    // M13 — the refusal may have been the team's own limit (a concurrent
+    // request took the last allowed spin). Say so instead of "try again".
+    const limit = spinPolicyOf(after).maxSpins;
+    if (limit !== null) {
+      const afterDraws = await getDraws(db, gameId);
+      const count = afterDraws.filter((draw) => Number(draw.team_id) === teamId).length;
+      if (count >= limit) {
+        return {
+          ok: false,
+          code: 'limit',
+          message: `This team has used all ${limit} of its spins.`,
+          reason: 'SPIN_LIMIT_REACHED',
+        };
+      }
     }
     // The only remaining explanation is a number collision: pick again.
   }
@@ -1191,6 +1612,15 @@ export const skipTurn = async (
   const game = await getGame(db, gameId);
   if (!game) return { ok: false, message: 'That game could not be found.', status: 409 };
   if (game.status !== 'active') return { ok: false, message: 'Only a game in play has a turn to skip.', status: 409 };
+  // M13 — skipping is a turn-order control. With turn order switched off there
+  // is no turn to skip, so the action is refused rather than pretend to work.
+  if (spinPolicyOf(game).anytime) {
+    return {
+      ok: false,
+      message: 'Turn order is switched off for this game — every team spins for itself, so there is no turn to skip.',
+      status: 409,
+    };
+  }
   if (Number(expectedTurn) !== Number(game.current_turn)) {
     return { ok: false, message: 'The board moved. Check the current team and try again.', status: 409 };
   }
@@ -1422,6 +1852,35 @@ export const updateGameSettings = async (
     `UPDATE sampling_games SET ${updates.join(', ')}, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
   ).bind(...values, Number(game.id)).run();
   return { ok: true, game: (await getGame(db, Number(game.id))) as GameRow };
+};
+
+// ---------------------------------------------------------------------------
+// M13 — saving the spinning rules
+// ---------------------------------------------------------------------------
+
+export type SpinPolicySaveResult =
+  | { ok: true; game: GameRow; policy: SpinPolicy }
+  | { ok: false; message: string; status: 400 | 409 };
+
+export const updateSpinPolicy = async (
+  db: D1Database,
+  game: GameRow,
+  raw: unknown,
+): Promise<SpinPolicySaveResult> => {
+  if (game.archived_at) return { ok: false, message: 'This game is archived. Its rules are history.', status: 409 };
+  if (game.status === 'completed' || game.status === 'ended') {
+    return { ok: false, message: 'This game has finished — its rules can no longer change.', status: 409 };
+  }
+  const parsed = parseSpinPolicyInputValue(raw, { totalNumbers: Number(game.total_numbers) });
+  if (!parsed.ok) return { ok: false, message: parsed.error, status: 400 };
+
+  await db.prepare(
+    `UPDATE sampling_games SET spin_policy = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+  ).bind(JSON.stringify(parsed.policy), Number(game.id)).run();
+
+  const fresh = await getGame(db, Number(game.id));
+  if (!fresh) return { ok: false, message: 'The game could not be read back.', status: 409 };
+  return { ok: true, game: fresh, policy: parsed.policy };
 };
 
 // ---------------------------------------------------------------------------

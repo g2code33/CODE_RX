@@ -56,10 +56,22 @@ import {
   startGame,
   teamBundle,
   teamConsignmentBoard,
+  grantSpinApproval,
+  revokeSpinApproval,
+  spinEligibility,
+  teamSpinView,
+  readDrawByKey,
   updateGameSettings,
+  updateSpinPolicy,
   type GameRow,
   type TeamRow,
 } from './service';
+import {
+  describeSpinPolicy,
+  parseSpinPolicyInput,
+  spinPolicyView,
+  type SpinPolicy,
+} from './spin';
 import { parseGameConfig } from './core';
 import {
   parseInvitationInput,
@@ -163,6 +175,17 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     const parsed = parseGameConfig(body);
     if (!parsed.ok) return fail(c, parsed.error, 400);
 
+    // M13 — the spinning rules are validated before anything is written, so a
+    // bad maximum can never leave a half-configured game behind.
+    let requestedPolicy: SpinPolicy | null = null;
+    if (body.spinPolicy !== undefined || body.spinning !== undefined) {
+      const policyParsed = parseSpinPolicyInput(body.spinPolicy ?? body.spinning, {
+        totalNumbers: parsed.totalNumbers,
+      });
+      if (!policyParsed.ok) return fail(c, policyParsed.error, 400);
+      requestedPolicy = policyParsed.policy;
+    }
+
     const origin = linkOrigin(c.req.raw, c.env);
     let created;
     try {
@@ -189,7 +212,20 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
 
     const teams = await getTeams(c.env.DB, Number(created.game.id));
     await Promise.all(teams.map((team) => setTeamStatus(c.env.DB, team, 'active')));
-    const bundle = await organizerBundle(c.env, created.game, origin, { canManage: true });
+
+    let game = created.game;
+    if (requestedPolicy) {
+      const saved = await updateSpinPolicy(c.env.DB, game, requestedPolicy);
+      if (!saved.ok) return fail(c, saved.message, saved.status);
+      game = saved.game;
+      await recordEvent(c.env.DB, Number(game.id), 'spin_policy_updated', {
+        type: organizer.isPhantom ? 'phantom' : 'organizer',
+        label: organizer.name,
+        userId: organizer.userId,
+        profileId: organizer.profileId,
+      }, { policy: JSON.parse(JSON.stringify(requestedPolicy)), atCreation: true });
+    }
+    const bundle = await organizerBundle(c.env, game, origin, { canManage: true });
     // Newly generated links are shown once here as well as in the link desk.
     bundle.teams = bundle.teams.map((team) => {
       const fresh = created.teams.find((entry) => entry.id === team.id);
@@ -448,6 +484,106 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
   });
 
   // -------------------------------------------------------------------------
+  // M13 — flexible team spinning (organizer)
+  // -------------------------------------------------------------------------
+
+  /** Save the spinning rules. Validated, audited, and never a completion route. */
+  app.patch('/api/sampling/games/:id/spin-policy', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    if (!checkRateLimit(c, 120, 60)) return fail(c, 'Too many changes. Give it a second.', 429);
+
+    const body = await readJson(c);
+    const raw = body.spinPolicy ?? body.spinning ?? body;
+    const result = await updateSpinPolicy(c.env.DB, managed.game, raw);
+    if (!result.ok) return fail(c, result.message, result.status);
+
+    await recordEvent(c.env.DB, Number(result.game.id), 'spin_policy_updated', {
+      type: managed.organizer.isPhantom ? 'phantom' : 'organizer',
+      label: managed.organizer.name,
+      userId: managed.organizer.userId,
+      profileId: managed.organizer.profileId,
+    }, {
+      policy: JSON.parse(JSON.stringify(result.policy)),
+      summary: describeSpinPolicy(result.policy),
+    });
+    await auditOrganizer(c, managed.organizer, 'spin_policy_updated', Number(result.game.id), {
+      anytime: result.policy.anytime,
+      maxSpins: result.policy.maxSpins,
+      conditionMode: result.policy.conditionMode,
+      conditions: result.policy.conditions.map((condition) => condition.type),
+    });
+
+    const origin = linkOrigin(c.req.raw, c.env);
+    return ok(c, await organizerBundle(c.env, result.game, origin, { canManage: true }));
+  });
+
+  /**
+   * Approve one team's NEXT spin. The approval is stored against that team's
+   * current last spin, so it can only ever authorise the spin it was given for.
+   */
+  app.post('/api/sampling/games/:id/teams/:teamId/spin-approval', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    if (!checkRateLimit(c, 120, 60)) return fail(c, 'Too many approvals. Give it a second.', 429);
+    const team = await teamOf(c, Number(managed.game.id));
+    if (!team) return fail(c, 'That team could not be found.', 404);
+
+    const result = await grantSpinApproval(c.env.DB, managed.game, team, {
+      userId: managed.organizer.userId,
+      label: managed.organizer.name,
+    });
+    if (!result.ok) return fail(c, result.message, result.status);
+
+    if (result.created) {
+      await recordEvent(c.env.DB, Number(managed.game.id), 'spin_approval_granted', {
+        type: managed.organizer.isPhantom ? 'phantom' : 'organizer',
+        label: managed.organizer.name,
+        userId: managed.organizer.userId,
+        profileId: managed.organizer.profileId,
+      }, {
+        teamId: Number(team.id),
+        teamName: team.name,
+        approvalId: Number(result.approval.id),
+        afterTurn: Number(result.approval.granted_after_turn),
+      });
+    }
+
+    const origin = linkOrigin(c.req.raw, c.env);
+    return ok(c, {
+      approval: {
+        id: Number(result.approval.id),
+        teamId: Number(team.id),
+        teamName: team.name,
+        afterTurn: Number(result.approval.granted_after_turn),
+        grantedAt: result.approval.granted_at,
+        grantedBy: result.approval.granted_by_label,
+        created: result.created,
+      },
+      bundle: await organizerBundle(c.env, managed.game, origin, { canManage: true }),
+    });
+  });
+
+  app.post('/api/sampling/games/:id/teams/:teamId/spin-approval/revoke', async (c: any) => {
+    const managed = await withManagedGame(c);
+    if (managed.error) return managed.error;
+    const team = await teamOf(c, Number(managed.game.id));
+    if (!team) return fail(c, 'That team could not be found.', 404);
+    const changed = await revokeSpinApproval(c.env.DB, Number(managed.game.id), Number(team.id));
+    await recordEvent(c.env.DB, Number(managed.game.id), 'spin_approval_revoked', {
+      type: managed.organizer.isPhantom ? 'phantom' : 'organizer',
+      label: managed.organizer.name,
+      userId: managed.organizer.userId,
+      profileId: managed.organizer.profileId,
+    }, { teamId: Number(team.id), teamName: team.name, approvals: changed });
+    const origin = linkOrigin(c.req.raw, c.env);
+    return ok(c, {
+      revoked: changed,
+      bundle: await organizerBundle(c.env, managed.game, origin, { canManage: true }),
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // M2 — consignment studio (organizer)
   // -------------------------------------------------------------------------
 
@@ -658,19 +794,65 @@ export const registerSamplingRoutes = (app: Hono<any>) => {
     // original draw instead of consuming a second one.
     const requestId = String(body.requestId || c.req.header('x-idempotency-key') || '').trim().slice(0, 120);
 
-    const outcome = await drawNumber(c.env.DB, {
-      game: found.game,
-      team: found.team,
-      teams: await getTeams(c.env.DB, Number(found.game.id)),
-      idempotencyKey: requestId,
-    });
+    const teams = await getTeams(c.env.DB, Number(found.game.id));
+    // A retry after a dropped connection is answered from the draw it already
+    // made — BEFORE any eligibility check, or a spin that succeeded would be
+    // reported as refused just because the turn (or the limit) has moved on.
+    const replay = requestId ? await readDrawByKey(c.env.DB, Number(found.game.id), requestId) : null;
+
+    // M13 — one evaluator decides, and the answer carries the reason and the
+    // conditions, so the team screen never has to guess.
+    const eligibility = replay ? null : await spinEligibility(c.env.DB, found.game, found.team, { teams });
+    if (eligibility && !eligibility.eligible) {
+      const code = eligibility!.code;
+      const terminal = found.game.status === 'completed' || found.game.status === 'ended';
+      const status = terminal ? 410
+        : code === 'GAME_NOT_ACTIVE' ? 423
+        : code === 'TEAM_NOT_ELIGIBLE' ? 403
+          : code === 'NO_NUMBERS_AVAILABLE' ? 410
+            : 409;
+      // `code` keeps its shipped snake_case meaning so existing clients keep
+      // working; `reason` carries the precise M13 reason code.
+      const legacyCode = code === 'GAME_NOT_ACTIVE' ? 'not_active'
+        : code === 'TEAM_NOT_ELIGIBLE' ? 'not_eligible'
+          : code === 'WAITING_FOR_TURN' ? 'not_your_turn'
+            : code === 'SPIN_LIMIT_REACHED' ? 'limit'
+              : code === 'NO_NUMBERS_AVAILABLE' ? 'no_numbers'
+                : 'conditions';
+      return c.json({
+        success: false,
+        code: terminal ? 'game_over' : legacyCode,
+        reason: code,
+        error: eligibility!.message || 'This team cannot spin right now.',
+        retryAfterSeconds: eligibility!.retryAfterSeconds,
+        eligibility: teamSpinView(found.game, eligibility!),
+      }, status);
+    }
+
+    const outcome = replay
+      ? { ok: true as const, draw: replay, replayed: true, game: found.game, team: found.team }
+      : await drawNumber(c.env.DB, {
+        game: found.game,
+        team: found.team,
+        teams,
+        idempotencyKey: requestId,
+      });
     if (!outcome.ok) {
-      const status = outcome.code === 'not_your_turn' ? 409
+      const status = outcome.code === 'not_your_turn' || outcome.code === 'limit' || outcome.code === 'conditions' ? 409
         : outcome.code === 'not_active' ? 423
-          : outcome.code === 'revoked' ? 403
-            : outcome.code === 'game_over' ? 410
-              : 409;
-      return c.json({ success: false, code: outcome.code, error: outcome.message }, status);
+          : outcome.code === 'not_eligible' ? 403
+            : outcome.code === 'revoked' ? 403
+              : outcome.code === 'game_over' ? 410
+                : outcome.code === 'no_numbers' ? 410
+                  : 409;
+      const fresh = await spinEligibility(c.env.DB, found.game, found.team, { teams });
+      return c.json({
+        success: false,
+        code: outcome.reason || outcome.code,
+        error: outcome.message,
+        retryAfterSeconds: outcome.retryAfterSeconds ?? fresh.retryAfterSeconds,
+        eligibility: teamSpinView(found.game, fresh),
+      }, status);
     }
 
     const bundle = await teamBundle(c.env, outcome.game, outcome.team, found.token);
