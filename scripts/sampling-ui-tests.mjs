@@ -265,9 +265,9 @@ check('tokens come from 32 crypto-random bytes',
   /new Uint8Array\(32\)/.test(src('functions/lib/sampling/tokens.ts')));
 check('token guessing is rate limited and team routes are throttled',
   /checkRateLimit/.test(routesSrc) && /Steady — one spin at a time/.test(routesSrc));
-check('organizer routes require the existing organizer session',
+check('organizer routes require an existing, verified session',
   /samplingOrganizer/.test(routesSrc) && /withManagedGame/.test(routesSrc)
-  && /Sign in as a Society member to open Sampling/.test(routesSrc)
+  && /Sign in to open Sampling/.test(routesSrc)
   && /canManage\(game, organizer\)/.test(routesSrc));
 check('organizer actions are written to the platform audit trail',
   /auditOrganizer/.test(routesSrc));
@@ -553,8 +553,8 @@ check('claims have their own table with one claim per draw',
   && /UNIQUE INDEX IF NOT EXISTS idx_sampling_claim_draw ON sampling_claims\(draw_id\)/.test(schemaSrc));
 check('a link expiry is a stored column with a live-database migration',
   /access_expires_at DATETIME/.test(schemaSrc) && /column: 'access_expires_at'/.test(platformSchema));
-check('the schema version records the spinning milestone',
-  /VAULT_SCHEMA_VERSION = '2027-01-06-sampling-splash-and-storage-v1'/.test(platformSchema));
+check('the schema version records the student-actor milestone',
+  /VAULT_SCHEMA_VERSION = '2027-01-07-sampling-student-actors-v1'/.test(platformSchema));
 check('the claim is written in the same transaction as the draw',
   /claim_policy <> 'none'/.test(serviceSrc) && /INSERT INTO sampling_claims/.test(serviceSrc));
 check('the claim rules keep fulfilment out of the participant path',
@@ -589,8 +589,8 @@ check('the client model carries ownership and isMine, not an owner identity',
 check('the workspace response separates myGames from joined games',
   /myGames: OwnedGameSummary\[\]/.test(lib) && /joined: MyParticipation\[\]/.test(lib));
 check('creation refuses to guess an owner (server-side guard, not a UI check)',
-  /if \(!Number\.isInteger\(ownerUserId\) \|\| ownerUserId <= 0\)/.test(serviceSrc)
-  && /A game needs an authenticated owner/.test(serviceSrc));
+  /if \(memberOwner === studentOwner\)/.test(serviceSrc)
+  && /A game needs exactly one authenticated owner/.test(serviceSrc));
 check('ownership is never taken from the request body',
   !/body\.owner_user_id|body\.ownerUserId|body\.owner\b/.test(routesSrc));
 
@@ -867,14 +867,14 @@ check('the Sampling entry is not hidden behind a leader seat or class role',
   && /\{section === 'sampling' && \(/.test(studentPortal));
 check('the student portal reuses the one portal component, not a second one',
   /import \{ SamplingPortal \} from '\.\.\/Sampling\/SamplingPortal'/.test(studentPortal)
-  && /<SamplingPortal \/>/.test(studentPortal));
+  && /<SamplingPortal[\s\S]{0,400}?\/>/.test(studentPortal));
 check('no sampling engine, draw or API call is duplicated in the student portal',
   !/Math\.random|crypto\.getRandomValues/.test(studentPortal)
   && !/\/api\/sampling\//.test(studentPortal)
   && !/drawNumber|spinEligibility/.test(studentPortal));
 check('the tab mounts the redesigned dashboard, never a placeholder of its own',
   /data-testid="student-sampling"/.test(studentPortal)
-  && /<SamplingPortal \/>/.test(studentPortal)
+  && /<SamplingPortal[\s\S]{0,400}?actor="student"/.test(studentPortal)
   && !/student-sampling-open|student-sampling-links/.test(studentPortal));
 check('the active tab is marked for assistive technology and styled as a feature',
   /aria-current=\{section === key \? 'page' : undefined\}/.test(studentPortal)
@@ -886,10 +886,13 @@ const samplingMount = studentPortal.slice(
   studentPortal.indexOf("{section === 'sampling' && ("),
   studentPortal.indexOf("{!loading && section === 'groups'"),
 );
-check('the entry uses the member session, never the student passkey session',
-  /<SamplingPortal \/>/.test(samplingMount) && !/studentSession/.test(samplingMount)
-  && !/getToken as getMemberToken/.test(studentPortal)
-  && /getToken\(\)/.test(portalShell));
+check('the student entry uses the student session and offers no member sign-in',
+  /actor="student"/.test(samplingMount)
+  && /studentSession\.clear\(\)/.test(samplingMount)
+  && /onSessionExpired=/.test(samplingMount)
+  && !/getToken as getMemberToken/.test(studentPortal));
+check('the member entry still reads the member session',
+  /getToken\(\)/.test(portalShell) && /isStudent \? Boolean\(studentSession\.read\(\)\?\.token\) : Boolean\(getToken\(\)\)/.test(portalShell));
 check('the copy is explicit that Sampling is not a privilege',
   /not a class, leader or executive privilege/i.test(portalShell));
 
@@ -956,6 +959,73 @@ check('leaving the portal view does not leave a stale section behind',
   /if \(view !== 'sampling'\) writeQueryParam\('sampling', null\)/.test(dashboardUi));
 check('PHANTOM financial code was not touched by this milestone',
   !/\bphantom_client\b|\bcalcitonin\b|\bawardAutomaticScore\b/i.test(portalUi));
+
+
+// ===========================================================================
+section('19. M15 follow-up — the student session is the SAMPLING credential');
+
+const samplingClient = src('src/lib/sampling.ts');
+const cgmService = src('functions/lib/cgm/service.ts');
+const samplingService = src('functions/lib/sampling/service.ts');
+const samplingJoin = src('functions/lib/sampling/join.ts');
+const samplingParticipants = src('functions/lib/sampling/participants.ts');
+const samplingSchema = src('functions/lib/sampling/schema.ts');
+
+check('the server verifies the existing CGM student session, and no other mechanism exists',
+  /studentFromRequest/.test(samplingService) && /import\('\.\.\/cgm\/service'\)/.test(samplingService)
+  && /export const studentFromRequest/.test(cgmService)
+  && /sess\.revoked_at IS NULL AND sess\.expires_at > CURRENT_TIMESTAMP/.test(cgmService)
+  && !/new TextEncoder\(\)[\s\S]{0,80}student/i.test(samplingService));
+check('the actor type is explicit and never interchangeable',
+  /export type SamplingActorKind = 'member' \| 'student'/.test(samplingService)
+  && /kind: 'member'/.test(samplingService) && /kind: 'student'/.test(samplingService)
+  && /organizer\.kind === 'student'/.test(samplingService));
+check('a student is never PHANTOM and never gets a member id',
+  /kind: 'student',\s*userId: null,\s*profileId: null,\s*studentId: Number\(student\.id\)/.test(samplingService)
+  && /isPhantom: false,/.test(samplingService));
+check('ownership is decided by the owner column, per actor kind',
+  /owner_student_id !== null[\s\S]{0,160}?Number\(game\.owner_student_id\) === Number\(organizer\.studentId\)/.test(samplingService)
+  && /&& !game\.owner_user_id/.test(samplingService) && /&& !game\.owner_student_id/.test(samplingService));
+check('PHANTOM oversight survives, and only PHANTOM sees everything',
+  /export const canManage = \(game: GameRow, organizer: SamplingOrganizer\): boolean =>\s*organizer\.isPhantom \|\| isOwnGame\(game, organizer\)/.test(samplingService)
+  && /organizer\.isPhantom\s*\? c\.env\.DB\.prepare\('SELECT \* FROM sampling_games ORDER BY id DESC LIMIT 100'\)/.test(routesSrc));
+check('creation writes exactly one owner column',
+  /memberOwner === studentOwner/.test(samplingService)
+  && /memberOwner \? ownerUserId : null,[\s\S]{0,120}?memberOwner \? input\.owner\.profileId : null,[\s\S]{0,80}?studentOwner \? ownerStudentId : null,/.test(samplingService));
+check('a student never reaches a member id column at join time',
+  /studentId = actorKind === 'student' \? Number\(request\.student\?\.studentId \|\| 0\) \|\| null : null/.test(samplingJoin)
+  && /const studentId = actorKind === 'student'/.test(samplingJoin)
+  && /NOT EXISTS \(\s*SELECT 1 FROM sampling_participants WHERE game_id = \? AND student_id IS NOT NULL AND student_id = \?/.test(samplingJoin));
+check('the shipped participant CHECK is not silently widened',
+  /CHECK \(kind IN \('member','guest'\)\)/.test(samplingSchema)
+  && /student_id INTEGER/.test(samplingSchema)
+  && /participantActorKind/.test(samplingParticipants));
+check('a student participant is reported as a student, not as a guest',
+  /export const participantActorKind = /.test(samplingParticipants)
+  && /kind: participantActorKind\(row\)/.test(samplingParticipants));
+check('a members-only invitation refuses a student instead of promoting them',
+  /actorKind === 'student'[\s\S]{0,220}?This invitation is for CodeRx members/.test(samplingJoin));
+check('the migration is additive: nullable columns, no rewrite, no drop',
+  /ALTER TABLE sampling_games ADD COLUMN owner_student_id INTEGER/.test(platformSchema)
+  && /ALTER TABLE sampling_participants ADD COLUMN student_id INTEGER/.test(platformSchema)
+  && !/DROP TABLE|DROP COLUMN|CREATE TABLE sampling_participants_new/.test(platformSchema.slice(platformSchema.indexOf('2027-01-07'))));
+check('the browser sends the class session as its own header, never as a bearer token',
+  /STUDENT_SESSION_HEADER/.test(samplingClient) && /studentSession\.read\(\)/.test(samplingClient)
+  && !/Authorization: `Bearer \$\{student/.test(samplingClient));
+check('there is no second SAMPLING credential in browser storage',
+  !/localStorage\.setItem\([^)]*sampling[^)]*token/i.test(portalUi));
+check('a student never sees the member sign-in form',
+  /if \(isStudent\) \{[\s\S]{0,2200}?sampling-portal-return-to-signin/.test(portalShell)
+  // The student branch returns before the member branch is ever reached.
+  && portalShell.indexOf('if (isStudent) {') >= 0
+  && portalShell.indexOf('if (isStudent) {') < portalShell.indexOf('<SamplingSignIn'));
+check('the ended-session state names the session and offers the way back',
+  /Your class session has expired|Sign in to your class account/.test(portalShell)
+  && /Return to sign in/.test(portalShell));
+check('the student badge shows the verified name, never a token',
+  /Class student · \$\{displayName\}/.test(portalShell) && !/\$\{session\.token\}|\$\{studentSession\.read\(\)\.token\}/.test(portalShell));
+check('the student door is told the actor explicitly, not inferred in the component',
+  /actor="student"/.test(studentPortal) && /actor = 'member'/.test(portalShell));
 
 // ===========================================================================
 console.log(`\nSAMPLING UI TESTS: ${passed} passed, ${failures.length} failed`);
